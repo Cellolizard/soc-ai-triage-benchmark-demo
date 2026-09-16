@@ -1,0 +1,41 @@
+# Local secrets and environment overrides
+.env
+.env.*
+!.env.example
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Local application state and generated experiment artifacts
+data/
+artifacts/
+reports/
+*.sqlite
+*.sqlite3
+*.db
+
+# Local logs
+logs/
+
+# Notebooks and local tool state
+.ipynb_checkpoints/
+.streamlit/secrets.toml
+
+# Private working notes
+context/
+
+# OS/editor files
+.DS_Store
+.idea/
+.vscode/
