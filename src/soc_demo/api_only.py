@@ -4,21 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from copy import deepcopy
-from decimal import Decimal
 from typing import Protocol
 
 from .domain import (
     Case,
-    EnrichmentAttempt,
     EvidenceRef,
-    ReviewRequest,
     Scenario,
 )
-from .enrichment import EnrichmentRequest, EnrichmentService, MockEnrichmentProvider
+from .enrichment_plan import EnrichmentStep, run_precomputed_enrichment
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
-    ExperimentCost,
     ExperimentInput,
     ExperimentRunner,
     PolicyResult,
@@ -28,7 +24,7 @@ from .experiment import (
     TriageResult,
 )
 from .trace import StageSpan
-from .workflow import EnrichmentStep, PolicyContext, WorkflowSpec
+from .workflow import PolicyContext, WorkflowSpec
 
 
 class ApiOnlyPolicy(Protocol):
@@ -56,50 +52,15 @@ class ApiOnlyDecisionComponent:
         if not isinstance(spec, WorkflowSpec):
             raise WorkflowError("API-only component requires a WorkflowSpec value")
         _validate_policy(self.policy)
-        provider = MockEnrichmentProvider(
-            experiment_input.scenario.enrichment_fixtures,
-            fault_schedule=experiment_input.scenario.fault_schedule,
-        )
-        service = EnrichmentService(
-            provider,
-            cache_mode=spec.configuration.cache_mode,
-            cache_seed=spec.cache_seed,
-            cache_latency_ms=spec.cache_latency_ms,
-            scenario_fingerprint=spec.scenario_ref.content_hash,
-            provider_version=provider.provider_version,
-        )
-
         case = deepcopy(experiment_input.scenario.case)
         steps = _validate_plan(self.policy.plan(case))
-        attempts_by_step: dict[str, EnrichmentAttempt] = {}
-        stage_spans: list[StageSpan] = []
-        elapsed_ms = 0
-        for step in steps:
-            request = EnrichmentRequest(
-                run_id=spec.run_id,
-                call_id=f"enrichment-{step.step_id}",
-                provider=step.provider,
-                operation=step.operation,
-                target=step.target,
-                requested_at=_timestamp_at(spec.started_at, elapsed_ms),
-                fixture_id=step.fixture_id,
-            )
-            attempt = service.lookup(request)
-            attempts_by_step[step.step_id] = attempt
-            stage_spans.append(
-                StageSpan(
-                    stage_id=f"enrichment-{step.step_id}",
-                    kind="enrichment",
-                    start_offset_ms=elapsed_ms,
-                    duration_ms=attempt.simulated_latency_ms,
-                    record_ids=(attempt.attempt_id,),
-                )
-            )
-            elapsed_ms += attempt.simulated_latency_ms
+        enrichment = run_precomputed_enrichment(experiment_input, steps)
+        stage_spans = list(enrichment.stage_spans)
+        elapsed_ms = enrichment.completion_offset_ms
 
-        context = PolicyContext(case, attempts_by_step)
+        context = PolicyContext(case, enrichment.evidence_by_step)
         policy_result = self.policy.evaluate(context)
-        _validate_policy_evidence(policy_result, case, attempts_by_step.values())
+        _validate_policy_evidence(policy_result, case, enrichment.attempts)
         policy_record_ids = (policy_result.decision.decision_id,) + tuple(
             proposal.proposal_id for proposal in policy_result.action_proposals
         )
@@ -114,27 +75,13 @@ class ApiOnlyDecisionComponent:
         )
         elapsed_ms += spec.policy_latency_ms
 
-        enrichment_cost = sum(
-            (
-                Decimal(str(attempt.cost_usd))
-                for attempt in service.history
-                if attempt.cost_usd is not None
-            ),
-            Decimal(0),
-        )
-        unknown_enrichment_charges = sum(
-            1 for attempt in service.history if attempt.cost_usd is None
-        )
         return DecisionResult(
             decision=policy_result.decision,
             action_proposals=policy_result.action_proposals,
             review_specs=policy_result.review_specs,
-            enrichment_attempts=service.history,
+            enrichment_attempts=enrichment.attempts,
             stage_spans=tuple(stage_spans),
-            cost=ExperimentCost(
-                enrichment_cost_usd=_decimal_string(enrichment_cost),
-                unknown_charge_count=unknown_enrichment_charges,
-            ),
+            cost=enrichment.cost,
             completion_offset_ms=elapsed_ms,
             component_version=spec.policy_version,
         )
@@ -218,26 +165,3 @@ def _validate_policy_evidence(
             raise WorkflowError(
                 f"evidence reference {evidence_ref.reference_id} does not exist"
             )
-
-
-def _timestamp_at(value: str, offset_ms: int) -> str:
-    from datetime import datetime, timedelta, timezone
-
-    if not isinstance(value, str) or not value.strip():
-        raise WorkflowError("timestamp must be an ISO 8601 timestamp")
-    if not isinstance(offset_ms, int) or isinstance(offset_ms, bool) or offset_ms < 0:
-        raise WorkflowError("offset_ms must be a non-negative integer")
-    try:
-        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise WorkflowError("timestamp must be an ISO 8601 timestamp") from error
-    if timestamp.tzinfo is None:
-        raise WorkflowError("timestamp must include a timezone")
-    return (timestamp.astimezone(timezone.utc) + timedelta(milliseconds=offset_ms)).isoformat()
-
-
-def _decimal_string(value: object) -> str:
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"

@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from .domain import Case, EnrichmentAttempt, ExperimentArm, RunMode
+from .enrichment_plan import EnrichmentStep
 from .errors import WorkflowError
 from .experiment import (
     AnalystCostModel,
@@ -25,28 +26,6 @@ from .trace import StageSpan
 
 
 WorkflowStatus = TriageStatus
-
-
-@dataclass(frozen=True, slots=True)
-class EnrichmentStep:
-    """Define one deterministic enrichment lookup in the plan."""
-
-    step_id: str
-    provider: str
-    operation: str
-    target: str
-    fixture_id: str | None = None
-
-    def __post_init__(self) -> None:
-        for name, value in (
-            ("step_id", self.step_id),
-            ("provider", self.provider),
-            ("operation", self.operation),
-            ("target", self.target),
-        ):
-            _require_identifier(value, name)
-        if self.fixture_id is not None:
-            _require_identifier(self.fixture_id, "fixture_id")
 
 
 @dataclass(frozen=True, slots=True)

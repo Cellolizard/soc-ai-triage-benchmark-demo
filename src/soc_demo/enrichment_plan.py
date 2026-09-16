@@ -1,0 +1,201 @@
+"""Execute deterministic enrichment plans shared by API-backed arms."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from .domain import (
+    EnrichmentAttempt,
+    ExperimentArm,
+)
+from .enrichment import EnrichmentRequest
+from .enrichment_mock import MockEnrichmentProvider
+from .enrichment_service import EnrichmentService
+from .errors import WorkflowError
+from .experiment import ExperimentCost, ExperimentInput
+from .trace import StageSpan
+
+
+@dataclass(frozen=True, slots=True)
+class EnrichmentStep:
+    """Define one deterministic enrichment lookup in a plan."""
+
+    step_id: str
+    provider: str
+    operation: str
+    target: str
+    fixture_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("step_id", self.step_id),
+            ("provider", self.provider),
+            ("operation", self.operation),
+            ("target", self.target),
+        ):
+            _require_identifier(value, name)
+        if self.fixture_id is not None:
+            _require_identifier(self.fixture_id, "fixture_id")
+
+
+@dataclass(frozen=True, slots=True)
+class PrecomputedEnrichmentResult:
+    """Contain the evidence and timing produced by a deterministic plan."""
+
+    attempts: tuple[EnrichmentAttempt, ...]
+    evidence_by_step: Mapping[str, EnrichmentAttempt]
+    stage_spans: tuple[StageSpan, ...]
+    cost: ExperimentCost
+    completion_offset_ms: int
+
+    def __post_init__(self) -> None:
+        for attempt in self.attempts:
+            if not isinstance(attempt, EnrichmentAttempt):
+                raise WorkflowError(
+                    "attempts must contain EnrichmentAttempt values"
+                )
+        try:
+            copied_evidence = dict(self.evidence_by_step)
+        except (TypeError, ValueError) as error:
+            raise WorkflowError("evidence_by_step must be a mapping") from error
+        object.__setattr__(self, "evidence_by_step", copied_evidence)
+        for step_id, attempt in copied_evidence.items():
+            _require_identifier(step_id, "evidence step ID")
+            if not isinstance(attempt, EnrichmentAttempt):
+                raise WorkflowError(
+                    "evidence_by_step values must be EnrichmentAttempt values"
+                )
+        attempt_ids = {attempt.attempt_id for attempt in self.attempts}
+        if any(
+            attempt.attempt_id not in attempt_ids
+            for attempt in copied_evidence.values()
+        ):
+            raise WorkflowError("evidence_by_step must reference attempts")
+        stage_ids = tuple(span.stage_id for span in self.stage_spans)
+        if len(stage_ids) != len(set(stage_ids)):
+            raise WorkflowError("stage spans must have unique IDs")
+        if any(span.end_offset_ms > self.completion_offset_ms for span in self.stage_spans):
+            raise WorkflowError("completion_offset_ms must include every stage span")
+        if not isinstance(self.cost, ExperimentCost):
+            raise WorkflowError("cost must be an ExperimentCost value")
+        _require_nonnegative_integer(self.completion_offset_ms, "completion_offset_ms")
+
+
+def run_precomputed_enrichment(
+    experiment_input: ExperimentInput,
+    steps: Iterable[EnrichmentStep],
+) -> PrecomputedEnrichmentResult:
+    """Run an ordered enrichment plan with mocked provider adapters."""
+    if not isinstance(experiment_input, ExperimentInput):
+        raise WorkflowError("experiment_input must be an ExperimentInput value")
+    if experiment_input.spec.configuration.arm not in {
+        ExperimentArm.API_ONLY,
+        ExperimentArm.API_LLM,
+        ExperimentArm.API_TYPESAFE,
+        ExperimentArm.API_LLM_TYPESAFE,
+    }:
+        raise WorkflowError("precomputed enrichment requires an API-backed arm")
+    try:
+        copied_steps = tuple(steps)
+    except TypeError as error:
+        raise WorkflowError("steps must be iterable") from error
+    for step in copied_steps:
+        if not isinstance(step, EnrichmentStep):
+            raise WorkflowError("steps must contain EnrichmentStep values")
+    step_ids = tuple(step.step_id for step in copied_steps)
+    if len(step_ids) != len(set(step_ids)):
+        raise WorkflowError("enrichment steps must have unique IDs")
+
+    scenario = experiment_input.scenario
+    provider = MockEnrichmentProvider(
+        scenario.enrichment_fixtures,
+        fault_schedule=scenario.fault_schedule,
+    )
+    service = EnrichmentService(
+        provider,
+        cache_mode=experiment_input.spec.configuration.cache_mode,
+        cache_seed=experiment_input.spec.cache_seed,
+        cache_latency_ms=experiment_input.spec.cache_latency_ms,
+        scenario_fingerprint=experiment_input.spec.scenario_ref.content_hash,
+        provider_version=provider.provider_version,
+    )
+    case = deepcopy(scenario.case)
+    attempts_by_step: dict[str, EnrichmentAttempt] = {}
+    stage_spans: list[StageSpan] = []
+    elapsed_ms = 0
+    for step in copied_steps:
+        request = EnrichmentRequest(
+            run_id=experiment_input.spec.run_id,
+            call_id=f"enrichment-{step.step_id}",
+            provider=step.provider,
+            operation=step.operation,
+            target=step.target,
+            requested_at=_timestamp_at(experiment_input.spec.started_at, elapsed_ms),
+            fixture_id=step.fixture_id,
+        )
+        attempt = service.lookup(request)
+        attempts_by_step[step.step_id] = attempt
+        stage_spans.append(
+            StageSpan(
+                stage_id=f"enrichment-{step.step_id}",
+                kind="enrichment",
+                start_offset_ms=elapsed_ms,
+                duration_ms=attempt.simulated_latency_ms,
+                record_ids=(attempt.attempt_id,),
+            )
+        )
+        elapsed_ms += attempt.simulated_latency_ms
+
+    enrichment_cost = sum(
+        (
+            Decimal(str(attempt.cost_usd))
+            for attempt in service.history
+            if attempt.cost_usd is not None
+        ),
+        Decimal(0),
+    )
+    unknown_charges = sum(1 for attempt in service.history if attempt.cost_usd is None)
+    return PrecomputedEnrichmentResult(
+        attempts=service.history,
+        evidence_by_step=attempts_by_step,
+        stage_spans=tuple(stage_spans),
+        cost=ExperimentCost(
+            enrichment_cost_usd=_decimal_string(enrichment_cost),
+            unknown_charge_count=unknown_charges,
+        ),
+        completion_offset_ms=elapsed_ms,
+    )
+
+
+def _timestamp_at(value: str, offset_ms: int) -> str:
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as error:
+        raise WorkflowError("started_at must be an ISO 8601 timestamp") from error
+    if timestamp.tzinfo is None:
+        raise WorkflowError("started_at must include a timezone")
+    _require_nonnegative_integer(offset_ms, "offset_ms")
+    return (timestamp.astimezone(timezone.utc) + timedelta(milliseconds=offset_ms)).isoformat()
+
+
+def _decimal_string(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _require_identifier(value: object, name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise WorkflowError(f"{name} must be a non-empty string")
+    if any(character.isspace() for character in value):
+        raise WorkflowError(f"{name} must not contain whitespace")
+
+
+def _require_nonnegative_integer(value: object, name: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise WorkflowError(f"{name} must be a non-negative integer")

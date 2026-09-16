@@ -1,0 +1,175 @@
+"""Execute the API-enrichment-plus-LLM experiment arm."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Protocol
+
+from .domain import Case, ExperimentArm, to_dict
+from .enrichment_plan import EnrichmentStep, run_precomputed_enrichment
+from .errors import WorkflowError
+from .experiment import (
+    DecisionResult,
+    ExperimentCost,
+    ExperimentInput,
+    ExperimentRunner,
+    ReviewResolver,
+    TriageResult,
+)
+from .llm_decision import (
+    LLM_DECISION_RESPONSE_SCHEMA,
+    LlmCostModel,
+    LlmDecisionError,
+    decimal_string,
+    parse_decision,
+    timestamp_at,
+    validate_model_response,
+)
+from .models import ModelClient, ModelRequest, ModelResponse, ModelResponseStatus
+from .trace import StageSpan
+
+
+class ApiEnrichmentPlanner(Protocol):
+    """Define the deterministic enrichment plan for an API-backed arm."""
+
+    def plan(self, case: Case) -> tuple[EnrichmentStep, ...]:
+        """Return the ordered precomputed enrichment plan."""
+
+
+class ApiLlmDecisionComponent:
+    """Provide structured API enrichment to a model without model-directed tools."""
+
+    def __init__(
+        self,
+        model_client: ModelClient,
+        enrichment_planner: ApiEnrichmentPlanner,
+        cost_model: LlmCostModel | None = None,
+        system_instruction: str = (
+            "Evaluate the alert and case using the supplied structured enrichment. "
+            "Do not request tools. Return the required structured decision."
+        ),
+    ) -> None:
+        if not callable(getattr(model_client, "generate", None)):
+            raise LlmDecisionError("model_client must implement generate")
+        if not callable(getattr(enrichment_planner, "plan", None)):
+            raise LlmDecisionError("enrichment_planner must implement plan")
+        if not isinstance(system_instruction, str) or not system_instruction.strip():
+            raise LlmDecisionError("system_instruction must be a non-empty string")
+        self.model_client = model_client
+        self.enrichment_planner = enrichment_planner
+        self.cost_model = cost_model or LlmCostModel()
+        self.system_instruction = system_instruction
+        self.version = _require_identifier(
+            getattr(model_client, "version", "unversioned-model-client"),
+            "model client version",
+        )
+
+    def decide(self, experiment_input: ExperimentInput) -> DecisionResult:
+        """Run precomputed enrichment and one structured model decision."""
+        _validate_input(experiment_input)
+        model_reference = experiment_input.spec.configuration.llm_model
+        if model_reference is None:
+            raise LlmDecisionError("API+LLM configuration requires llm_model")
+        case = deepcopy(experiment_input.scenario.case)
+        steps = self.enrichment_planner.plan(case)
+        enrichment = run_precomputed_enrichment(experiment_input, steps)
+        request = ModelRequest(
+            run_id=experiment_input.spec.run_id,
+            call_id="api-llm-decision",
+            provider=model_reference.provider,
+            model=model_reference.model,
+            input={
+                "case": to_dict(case),
+                "enrichment": {
+                    step_id: to_dict(attempt)
+                    for step_id, attempt in enrichment.evidence_by_step.items()
+                },
+            },
+            requested_at=timestamp_at(
+                experiment_input.spec.started_at,
+                enrichment.completion_offset_ms,
+            ),
+            system_instruction=self.system_instruction,
+            response_schema=LLM_DECISION_RESPONSE_SCHEMA,
+            tools=(),
+        )
+        response = self.model_client.generate(request)
+        validate_model_response(response, request)
+        if response.status is not ModelResponseStatus.COMPLETED:
+            raise LlmDecisionError("API+LLM requires one completed model response")
+        if response.tool_calls:
+            raise LlmDecisionError("API+LLM must not request MCP tools")
+        if response.normalized_output is None:
+            raise LlmDecisionError(
+                "completed API+LLM response must contain structured output"
+            )
+        stage_spans = list(enrichment.stage_spans)
+        stage_spans.append(
+            StageSpan(
+                stage_id=f"model-{response.response_id}",
+                kind="llm_call",
+                start_offset_ms=enrichment.completion_offset_ms,
+                duration_ms=response.simulated_latency_ms,
+                record_ids=(response.response_id,),
+            )
+        )
+        decision = parse_decision(
+            response.normalized_output,
+            experiment_input.spec.run_id,
+            response,
+            experiment_input.scenario,
+            enrichment.attempts,
+        )
+        model_cost, unknown_model_charges = self.cost_model.cost_for(response.usage)
+        return DecisionResult(
+            decision=decision.decision,
+            action_proposals=decision.action_proposals,
+            review_specs=decision.review_specs,
+            enrichment_attempts=enrichment.attempts,
+            stage_spans=tuple(stage_spans),
+            model_requests=(request,),
+            model_responses=(response,),
+            cost=ExperimentCost(
+                enrichment_cost_usd=enrichment.cost.enrichment_cost_usd,
+                llm_cost_usd=decimal_string(model_cost),
+                unknown_charge_count=(
+                    enrichment.cost.unknown_charge_count + int(unknown_model_charges)
+                ),
+            ),
+            completion_offset_ms=(
+                enrichment.completion_offset_ms + response.simulated_latency_ms
+            ),
+            component_version=self.version,
+        )
+
+
+def run_api_llm(
+    experiment_input: ExperimentInput,
+    model_client: ModelClient,
+    enrichment_planner: ApiEnrichmentPlanner,
+    analyst: ReviewResolver,
+    cost_model: LlmCostModel | None = None,
+) -> TriageResult:
+    """Run the API+LLM arm through the shared experiment runner."""
+    return ExperimentRunner().run(
+        experiment_input,
+        ApiLlmDecisionComponent(model_client, enrichment_planner, cost_model),
+        analyst,
+    )
+
+
+def _validate_input(experiment_input: ExperimentInput) -> None:
+    if not isinstance(experiment_input, ExperimentInput):
+        raise WorkflowError("experiment_input must be an ExperimentInput value")
+    if experiment_input.spec.configuration.arm is not ExperimentArm.API_LLM:
+        raise LlmDecisionError(
+            "API+LLM component requires the API_LLM experiment arm"
+        )
+
+
+def _require_identifier(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise LlmDecisionError(f"{name} must be a non-empty string")
+    if any(character.isspace() for character in value):
+        raise LlmDecisionError(f"{name} must not contain whitespace")
+    return value
