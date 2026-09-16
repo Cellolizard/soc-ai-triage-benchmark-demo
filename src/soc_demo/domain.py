@@ -450,6 +450,8 @@ class SopRequirement:
         _require_id(self.requirement_id, "requirement_id")
         _require_id(self.document_id, "document_id")
         _require_text(self.statement, "statement")
+        if not isinstance(self.is_mandatory, bool):
+            raise SchemaError("is_mandatory must be a boolean")
         if self.override_of is None and self.exception_reason is not None:
             raise SchemaError("exception_reason requires override_of")
         if self.override_of is not None:
