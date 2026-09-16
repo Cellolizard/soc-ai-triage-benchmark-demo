@@ -25,6 +25,7 @@ from .domain import (
     Scenario,
     to_json,
 )
+from .experiment import ExperimentCost, TriageResult
 from .metric_records import (
     AggregateMetrics,
     CostBreakdown,
@@ -35,15 +36,12 @@ from .metric_records import (
 )
 from .scenarios import scenario_fingerprint
 from .trace import StageSpan
-from .workflow import WorkflowCost, WorkflowResult
-
-
 def trace_from_workflow(
-    result: WorkflowResult,
+    result: TriageResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
     """Create a metrics trace from a completed workflow result."""
-    if not isinstance(result, WorkflowResult):
+    if not isinstance(result, TriageResult):
         raise MetricsError("result must be a WorkflowResult value")
     _validate_optional_scenario(result.experiment_run, scenario)
     return RunTrace(
@@ -55,13 +53,21 @@ def trace_from_workflow(
     )
 
 
+def trace_from_triage(
+    result: TriageResult,
+    scenario: Scenario | None = None,
+) -> RunTrace:
+    """Create a metrics trace from an arm-neutral triage result."""
+    return trace_from_workflow(result, scenario)
+
+
 def trace_from_action(
-    workflow_result: WorkflowResult,
+    workflow_result: TriageResult,
     action_result: ActionExecutionResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
     """Combine workflow and action records into one end-to-end trace."""
-    if not isinstance(workflow_result, WorkflowResult):
+    if not isinstance(workflow_result, TriageResult):
         raise MetricsError("workflow_result must be a WorkflowResult value")
     if not isinstance(action_result, ActionExecutionResult):
         raise MetricsError("action_result must be an ActionExecutionResult value")
@@ -330,13 +336,13 @@ def evaluate_run(
     )
 
 
-def _cost_from_workflow(cost: WorkflowCost) -> CostBreakdown:
-    if not isinstance(cost, WorkflowCost):
+def _cost_from_workflow(cost: ExperimentCost) -> CostBreakdown:
+    if not isinstance(cost, ExperimentCost):
         raise MetricsError("cost must be a WorkflowCost value")
     return CostBreakdown(
         enrichment_cost_usd=cost.enrichment_cost_usd,
         analyst_cost_usd=cost.analyst_cost_usd,
-        unknown_charge_count=cost.unknown_enrichment_charge_count,
+        unknown_charge_count=cost.unknown_charge_count,
     )
 
 

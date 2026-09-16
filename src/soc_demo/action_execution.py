@@ -41,13 +41,13 @@ from .domain import (
 )
 from .reviews import ReviewBinding, ReviewChain
 from .trace import StageSpan
-from .workflow import WorkflowResult
+from .experiment import TriageResult
 
 
-def execution_input_from_workflow(result: WorkflowResult) -> ActionExecutionInput:
-    """Create an action input from a workflow result without inferring approvals."""
-    if not isinstance(result, WorkflowResult):
-        raise ActionExecutionError("result must be a WorkflowResult value")
+def execution_input_from_triage(result: TriageResult) -> ActionExecutionInput:
+    """Create an action input without inferring approvals."""
+    if not isinstance(result, TriageResult):
+        raise ActionExecutionError("result must be a TriageResult value")
     grouped: dict[str, list[tuple[int, ReviewBinding]]] = {}
     for binding in result.review_bindings:
         if binding.chain_id is None or binding.sequence_index is None:
@@ -71,6 +71,11 @@ def execution_input_from_workflow(result: WorkflowResult) -> ActionExecutionInpu
         review_chains=tuple(chains),
         triage_completion_offset_ms=triage_offset,
     )
+
+
+def execution_input_from_workflow(result: TriageResult) -> ActionExecutionInput:
+    """Create an action input from a triage result through the legacy name."""
+    return execution_input_from_triage(result)
 
 
 @dataclass(slots=True)
