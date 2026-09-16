@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
-from .domain import Case, EnrichmentAttempt, ExperimentArm, RunMode
+from .domain import Case, EnrichmentAttempt, EvidenceRef, ExperimentArm, RunMode
 from .errors import WorkflowError
-from .experiment import ExperimentSpec
+from .experiment import ExperimentSpec, PolicyResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +46,34 @@ class WorkflowSpec(ExperimentSpec):
         if self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY}:
             raise WorkflowError("API-only workflow supports MOCK and REPLAY modes")
         _require_nonnegative_integer(self.policy_latency_ms, "policy_latency_ms")
+
+
+def validate_policy_evidence(
+    result: PolicyResult,
+    case: Case,
+    attempts: Iterable[EnrichmentAttempt],
+) -> None:
+    """Validate policy evidence references against the available records."""
+    if not isinstance(result, PolicyResult):
+        raise WorkflowError("policy evaluation must return a PolicyResult value")
+    known_ids = {case.case_id}
+    known_ids.update(alert.alert_id for alert in case.alerts)
+    known_ids.update(event.event_id for event in case.events)
+    known_ids.update(entity.entity_id for entity in case.entities)
+    known_ids.update(attempt.attempt_id for attempt in attempts)
+    evidence_refs = list(result.decision.evidence_refs)
+    evidence_refs.extend(
+        evidence_ref
+        for proposal in result.action_proposals
+        for evidence_ref in proposal.evidence_refs
+    )
+    for evidence_ref in evidence_refs:
+        if not isinstance(evidence_ref, EvidenceRef):
+            raise WorkflowError("evidence references must be EvidenceRef values")
+        if evidence_ref.reference_id not in known_ids:
+            raise WorkflowError(
+                f"evidence reference {evidence_ref.reference_id} does not exist"
+            )
 
 
 def _require_identifier(value: object, name: str) -> None:

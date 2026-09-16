@@ -579,8 +579,19 @@ class RunConfiguration:
         if self.arm in typesafe_arms:
             if self.typesafe_model is None:
                 raise SchemaError(f"{self.arm.value} requires typesafe_model")
-            if not self.typesafe_placements:
+            try:
+                placements = tuple(self.typesafe_placements)
+            except TypeError as error:
+                raise SchemaError("typesafe_placements must be iterable") from error
+            if not placements:
                 raise SchemaError(f"{self.arm.value} requires a TypeSafe placement")
+            if any(not isinstance(placement, TypeSafePlacement) for placement in placements):
+                raise SchemaError(
+                    "typesafe_placements must contain TypeSafePlacement values"
+                )
+            if len(set(placements)) != len(placements):
+                raise SchemaError("typesafe_placements must not contain duplicates")
+            object.__setattr__(self, "typesafe_placements", placements)
         elif self.typesafe_model is not None or self.typesafe_placements:
             raise SchemaError(f"{self.arm.value} must not include TypeSafe configuration")
 

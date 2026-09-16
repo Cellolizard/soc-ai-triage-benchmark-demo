@@ -29,6 +29,7 @@ from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
 from .sops import ResolvedSopBundle
 from .trace import StageSpan
+from .typesafe import TypeSafeRequest, TypeSafeResponse
 
 
 class TriageStatus(str, Enum):
@@ -335,6 +336,8 @@ class DecisionResult:
     stage_spans: tuple[StageSpan, ...] = ()
     model_requests: tuple[ModelRequest, ...] = ()
     model_responses: tuple[ModelResponse, ...] = ()
+    typesafe_requests: tuple[TypeSafeRequest, ...] = ()
+    typesafe_responses: tuple[TypeSafeResponse, ...] = ()
     cost: ExperimentCost = field(default_factory=ExperimentCost)
     completion_offset_ms: int = 0
     component_version: str = "unversioned-component"
@@ -373,6 +376,16 @@ class DecisionResult:
         for response in self.model_responses:
             if not isinstance(response, ModelResponse):
                 raise WorkflowError("model_responses must contain ModelResponse values")
+        for request in self.typesafe_requests:
+            if not isinstance(request, TypeSafeRequest):
+                raise WorkflowError(
+                    "typesafe_requests must contain TypeSafeRequest values"
+                )
+        for response in self.typesafe_responses:
+            if not isinstance(response, TypeSafeResponse):
+                raise WorkflowError(
+                    "typesafe_responses must contain TypeSafeResponse values"
+                )
         for span in self.stage_spans:
             if not isinstance(span, StageSpan):
                 raise WorkflowError("stage_spans must contain StageSpan values")
@@ -454,6 +467,8 @@ class TriageResult:
     analyst_version: str
     model_requests: tuple[ModelRequest, ...] = ()
     model_responses: tuple[ModelResponse, ...] = ()
+    typesafe_requests: tuple[TypeSafeRequest, ...] = ()
+    typesafe_responses: tuple[TypeSafeResponse, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_run, ExperimentRun):
@@ -484,6 +499,16 @@ class TriageResult:
         for response in self.model_responses:
             if not isinstance(response, ModelResponse):
                 raise WorkflowError("model_responses must contain ModelResponse values")
+        for request in self.typesafe_requests:
+            if not isinstance(request, TypeSafeRequest):
+                raise WorkflowError(
+                    "typesafe_requests must contain TypeSafeRequest values"
+                )
+        for response in self.typesafe_responses:
+            if not isinstance(response, TypeSafeResponse):
+                raise WorkflowError(
+                    "typesafe_responses must contain TypeSafeResponse values"
+                )
         if not isinstance(self.cost, ExperimentCost):
             raise WorkflowError("cost must be an ExperimentCost value")
 
@@ -635,6 +660,8 @@ class ExperimentRunner:
             review_bindings=tuple(review_bindings),
             model_requests=decision_result.model_requests,
             model_responses=decision_result.model_responses,
+            typesafe_requests=decision_result.typesafe_requests,
+            typesafe_responses=decision_result.typesafe_responses,
             cost=cost,
             status=status,
             workflow_version=experiment_input.spec.workflow_version,

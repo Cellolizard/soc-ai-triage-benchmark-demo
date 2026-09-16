@@ -7,8 +7,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Protocol
 
 from .domain import (
+    Case,
     EnrichmentAttempt,
     ExperimentArm,
 )
@@ -18,6 +20,13 @@ from .enrichment_service import EnrichmentService
 from .errors import WorkflowError
 from .experiment import ExperimentCost, ExperimentInput
 from .trace import StageSpan
+
+
+class EnrichmentPlanner(Protocol):
+    """Define the deterministic enrichment plan for an API-backed arm."""
+
+    def plan(self, case: Case) -> tuple[EnrichmentStep, ...]:
+        """Return the ordered precomputed enrichment plan."""
 
 
 @dataclass(frozen=True, slots=True)

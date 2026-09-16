@@ -5,10 +5,13 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Protocol
 
-from .api_contracts import PolicyContext, WorkflowSpec
+from .api_contracts import (
+    PolicyContext,
+    WorkflowSpec,
+    validate_policy_evidence,
+)
 from .domain import (
     Case,
-    EvidenceRef,
     Scenario,
 )
 from .enrichment_plan import (
@@ -61,7 +64,7 @@ class ApiOnlyDecisionComponent:
 
         context = PolicyContext(case, enrichment.evidence_by_step)
         policy_result = self.policy.evaluate(context)
-        _validate_policy_evidence(policy_result, case, enrichment.attempts)
+        validate_policy_evidence(policy_result, case, enrichment.attempts)
         policy_record_ids = (policy_result.decision.decision_id,) + tuple(
             proposal.proposal_id for proposal in policy_result.action_proposals
         )
@@ -123,30 +126,3 @@ def _validate_policy(policy: ApiOnlyPolicy) -> None:
         getattr(policy, "evaluate", None)
     ):
         raise WorkflowError("policy must implement plan and evaluate")
-
-
-def _validate_policy_evidence(
-    result: PolicyResult,
-    case: Case,
-    attempts: object,
-) -> None:
-    if not isinstance(result, PolicyResult):
-        raise WorkflowError("policy.evaluate must return a PolicyResult value")
-    known_ids = {case.case_id}
-    known_ids.update(alert.alert_id for alert in case.alerts)
-    known_ids.update(event.event_id for event in case.events)
-    known_ids.update(entity.entity_id for entity in case.entities)
-    known_ids.update(attempt.attempt_id for attempt in attempts)
-    evidence_refs = list(result.decision.evidence_refs)
-    evidence_refs.extend(
-        evidence_ref
-        for proposal in result.action_proposals
-        for evidence_ref in proposal.evidence_refs
-    )
-    for evidence_ref in evidence_refs:
-        if not isinstance(evidence_ref, EvidenceRef):
-            raise WorkflowError("evidence references must be EvidenceRef values")
-        if evidence_ref.reference_id not in known_ids:
-            raise WorkflowError(
-                f"evidence reference {evidence_ref.reference_id} does not exist"
-            )

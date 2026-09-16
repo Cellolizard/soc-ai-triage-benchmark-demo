@@ -247,6 +247,7 @@ class TypeSafeResponse:
     received_at: str
     actual_latency_ms: int | None = None
     raw_response: Mapping[str, Any] = field(default_factory=dict)
+    simulated_latency_ms: int = 0
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -260,6 +261,7 @@ class TypeSafeResponse:
         if not isinstance(self.usage, TypeSafeUsage):
             raise TypeSafeError("usage must be a TypeSafeUsage value")
         _require_timestamp(self.received_at, "received_at")
+        _require_nonnegative_integer(self.simulated_latency_ms, "simulated_latency_ms")
         if self.actual_latency_ms is not None:
             _require_nonnegative_integer(self.actual_latency_ms, "actual_latency_ms")
         object.__setattr__(
@@ -411,6 +413,7 @@ def _normalize_response(
             output_tokens=_required_integer(usage, "output_tokens"),
         ),
         received_at=datetime.now(timezone.utc).isoformat(),
+        simulated_latency_ms=0,
         actual_latency_ms=actual_latency_ms,
         raw_response=copied_body,
     )

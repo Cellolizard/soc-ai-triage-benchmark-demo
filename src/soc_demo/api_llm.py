@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Protocol
-
-from .domain import Case, ExperimentArm, to_dict
-from .enrichment_plan import EnrichmentStep, run_precomputed_enrichment
+from .domain import ExperimentArm, to_dict
+from .enrichment_plan import (
+    EnrichmentPlanner,
+    run_precomputed_enrichment,
+)
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
@@ -29,11 +30,7 @@ from .models import ModelClient, ModelRequest, ModelResponse, ModelResponseStatu
 from .trace import StageSpan
 
 
-class ApiEnrichmentPlanner(Protocol):
-    """Define the deterministic enrichment plan for an API-backed arm."""
-
-    def plan(self, case: Case) -> tuple[EnrichmentStep, ...]:
-        """Return the ordered precomputed enrichment plan."""
+ApiEnrichmentPlanner = EnrichmentPlanner
 
 
 class ApiLlmDecisionComponent:
