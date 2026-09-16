@@ -333,6 +333,8 @@ class Case:
 
 @dataclass(frozen=True, slots=True)
 class FaultInjection:
+    """Inject a fault after N provider calls per fixture; zero targets its first call."""
+
     fault_id: str
     operation: str
     trigger_after_attempt: int
@@ -343,7 +345,7 @@ class FaultInjection:
     def __post_init__(self) -> None:
         _require_id(self.fault_id, "fault_id")
         _require_text(self.operation, "operation")
-        _require_positive_integer(self.trigger_after_attempt, "trigger_after_attempt")
+        _require_nonnegative_integer(self.trigger_after_attempt, "trigger_after_attempt")
         _require_nonnegative_integer(self.delay_ms, "delay_ms")
         if self.error_code is not None:
             _require_text(self.error_code, "error_code")

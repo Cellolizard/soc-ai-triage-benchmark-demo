@@ -677,12 +677,12 @@ def _triage_status(
     bindings_by_proposal: set[str],
     review_outcomes: list[ReviewOutcome],
 ) -> str:
-    if any(outcome is ReviewOutcome.ESCALATED for outcome in review_outcomes):
-        return TriageStatus.PENDING_REVIEW.value
     if any(
-        outcome in {ReviewOutcome.REJECTED, ReviewOutcome.EXPIRED}
+        outcome in {ReviewOutcome.ESCALATED, ReviewOutcome.EXPIRED}
         for outcome in review_outcomes
     ):
+        return TriageStatus.PENDING_REVIEW.value
+    if any(outcome is ReviewOutcome.REJECTED for outcome in review_outcomes):
         return TriageStatus.TRIAGE_COMPLETE.value
     if decision.escalated and not review_outcomes:
         return TriageStatus.PENDING_REVIEW.value

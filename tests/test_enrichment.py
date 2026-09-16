@@ -231,6 +231,35 @@ class EnrichmentTest(unittest.TestCase):
         self.assertEqual(third.evidence_status, EvidenceStatus.STALE)
         self.assertEqual(third.simulated_latency_ms, 75)
 
+    def test_first_call_fault_recovers_and_only_success_is_cached(self) -> None:
+        fault = FaultInjection(
+            fault_id="fault-first-call",
+            operation="url_lookup",
+            trigger_after_attempt=0,
+            outcome=EvidenceStatus.UNAVAILABLE,
+            delay_ms=1000,
+            error_code="timeout",
+        )
+        service = EnrichmentService(
+            MockEnrichmentProvider((make_fixture(),), fault_schedule=(fault,)),
+            cache_latency_ms=2,
+        )
+
+        failed = service.lookup(make_request("call-1"))
+        recovered = service.lookup(make_request("call-2"))
+        cached = service.lookup(make_request("call-3"))
+
+        self.assertEqual(failed.evidence_status, EvidenceStatus.UNAVAILABLE)
+        self.assertEqual(failed.simulated_latency_ms, 1075)
+        self.assertIsNone(failed.response)
+        self.assertFalse(recovered.cache_hit)
+        self.assertEqual(recovered.evidence_status, EvidenceStatus.AVAILABLE)
+        self.assertIsNone(recovered.error_code)
+        self.assertEqual(recovered.simulated_latency_ms, 75)
+        self.assertTrue(cached.cache_hit)
+        self.assertEqual(cached.simulated_latency_ms, 2)
+        self.assertEqual(tuple(attempt.cost_usd for attempt in service.history), (0.01, 0.01, 0))
+
     def test_scheduled_fault_counts_each_lookup_key_independently(self) -> None:
         fault = FaultInjection(
             fault_id="fault-1",

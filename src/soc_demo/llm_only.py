@@ -117,16 +117,19 @@ class LlmOnlyDecisionComponent:
             validate_model_response(response, request)
             model_requests.append(request)
             model_responses.append(response)
+            latency_ms = response.simulated_latency_ms
+            if latency_ms == 0 and response.actual_latency_ms is not None:
+                latency_ms = response.actual_latency_ms
             stage_spans.append(
                 StageSpan(
                     stage_id=f"model-{response.response_id}",
                     kind="llm_call",
                     start_offset_ms=elapsed_ms,
-                    duration_ms=response.simulated_latency_ms,
+                    duration_ms=latency_ms,
                     record_ids=(response.response_id,),
                 )
             )
-            elapsed_ms += response.simulated_latency_ms
+            elapsed_ms += latency_ms
             response_cost, unknown = self.cost_model.cost_for(response.usage)
             model_cost += response_cost
             unknown_model_charges += int(unknown)
