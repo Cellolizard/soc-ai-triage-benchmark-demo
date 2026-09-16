@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
-from .domain import CacheMode, Case, EnrichmentAttempt, ExperimentArm, RunMode
+from .domain import Case, EnrichmentAttempt, ExperimentArm, RunMode
 from .errors import WorkflowError
 from .experiment import (
     AnalystCostModel,
@@ -76,8 +76,6 @@ class WorkflowSpec(ExperimentSpec):
     """Pin API-only enrichment timing and cache inputs for one run."""
 
     policy_latency_ms: int = 0
-    cache_latency_ms: int = 0
-    cache_seed: tuple[EnrichmentAttempt, ...] = ()
 
     def __post_init__(self) -> None:
         ExperimentSpec.__post_init__(self)
@@ -86,19 +84,6 @@ class WorkflowSpec(ExperimentSpec):
         if self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY}:
             raise WorkflowError("API-only workflow supports MOCK and REPLAY modes")
         _require_nonnegative_integer(self.policy_latency_ms, "policy_latency_ms")
-        _require_nonnegative_integer(self.cache_latency_ms, "cache_latency_ms")
-        try:
-            copied_seed = tuple(self.cache_seed)
-        except TypeError as error:
-            raise WorkflowError("cache_seed must be iterable") from error
-        for seed in copied_seed:
-            if not isinstance(seed, EnrichmentAttempt):
-                raise WorkflowError("cache_seed must contain EnrichmentAttempt values")
-        if self.configuration.cache_mode is CacheMode.COLD and copied_seed:
-            raise WorkflowError("COLD cache mode must not include cache_seed")
-        if self.configuration.cache_mode is CacheMode.WARM and not copied_seed:
-            raise WorkflowError("WARM cache mode requires cache_seed")
-        object.__setattr__(self, "cache_seed", copied_seed)
 
 
 WorkflowCost = ExperimentCost

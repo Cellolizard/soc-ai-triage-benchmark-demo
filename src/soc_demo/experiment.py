@@ -13,6 +13,7 @@ from .domain import (
     ActionProposal,
     AnalystTier,
     ArtifactRef,
+    CacheMode,
     DecisionRecord,
     EnrichmentAttempt,
     ExperimentRun,
@@ -23,7 +24,8 @@ from .domain import (
     Scenario,
 )
 from .errors import WorkflowError
-from .reviews import ReviewBinding, ReviewChain
+from .models import ModelRequest, ModelResponse
+from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
 from .sops import ResolvedSopBundle
 from .trace import StageSpan
@@ -260,6 +262,8 @@ class ExperimentSpec:
     policy_version: str
     started_at: str
     analyst_cost_model: AnalystCostModel
+    cache_latency_ms: int = 0
+    cache_seed: tuple[EnrichmentAttempt, ...] = ()
 
     def __post_init__(self) -> None:
         _require_identifier(self.run_id, "run_id")
@@ -279,6 +283,19 @@ class ExperimentSpec:
             raise WorkflowError("configuration_ref must identify configuration")
         if not isinstance(self.analyst_cost_model, AnalystCostModel):
             raise WorkflowError("analyst_cost_model must be an AnalystCostModel value")
+        _require_nonnegative_integer(self.cache_latency_ms, "cache_latency_ms")
+        try:
+            copied_seed = tuple(self.cache_seed)
+        except TypeError as error:
+            raise WorkflowError("cache_seed must be iterable") from error
+        for seed in copied_seed:
+            if not isinstance(seed, EnrichmentAttempt):
+                raise WorkflowError("cache_seed must contain EnrichmentAttempt values")
+        if self.configuration.cache_mode is CacheMode.COLD and copied_seed:
+            raise WorkflowError("COLD cache mode must not include cache_seed")
+        if self.configuration.cache_mode is CacheMode.WARM and not copied_seed:
+            raise WorkflowError("WARM cache mode requires cache_seed")
+        object.__setattr__(self, "cache_seed", copied_seed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +333,8 @@ class DecisionResult:
     review_specs: tuple[ReviewSpec, ...] = ()
     enrichment_attempts: tuple[EnrichmentAttempt, ...] = ()
     stage_spans: tuple[StageSpan, ...] = ()
+    model_requests: tuple[ModelRequest, ...] = ()
+    model_responses: tuple[ModelResponse, ...] = ()
     cost: ExperimentCost = field(default_factory=ExperimentCost)
     completion_offset_ms: int = 0
     component_version: str = "unversioned-component"
@@ -348,6 +367,12 @@ class DecisionResult:
                 raise WorkflowError(
                     "enrichment_attempts must contain EnrichmentAttempt values"
                 )
+        for request in self.model_requests:
+            if not isinstance(request, ModelRequest):
+                raise WorkflowError("model_requests must contain ModelRequest values")
+        for response in self.model_responses:
+            if not isinstance(response, ModelResponse):
+                raise WorkflowError("model_responses must contain ModelResponse values")
         for span in self.stage_spans:
             if not isinstance(span, StageSpan):
                 raise WorkflowError("stage_spans must contain StageSpan values")
@@ -427,6 +452,8 @@ class TriageResult:
     workflow_version: str
     policy_version: str
     analyst_version: str
+    model_requests: tuple[ModelRequest, ...] = ()
+    model_responses: tuple[ModelResponse, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_run, ExperimentRun):
@@ -451,6 +478,12 @@ class TriageResult:
         binding_ids = tuple(binding.request_id for binding in self.review_bindings)
         if len(set(binding_ids)) != len(binding_ids):
             raise WorkflowError("review bindings must have unique request IDs")
+        for request in self.model_requests:
+            if not isinstance(request, ModelRequest):
+                raise WorkflowError("model_requests must contain ModelRequest values")
+        for response in self.model_responses:
+            if not isinstance(response, ModelResponse):
+                raise WorkflowError("model_responses must contain ModelResponse values")
         if not isinstance(self.cost, ExperimentCost):
             raise WorkflowError("cost must be an ExperimentCost value")
 
@@ -600,6 +633,8 @@ class ExperimentRunner:
             experiment_run=experiment_run,
             stage_spans=tuple(stage_spans),
             review_bindings=tuple(review_bindings),
+            model_requests=decision_result.model_requests,
+            model_responses=decision_result.model_responses,
             cost=cost,
             status=status,
             workflow_version=experiment_input.spec.workflow_version,
