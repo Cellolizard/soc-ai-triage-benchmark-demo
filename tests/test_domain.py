@@ -42,12 +42,14 @@ TIMESTAMP = "2026-09-16T12:00:00+00:00"
 def make_case() -> Case:
     entity = Entity(
         entity_id="entity-host-1",
+        source_namespace="crowdstrike-lab",
         entity_type=EntityType.HOST,
         value="host-1.frontier.example",
         normalized_value="host-1.frontier.example",
     )
     alert = Alert(
         alert_id="alert-1",
+        source_namespace="crowdstrike-lab",
         source_product="CrowdStrike",
         alert_type="malware_detection",
         severity=Severity.HIGH,
@@ -61,7 +63,7 @@ def make_case() -> Case:
         status=CaseStatus.OPEN,
         opened_at=TIMESTAMP,
         alerts=(alert,),
-        events=(Event("event-1", "detection", TIMESTAMP),),
+        events=(Event("event-1", "crowdstrike-lab", "detection", TIMESTAMP),),
         entities=(entity,),
     )
 
@@ -72,6 +74,7 @@ class DomainSchemaTest(unittest.TestCase):
         alert = case.alerts[0]
         broken_alert = Alert(
             alert_id=alert.alert_id,
+            source_namespace=alert.source_namespace,
             source_product=alert.source_product,
             alert_type=alert.alert_type,
             severity=alert.severity,

@@ -177,7 +177,7 @@ def _require_probability(value: float, name: str) -> None:
         raise SchemaError(f"{name} must be between 0 and 1")
 
 
-def _require_unique(values: tuple[str, ...], name: str) -> None:
+def _require_unique(values: tuple[Any, ...], name: str) -> None:
     if len(values) != len(set(values)):
         raise SchemaError(f"{name} must not contain duplicate values")
 
@@ -231,6 +231,7 @@ class SyntheticEnvironment:
 @dataclass(frozen=True, slots=True)
 class Entity:
     entity_id: str
+    source_namespace: str
     entity_type: EntityType
     value: str
     normalized_value: str
@@ -238,6 +239,7 @@ class Entity:
 
     def __post_init__(self) -> None:
         _require_id(self.entity_id, "entity_id")
+        _require_text(self.source_namespace, "source_namespace")
         _require_text(self.value, "value")
         _require_text(self.normalized_value, "normalized_value")
         for label in self.labels:
@@ -248,12 +250,14 @@ class Entity:
 @dataclass(frozen=True, slots=True)
 class Event:
     event_id: str
+    source_namespace: str
     event_type: str
     occurred_at: str
     payload: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _require_id(self.event_id, "event_id")
+        _require_text(self.source_namespace, "source_namespace")
         _require_text(self.event_type, "event_type")
         _require_timestamp(self.occurred_at, "occurred_at")
         _require_mapping(self.payload, "payload")
@@ -262,6 +266,7 @@ class Event:
 @dataclass(frozen=True, slots=True)
 class Alert:
     alert_id: str
+    source_namespace: str
     source_product: str
     alert_type: str
     severity: Severity
@@ -273,6 +278,7 @@ class Alert:
 
     def __post_init__(self) -> None:
         _require_id(self.alert_id, "alert_id")
+        _require_text(self.source_namespace, "source_namespace")
         _require_text(self.source_product, "source_product")
         _require_text(self.alert_type, "alert_type")
         _require_timestamp(self.created_at, "created_at")
@@ -298,18 +304,24 @@ class Case:
         _require_timestamp(self.opened_at, "opened_at")
         if not self.alerts:
             raise SchemaError("alerts must not be empty")
-        alert_ids = tuple(alert.alert_id for alert in self.alerts)
-        event_ids = tuple(event.event_id for event in self.events)
-        entity_ids = tuple(entity.entity_id for entity in self.entities)
-        _require_unique(alert_ids, "alert IDs")
-        _require_unique(event_ids, "event IDs")
-        _require_unique(entity_ids, "entity IDs")
-        event_id_set = set(event_ids)
-        entity_id_set = set(entity_ids)
+        alert_keys = tuple((alert.source_namespace, alert.alert_id) for alert in self.alerts)
+        event_keys = tuple((event.source_namespace, event.event_id) for event in self.events)
+        entity_keys = tuple((entity.source_namespace, entity.entity_id) for entity in self.entities)
+        _require_unique(alert_keys, "alert keys")
+        _require_unique(event_keys, "event keys")
+        _require_unique(entity_keys, "entity keys")
+        event_key_set = set(event_keys)
+        entity_key_set = set(entity_keys)
         for alert in self.alerts:
-            if not set(alert.event_ids).issubset(event_id_set):
+            alert_event_keys = {
+                (alert.source_namespace, event_id) for event_id in alert.event_ids
+            }
+            alert_entity_keys = {
+                (alert.source_namespace, entity_id) for entity_id in alert.entity_ids
+            }
+            if not alert_event_keys.issubset(event_key_set):
                 raise SchemaError(f"alert {alert.alert_id} references an unknown event")
-            if not set(alert.entity_ids).issubset(entity_id_set):
+            if not alert_entity_keys.issubset(entity_key_set):
                 raise SchemaError(f"alert {alert.alert_id} references an unknown entity")
 
 

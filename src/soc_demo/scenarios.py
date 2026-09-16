@@ -203,12 +203,15 @@ def _entity(value: Any, path: str) -> Entity:
     data = _fields(
         value,
         path,
-        {"entity_id", "entity_type", "value", "normalized_value"},
+        {"entity_id", "source_namespace", "entity_type", "value", "normalized_value"},
         {"labels"},
     )
     return _construct(
         lambda: Entity(
             entity_id=_string(_required(data, "entity_id", path), f"{path}.entity_id"),
+            source_namespace=_string(
+                _required(data, "source_namespace", path), f"{path}.source_namespace"
+            ),
             entity_type=_enum(
                 _required(data, "entity_type", path), EntityType, f"{path}.entity_type"
             ),
@@ -223,10 +226,18 @@ def _entity(value: Any, path: str) -> Entity:
 
 
 def _event(value: Any, path: str) -> Event:
-    data = _fields(value, path, {"event_id", "event_type", "occurred_at"}, {"payload"})
+    data = _fields(
+        value,
+        path,
+        {"event_id", "source_namespace", "event_type", "occurred_at"},
+        {"payload"},
+    )
     return _construct(
         lambda: Event(
             event_id=_string(_required(data, "event_id", path), f"{path}.event_id"),
+            source_namespace=_string(
+                _required(data, "source_namespace", path), f"{path}.source_namespace"
+            ),
             event_type=_string(_required(data, "event_type", path), f"{path}.event_type"),
             occurred_at=_string(
                 _required(data, "occurred_at", path), f"{path}.occurred_at"
@@ -243,6 +254,7 @@ def _alert(value: Any, path: str) -> Alert:
         path,
         {
             "alert_id",
+            "source_namespace",
             "source_product",
             "alert_type",
             "severity",
@@ -255,6 +267,9 @@ def _alert(value: Any, path: str) -> Alert:
     return _construct(
         lambda: Alert(
             alert_id=_string(_required(data, "alert_id", path), f"{path}.alert_id"),
+            source_namespace=_string(
+                _required(data, "source_namespace", path), f"{path}.source_namespace"
+            ),
             source_product=_string(
                 _required(data, "source_product", path), f"{path}.source_product"
             ),

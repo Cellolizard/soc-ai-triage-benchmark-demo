@@ -45,6 +45,7 @@ def scenario_payload() -> dict:
             "alerts": [
                 {
                     "alert_id": "alert-phishing-001",
+                    "source_namespace": "google-workspace-lab",
                     "source_product": "Google Workspace",
                     "alert_type": "user_reported_phishing",
                     "severity": "high",
@@ -58,6 +59,7 @@ def scenario_payload() -> dict:
             "events": [
                 {
                     "event_id": "event-phishing-001",
+                    "source_namespace": "google-workspace-lab",
                     "event_type": "email_report",
                     "occurred_at": TIMESTAMP,
                     "payload": {"message_id": "synthetic-message-001"},
@@ -66,12 +68,14 @@ def scenario_payload() -> dict:
             "entities": [
                 {
                     "entity_id": "entity-url-001",
+                    "source_namespace": "google-workspace-lab",
                     "entity_type": "url",
                     "value": "https://example.invalid/login",
                     "normalized_value": "https://example.invalid/login",
                 },
                 {
                     "entity_id": "entity-user-001",
+                    "source_namespace": "google-workspace-lab",
                     "entity_type": "user",
                     "value": "analyst@example.invalid",
                     "normalized_value": "analyst@example.invalid",
@@ -152,7 +156,7 @@ class ScenarioLoaderTest(unittest.TestCase):
         self.assertEqual(scenario_fingerprint(scenario), scenario_fingerprint(scenario))
         self.assertEqual(
             scenario_fingerprint(scenario),
-            "0c4822bc44cd3e515e68a810c2533cd415e0007302275b8dddd795814e0ac8c8",
+            "ae6aea07793fa65dde2088650c3099ffce3082aca497c0cc83dde5e4e4d63d46",
         )
         validate_scenario_ref(scenario, scenario_ref)
         self.assertEqual(
@@ -161,7 +165,7 @@ class ScenarioLoaderTest(unittest.TestCase):
         )
         self.assertEqual(
             derive_trial_seed(scenario_ref, master_seed=7, trial_index=2),
-            40202966386258198306924061590547171136988556612670803457721674619887516187626,
+            35469360243343977383330344419589245604293031591647065045655994467765732486207,
         )
         self.assertNotEqual(
             derive_trial_seed(scenario_ref, master_seed=7, trial_index=1),
