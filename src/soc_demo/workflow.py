@@ -349,6 +349,8 @@ class ReviewBinding:
     request_id: str
     proposal_ids: tuple[str, ...] = ()
     requirement_refs: tuple[ArtifactRef, ...] = ()
+    chain_id: str | None = None
+    sequence_index: int | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.request_id, "request_id")
@@ -361,6 +363,12 @@ class ReviewBinding:
                 raise WorkflowError("requirement_refs must contain ArtifactRef values")
         if len(set(self.requirement_refs)) != len(self.requirement_refs):
             raise WorkflowError("requirement_refs must not contain duplicates")
+        if self.chain_id is not None:
+            _require_identifier(self.chain_id, "chain_id")
+        if self.sequence_index is not None:
+            _require_nonnegative_integer(self.sequence_index, "sequence_index")
+        if (self.chain_id is None) != (self.sequence_index is None):
+            raise WorkflowError("chain_id and sequence_index must be supplied together")
 
 
 @dataclass(frozen=True, slots=True)
@@ -600,6 +608,8 @@ def run_api_only(
                     request_id=request.request_id,
                     proposal_ids=review.proposal_ids,
                     requirement_refs=review.requirement_refs,
+                    chain_id=review.review_id,
+                    sequence_index=step_index,
                 )
             )
             analyst_cost += spec.analyst_cost_model.cost_for(
