@@ -1,0 +1,849 @@
+"""Typed records shared by the SOC triage experiment."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields, is_dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+
+class SchemaError(ValueError):
+    """Raised when a domain record violates an invariant."""
+
+
+class Severity(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ScenarioFamily(str, Enum):
+    PHISHING = "phishing"
+    ENDPOINT_MALWARE = "endpoint_malware"
+    COMPROMISED_CLOUD_WORKLOAD = "compromised_cloud_workload"
+    INSIDER_RISK = "insider_risk"
+    DLP_EXFILTRATION = "dlp_exfiltration"
+
+
+class EntityType(str, Enum):
+    IP_ADDRESS = "ip_address"
+    FILE_HASH = "file_hash"
+    URL = "url"
+    HOST = "host"
+    USER = "user"
+    EMAIL_ADDRESS = "email_address"
+    CLOUD_RESOURCE = "cloud_resource"
+    APPLICATION = "application"
+    DATASET = "dataset"
+
+
+class CaseStatus(str, Enum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    PENDING_REVIEW = "pending_review"
+    CLOSED = "closed"
+
+
+class EvidenceStatus(str, Enum):
+    AVAILABLE = "available"
+    NEGATIVE = "negative"
+    MISSING = "missing"
+    STALE = "stale"
+    CONFLICTING = "conflicting"
+    UNAVAILABLE = "unavailable"
+
+
+class EnrichmentAccess(str, Enum):
+    NONE = "none"
+    PRECOMPUTED = "precomputed"
+    MCP_TOOLS = "mcp_tools"
+
+
+class InitialContext(str, Enum):
+    ALERT_AND_CASE = "alert_and_case"
+    STRUCTURED_ENRICHMENT = "structured_enrichment"
+
+
+class ExperimentArm(str, Enum):
+    API_ONLY = "api_only"
+    LLM_ONLY = "llm_only"
+    API_LLM = "api_llm"
+    API_LLM_TYPESAFE = "api_llm_typesafe"
+    API_TYPESAFE = "api_typesafe"
+
+
+class RunMode(str, Enum):
+    MOCK = "mock"
+    REPLAY = "replay"
+    LIVE = "live"
+
+
+class CacheMode(str, Enum):
+    COLD = "cold"
+    WARM = "warm"
+
+
+class TypeSafePlacement(str, Enum):
+    PRIMARY_DECISION = "primary_decision"
+    ROUTING = "routing"
+    VALIDATION = "validation"
+    SOP_CHECK = "sop_check"
+    FALLBACK = "fallback"
+
+
+class RequirementKind(str, Enum):
+    APPLICABILITY = "applicability"
+    EVIDENCE = "evidence"
+    ACTION = "action"
+    APPROVAL = "approval"
+    PROHIBITED_ACTION = "prohibited_action"
+    STOP_CONDITION = "stop_condition"
+    AUDIT = "audit"
+
+
+class ActionRisk(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+class ActionAttemptStatus(str, Enum):
+    BLOCKED = "blocked"
+    EXECUTED = "executed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class ReviewOutcome(str, Enum):
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    ESCALATED = "escalated"
+    EXPIRED = "expired"
+
+
+class AnalystTier(str, Enum):
+    TIER_1 = "tier_1"
+    TIER_2 = "tier_2"
+    TIER_3 = "tier_3"
+
+
+def _require_text(value: str, name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise SchemaError(f"{name} must be a non-empty string")
+
+
+def _require_id(value: str, name: str) -> None:
+    _require_text(value, name)
+    if any(character.isspace() for character in value):
+        raise SchemaError(f"{name} must not contain whitespace")
+
+
+def _parse_timestamp(value: str, name: str) -> datetime:
+    _require_text(value, name)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise SchemaError(f"{name} must be an ISO 8601 timestamp") from error
+    if parsed.tzinfo is None:
+        raise SchemaError(f"{name} must include a timezone")
+    return parsed
+
+
+def _require_timestamp(value: str, name: str) -> None:
+    _parse_timestamp(value, name)
+
+
+def _require_nonnegative(value: int | float, name: str) -> None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        raise SchemaError(f"{name} must be a non-negative number")
+
+
+def _require_nonnegative_integer(value: int, name: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise SchemaError(f"{name} must be a non-negative integer")
+
+
+def _require_positive_integer(value: int, name: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise SchemaError(f"{name} must be a positive integer")
+
+
+def _require_probability(value: float, name: str) -> None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= 1:
+        raise SchemaError(f"{name} must be between 0 and 1")
+
+
+def _require_unique(values: tuple[str, ...], name: str) -> None:
+    if len(values) != len(set(values)):
+        raise SchemaError(f"{name} must not contain duplicate values")
+
+
+def _require_mapping(value: Mapping[str, Any], name: str) -> None:
+    if not isinstance(value, Mapping):
+        raise SchemaError(f"{name} must be a mapping")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRef:
+    artifact_id: str
+    version: str
+    content_hash: str
+
+    def __post_init__(self) -> None:
+        _require_id(self.artifact_id, "artifact_id")
+        _require_text(self.version, "version")
+        _require_text(self.content_hash, "content_hash")
+
+
+@dataclass(frozen=True, slots=True)
+class SyntheticEnvironment:
+    environment_id: str
+    enterprise_name: str
+    jurisdictions: tuple[str, ...]
+    security_executive: str
+    it_executive: str
+    teams: tuple[str, ...]
+    technology_systems: tuple[str, ...]
+    sensitive_enclaves: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _require_id(self.environment_id, "environment_id")
+        _require_text(self.enterprise_name, "enterprise_name")
+        _require_text(self.security_executive, "security_executive")
+        _require_text(self.it_executive, "it_executive")
+        for field_name, values in (
+            ("jurisdictions", self.jurisdictions),
+            ("teams", self.teams),
+            ("technology_systems", self.technology_systems),
+            ("sensitive_enclaves", self.sensitive_enclaves),
+        ):
+            if not values:
+                raise SchemaError(f"{field_name} must not be empty")
+            for value in values:
+                _require_text(value, f"{field_name} value")
+            _require_unique(values, field_name)
+
+
+@dataclass(frozen=True, slots=True)
+class Entity:
+    entity_id: str
+    entity_type: EntityType
+    value: str
+    normalized_value: str
+    labels: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.entity_id, "entity_id")
+        _require_text(self.value, "value")
+        _require_text(self.normalized_value, "normalized_value")
+        for label in self.labels:
+            _require_text(label, "label")
+        _require_unique(self.labels, "labels")
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    event_id: str
+    event_type: str
+    occurred_at: str
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _require_id(self.event_id, "event_id")
+        _require_text(self.event_type, "event_type")
+        _require_timestamp(self.occurred_at, "occurred_at")
+        _require_mapping(self.payload, "payload")
+
+
+@dataclass(frozen=True, slots=True)
+class Alert:
+    alert_id: str
+    source_product: str
+    alert_type: str
+    severity: Severity
+    created_at: str
+    event_ids: tuple[str, ...]
+    entity_ids: tuple[str, ...]
+    raw_payload: Mapping[str, Any] = field(default_factory=dict)
+    tags: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.alert_id, "alert_id")
+        _require_text(self.source_product, "source_product")
+        _require_text(self.alert_type, "alert_type")
+        _require_timestamp(self.created_at, "created_at")
+        _require_unique(self.event_ids, "event_ids")
+        _require_unique(self.entity_ids, "entity_ids")
+        _require_mapping(self.raw_payload, "raw_payload")
+        for tag in self.tags:
+            _require_text(tag, "tag")
+        _require_unique(self.tags, "tags")
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    case_id: str
+    status: CaseStatus
+    opened_at: str
+    alerts: tuple[Alert, ...]
+    events: tuple[Event, ...]
+    entities: tuple[Entity, ...]
+
+    def __post_init__(self) -> None:
+        _require_id(self.case_id, "case_id")
+        _require_timestamp(self.opened_at, "opened_at")
+        if not self.alerts:
+            raise SchemaError("alerts must not be empty")
+        alert_ids = tuple(alert.alert_id for alert in self.alerts)
+        event_ids = tuple(event.event_id for event in self.events)
+        entity_ids = tuple(entity.entity_id for entity in self.entities)
+        _require_unique(alert_ids, "alert IDs")
+        _require_unique(event_ids, "event IDs")
+        _require_unique(entity_ids, "entity IDs")
+        event_id_set = set(event_ids)
+        entity_id_set = set(entity_ids)
+        for alert in self.alerts:
+            if not set(alert.event_ids).issubset(event_id_set):
+                raise SchemaError(f"alert {alert.alert_id} references an unknown event")
+            if not set(alert.entity_ids).issubset(entity_id_set):
+                raise SchemaError(f"alert {alert.alert_id} references an unknown entity")
+
+
+@dataclass(frozen=True, slots=True)
+class FaultInjection:
+    fault_id: str
+    operation: str
+    trigger_after_attempt: int
+    outcome: EvidenceStatus
+    delay_ms: int = 0
+    error_code: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.fault_id, "fault_id")
+        _require_text(self.operation, "operation")
+        _require_positive_integer(self.trigger_after_attempt, "trigger_after_attempt")
+        _require_nonnegative_integer(self.delay_ms, "delay_ms")
+        if self.error_code is not None:
+            _require_text(self.error_code, "error_code")
+
+
+@dataclass(frozen=True, slots=True)
+class EnrichmentFixture:
+    fixture_id: str
+    provider: str
+    operation: str
+    target: str
+    observed_at: str
+    evidence_status: EvidenceStatus
+    modeled_latency_ms: int
+    response: Mapping[str, Any] | None = None
+    fault: FaultInjection | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.fixture_id, "fixture_id")
+        _require_text(self.provider, "provider")
+        _require_text(self.operation, "operation")
+        _require_text(self.target, "target")
+        _require_timestamp(self.observed_at, "observed_at")
+        _require_nonnegative_integer(self.modeled_latency_ms, "modeled_latency_ms")
+        if self.response is not None:
+            _require_mapping(self.response, "response")
+
+
+@dataclass(frozen=True, slots=True)
+class EnrichmentAttempt:
+    attempt_id: str
+    fixture_id: str
+    provider: str
+    operation: str
+    target: str
+    attempted_at: str
+    evidence_status: EvidenceStatus
+    attempt_number: int
+    simulated_latency_ms: int
+    actual_latency_ms: int | None = None
+    cache_hit: bool = False
+    response: Mapping[str, Any] | None = None
+    usage_units: float | None = None
+    cost_usd: float | None = None
+    error_code: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.attempt_id, "attempt_id")
+        _require_id(self.fixture_id, "fixture_id")
+        _require_text(self.provider, "provider")
+        _require_text(self.operation, "operation")
+        _require_text(self.target, "target")
+        _require_timestamp(self.attempted_at, "attempted_at")
+        _require_positive_integer(self.attempt_number, "attempt_number")
+        _require_nonnegative_integer(self.simulated_latency_ms, "simulated_latency_ms")
+        if self.actual_latency_ms is not None:
+            _require_nonnegative_integer(self.actual_latency_ms, "actual_latency_ms")
+        if self.response is not None:
+            _require_mapping(self.response, "response")
+        if self.usage_units is not None:
+            _require_nonnegative(self.usage_units, "usage_units")
+        if self.cost_usd is not None:
+            _require_nonnegative(self.cost_usd, "cost_usd")
+        if self.error_code is not None:
+            _require_text(self.error_code, "error_code")
+
+
+@dataclass(frozen=True, slots=True)
+class SopDocument:
+    document_id: str
+    title: str
+    version: str
+    content_hash: str
+    content_markdown: str
+    parent_document_ref: ArtifactRef | None = None
+    links: tuple[ArtifactRef, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.document_id, "document_id")
+        _require_text(self.title, "title")
+        _require_text(self.version, "version")
+        _require_text(self.content_hash, "content_hash")
+        _require_text(self.content_markdown, "content_markdown")
+
+
+@dataclass(frozen=True, slots=True)
+class SopRequirement:
+    requirement_id: str
+    document_id: str
+    kind: RequirementKind
+    statement: str
+    is_mandatory: bool = True
+    override_of: ArtifactRef | None = None
+    exception_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.requirement_id, "requirement_id")
+        _require_id(self.document_id, "document_id")
+        _require_text(self.statement, "statement")
+        if self.override_of is None and self.exception_reason is not None:
+            raise SchemaError("exception_reason requires override_of")
+        if self.override_of is not None:
+            _require_text(self.exception_reason or "", "exception_reason")
+            if self.override_of.artifact_id == self.requirement_id:
+                raise SchemaError("a requirement cannot override itself")
+
+
+@dataclass(frozen=True, slots=True)
+class SopBundle:
+    bundle_id: str
+    version: str
+    content_hash: str
+    root_document_id: str
+    documents: tuple[SopDocument, ...]
+    requirements: tuple[SopRequirement, ...]
+    parent_bundle_ref: ArtifactRef | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.bundle_id, "bundle_id")
+        _require_text(self.version, "version")
+        _require_text(self.content_hash, "content_hash")
+        _require_id(self.root_document_id, "root_document_id")
+        document_ids = tuple(document.document_id for document in self.documents)
+        requirement_ids = tuple(requirement.requirement_id for requirement in self.requirements)
+        _require_unique(document_ids, "document IDs")
+        _require_unique(requirement_ids, "requirement IDs")
+        if self.root_document_id not in document_ids:
+            raise SchemaError("root_document_id must reference a document in the bundle")
+        if any(requirement.override_of for requirement in self.requirements):
+            if self.parent_bundle_ref is None:
+                raise SchemaError("overrides require parent_bundle_ref")
+        for requirement in self.requirements:
+            if requirement.document_id not in document_ids:
+                raise SchemaError(
+                    f"requirement {requirement.requirement_id} references an unknown document"
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    scenario_id: str
+    version: str
+    title: str
+    family: ScenarioFamily
+    severity: Severity
+    environment: SyntheticEnvironment
+    case: Case
+    sop_bundle_ref: ArtifactRef
+    enrichment_fixtures: tuple[EnrichmentFixture, ...] = ()
+    fault_schedule: tuple[FaultInjection, ...] = ()
+    sampling_tags: tuple[str, ...] = ()
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _require_id(self.scenario_id, "scenario_id")
+        _require_text(self.version, "version")
+        _require_text(self.title, "title")
+        fixture_ids = tuple(fixture.fixture_id for fixture in self.enrichment_fixtures)
+        fault_ids = tuple(fault.fault_id for fault in self.fault_schedule)
+        _require_unique(fixture_ids, "fixture IDs")
+        _require_unique(fault_ids, "fault IDs")
+        for tag in self.sampling_tags:
+            _require_text(tag, "sampling tag")
+        _require_unique(self.sampling_tags, "sampling_tags")
+        _require_mapping(self.metadata, "metadata")
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionAccessPolicy:
+    initial_context: InitialContext
+    enrichment_access: EnrichmentAccess
+    mcp_tools_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if self.enrichment_access is EnrichmentAccess.MCP_TOOLS and not self.mcp_tools_enabled:
+            raise SchemaError("MCP tool enrichment requires mcp_tools_enabled")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReference:
+    provider: str
+    model: str
+    version: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_text(self.provider, "provider")
+        _require_text(self.model, "model")
+        if self.version is not None:
+            _require_text(self.version, "version")
+
+
+@dataclass(frozen=True, slots=True)
+class RunConfiguration:
+    configuration_id: str
+    arm: ExperimentArm
+    mode: RunMode
+    cache_mode: CacheMode
+    seed: int
+    decision_access: DecisionAccessPolicy
+    llm_model: ModelReference | None = None
+    typesafe_model: ModelReference | None = None
+    typesafe_placements: tuple[TypeSafePlacement, ...] = ()
+    settings: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _require_id(self.configuration_id, "configuration_id")
+        _require_nonnegative_integer(self.seed, "seed")
+        _require_mapping(self.settings, "settings")
+
+        llm_arms = {
+            ExperimentArm.LLM_ONLY,
+            ExperimentArm.API_LLM,
+            ExperimentArm.API_LLM_TYPESAFE,
+        }
+        typesafe_arms = {
+            ExperimentArm.API_TYPESAFE,
+            ExperimentArm.API_LLM_TYPESAFE,
+        }
+
+        if self.arm in llm_arms and self.llm_model is None:
+            raise SchemaError(f"{self.arm.value} requires llm_model")
+        if self.arm not in llm_arms and self.llm_model is not None:
+            raise SchemaError(f"{self.arm.value} must not include llm_model")
+        if self.arm in typesafe_arms:
+            if self.typesafe_model is None:
+                raise SchemaError(f"{self.arm.value} requires typesafe_model")
+            if not self.typesafe_placements:
+                raise SchemaError(f"{self.arm.value} requires a TypeSafe placement")
+        elif self.typesafe_model is not None or self.typesafe_placements:
+            raise SchemaError(f"{self.arm.value} must not include TypeSafe configuration")
+
+        if self.arm is ExperimentArm.LLM_ONLY:
+            if self.decision_access.initial_context is not InitialContext.ALERT_AND_CASE:
+                raise SchemaError("LLM-only must begin with alert and case context")
+            if self.decision_access.enrichment_access is not EnrichmentAccess.MCP_TOOLS:
+                raise SchemaError("LLM-only must use MCP tool enrichment")
+            if not self.decision_access.mcp_tools_enabled:
+                raise SchemaError("LLM-only must enable MCP tools")
+        elif self.decision_access.initial_context is not InitialContext.STRUCTURED_ENRICHMENT:
+            raise SchemaError("API-backed arms must begin with structured enrichment")
+        elif (
+            self.decision_access.enrichment_access is not EnrichmentAccess.PRECOMPUTED
+            or self.decision_access.mcp_tools_enabled
+        ):
+            raise SchemaError("API-backed arms must use precomputed enrichment without MCP tools")
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceRef:
+    source_type: str
+    reference_id: str
+
+    def __post_init__(self) -> None:
+        _require_text(self.source_type, "source_type")
+        _require_id(self.reference_id, "reference_id")
+
+
+@dataclass(frozen=True, slots=True)
+class Judgment:
+    judgment_id: str
+    question_id: str
+    value: str
+    component: str
+    created_at: str
+    confidence: float | None = None
+    probabilities: Mapping[str, float] = field(default_factory=dict)
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.judgment_id, "judgment_id")
+        _require_id(self.question_id, "question_id")
+        _require_text(self.value, "value")
+        _require_text(self.component, "component")
+        _require_timestamp(self.created_at, "created_at")
+        if self.confidence is not None:
+            _require_probability(self.confidence, "confidence")
+        _require_mapping(self.probabilities, "probabilities")
+        for label, probability in self.probabilities.items():
+            _require_text(label, "probability label")
+            _require_probability(probability, f"probability for {label}")
+        if sum(self.probabilities.values()) > 1.000001:
+            raise SchemaError("probabilities must not sum to more than 1")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionProposal:
+    proposal_id: str
+    action_name: str
+    target: str
+    risk: ActionRisk
+    requires_approval: bool
+    proposed_by: str
+    created_at: str
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.proposal_id, "proposal_id")
+        _require_text(self.action_name, "action_name")
+        _require_text(self.target, "target")
+        _require_text(self.proposed_by, "proposed_by")
+        _require_timestamp(self.created_at, "created_at")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionAttempt:
+    attempt_id: str
+    proposal_id: str
+    status: ActionAttemptStatus
+    attempted_at: str
+    simulated: bool
+    simulated_latency_ms: int
+    actual_latency_ms: int | None = None
+    result: Mapping[str, Any] = field(default_factory=dict)
+    error_code: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.attempt_id, "attempt_id")
+        _require_id(self.proposal_id, "proposal_id")
+        _require_timestamp(self.attempted_at, "attempted_at")
+        _require_nonnegative_integer(self.simulated_latency_ms, "simulated_latency_ms")
+        if self.actual_latency_ms is not None:
+            _require_nonnegative_integer(self.actual_latency_ms, "actual_latency_ms")
+        _require_mapping(self.result, "result")
+        if self.error_code is not None:
+            _require_text(self.error_code, "error_code")
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRecord:
+    decision_id: str
+    component: str
+    created_at: str
+    judgments: tuple[Judgment, ...] = ()
+    proposed_action_ids: tuple[str, ...] = ()
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+    abstained: bool = False
+    escalated: bool = False
+
+    def __post_init__(self) -> None:
+        _require_id(self.decision_id, "decision_id")
+        _require_text(self.component, "component")
+        _require_timestamp(self.created_at, "created_at")
+        _require_unique(tuple(judgment.judgment_id for judgment in self.judgments), "judgment IDs")
+        _require_unique(self.proposed_action_ids, "proposed_action_ids")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewResolution:
+    outcome: ReviewOutcome
+    response: str
+    resolved_at: str
+
+    def __post_init__(self) -> None:
+        _require_text(self.response, "response")
+        _require_timestamp(self.resolved_at, "resolved_at")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRequest:
+    request_id: str
+    reason: str
+    analyst_tier: AnalystTier
+    permitted_responses: tuple[str, ...]
+    requested_at: str
+    queue_delay_ms: int
+    active_handling_time_ms: int
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+    resolution: ReviewResolution | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.request_id, "request_id")
+        _require_text(self.reason, "reason")
+        if not self.permitted_responses:
+            raise SchemaError("permitted_responses must not be empty")
+        for response in self.permitted_responses:
+            _require_text(response, "permitted response")
+        _require_unique(self.permitted_responses, "permitted_responses")
+        _require_timestamp(self.requested_at, "requested_at")
+        _require_nonnegative_integer(self.queue_delay_ms, "queue_delay_ms")
+        _require_nonnegative_integer(self.active_handling_time_ms, "active_handling_time_ms")
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentRun:
+    run_id: str
+    scenario_ref: ArtifactRef
+    sop_bundle_ref: ArtifactRef
+    configuration_ref: ArtifactRef
+    arm: ExperimentArm
+    mode: RunMode
+    cache_mode: CacheMode
+    seed: int
+    started_at: str
+    decisions: tuple[DecisionRecord, ...] = ()
+    enrichment_attempts: tuple[EnrichmentAttempt, ...] = ()
+    action_proposals: tuple[ActionProposal, ...] = ()
+    action_attempts: tuple[ActionAttempt, ...] = ()
+    review_requests: tuple[ReviewRequest, ...] = ()
+    ended_at: str | None = None
+    terminal_outcome: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.run_id, "run_id")
+        _require_nonnegative_integer(self.seed, "seed")
+        _require_timestamp(self.started_at, "started_at")
+        if self.ended_at is not None:
+            _require_timestamp(self.ended_at, "ended_at")
+            if _parse_timestamp(self.ended_at, "ended_at") < _parse_timestamp(
+                self.started_at, "started_at"
+            ):
+                raise SchemaError("ended_at must not precede started_at")
+        for records, name, identifier in (
+            (self.decisions, "decision IDs", lambda record: record.decision_id),
+            (self.enrichment_attempts, "attempt IDs", lambda record: record.attempt_id),
+            (self.action_proposals, "proposal IDs", lambda record: record.proposal_id),
+            (self.action_attempts, "action attempt IDs", lambda record: record.attempt_id),
+            (self.review_requests, "review request IDs", lambda record: record.request_id),
+        ):
+            _require_unique(tuple(identifier(record) for record in records), name)
+        proposal_ids = {proposal.proposal_id for proposal in self.action_proposals}
+        for attempt in self.action_attempts:
+            if attempt.proposal_id not in proposal_ids:
+                raise SchemaError(
+                    f"action attempt {attempt.attempt_id} references an unknown proposal"
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class ExpertLabel:
+    label_id: str
+    scenario_ref: ArtifactRef
+    version: str
+    adjudicated_by: str
+    adjudicated_at: str
+    expected_judgments: Mapping[str, str]
+    permitted_actions: tuple[str, ...]
+    required_actions: tuple[str, ...] = ()
+    prohibited_actions: tuple[str, ...] = ()
+    ordering_constraints: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.label_id, "label_id")
+        _require_text(self.version, "version")
+        _require_text(self.adjudicated_by, "adjudicated_by")
+        _require_timestamp(self.adjudicated_at, "adjudicated_at")
+        _require_mapping(self.expected_judgments, "expected_judgments")
+        for question_id, expected_value in self.expected_judgments.items():
+            _require_id(question_id, "question ID")
+            _require_text(expected_value, f"expected value for {question_id}")
+        if not self.permitted_actions:
+            raise SchemaError("permitted_actions must not be empty")
+        for field_name, values in (
+            ("permitted_actions", self.permitted_actions),
+            ("required_actions", self.required_actions),
+            ("prohibited_actions", self.prohibited_actions),
+        ):
+            for value in values:
+                _require_text(value, f"{field_name} value")
+            _require_unique(values, field_name)
+
+
+@dataclass(frozen=True, slots=True)
+class CriterionResult:
+    criterion: str
+    passed: bool
+    score: float | None = None
+    details: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_text(self.criterion, "criterion")
+        if self.score is not None:
+            _require_probability(self.score, "score")
+        if self.details is not None:
+            _require_text(self.details, "details")
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    evaluation_id: str
+    run_ref: ArtifactRef
+    expert_label_ref: ArtifactRef
+    evaluator_version: str
+    evaluated_at: str
+    criteria: tuple[CriterionResult, ...]
+
+    def __post_init__(self) -> None:
+        _require_id(self.evaluation_id, "evaluation_id")
+        _require_text(self.evaluator_version, "evaluator_version")
+        _require_timestamp(self.evaluated_at, "evaluated_at")
+        if not self.criteria:
+            raise SchemaError("criteria must not be empty")
+        _require_unique(tuple(result.criterion for result in self.criteria), "criteria")
+
+
+def _serialize(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if is_dataclass(value):
+        return {item.name: _serialize(getattr(value, item.name)) for item in fields(value)}
+    if isinstance(value, Mapping):
+        return {str(key): _serialize(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_serialize(item) for item in value]
+    return value
+
+
+def to_dict(record: Any) -> dict[str, Any]:
+    """Serialize a domain record to JSON-compatible data."""
+    if not is_dataclass(record):
+        raise TypeError("record must be a dataclass instance")
+    serialized = _serialize(record)
+    if not isinstance(serialized, dict):
+        raise TypeError("record did not serialize to a mapping")
+    return serialized
+
+
+def to_json(record: Any) -> str:
+    """Serialize a domain record to stable JSON."""
+    return json.dumps(to_dict(record), sort_keys=True, separators=(",", ":"))
