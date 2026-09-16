@@ -27,14 +27,12 @@ from .domain import (
     RunConfiguration,
     RunMode,
     Scenario,
-    SchemaError,
 )
 from .enrichment import EnrichmentRequest, EnrichmentService, MockEnrichmentProvider
+from .errors import WorkflowError
+from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
-
-
-class WorkflowError(SchemaError):
-    """Raised when a workflow specification or result is invalid."""
+from .trace import StageSpan
 
 
 class WorkflowStatus(str, Enum):
@@ -314,61 +312,6 @@ class AnalystCostModel:
         _require_nonnegative_integer(active_handling_time_ms, "active_handling_time_ms")
         rate = self._rates_by_tier[tier]
         return rate.hourly_rate * Decimal(active_handling_time_ms) / Decimal(3_600_000)
-
-
-@dataclass(frozen=True, slots=True)
-class StageSpan:
-    """Records one deterministic logical stage interval."""
-
-    stage_id: str
-    kind: str
-    start_offset_ms: int
-    duration_ms: int
-    record_ids: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        _require_identifier(self.stage_id, "stage_id")
-        _require_identifier(self.kind, "kind")
-        _require_nonnegative_integer(self.start_offset_ms, "start_offset_ms")
-        _require_nonnegative_integer(self.duration_ms, "duration_ms")
-        for record_id in self.record_ids:
-            _require_identifier(record_id, "record ID")
-        if len(set(self.record_ids)) != len(self.record_ids):
-            raise WorkflowError("record_ids must not contain duplicates")
-
-    @property
-    def end_offset_ms(self) -> int:
-        """Return the logical end offset for this stage."""
-        return self.start_offset_ms + self.duration_ms
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewBinding:
-    """Associates a review request with proposals and SOP requirements."""
-
-    request_id: str
-    proposal_ids: tuple[str, ...] = ()
-    requirement_refs: tuple[ArtifactRef, ...] = ()
-    chain_id: str | None = None
-    sequence_index: int | None = None
-
-    def __post_init__(self) -> None:
-        _require_identifier(self.request_id, "request_id")
-        for proposal_id in self.proposal_ids:
-            _require_identifier(proposal_id, "proposal ID")
-        if len(set(self.proposal_ids)) != len(self.proposal_ids):
-            raise WorkflowError("proposal_ids must not contain duplicates")
-        for requirement_ref in self.requirement_refs:
-            if not isinstance(requirement_ref, ArtifactRef):
-                raise WorkflowError("requirement_refs must contain ArtifactRef values")
-        if len(set(self.requirement_refs)) != len(self.requirement_refs):
-            raise WorkflowError("requirement_refs must not contain duplicates")
-        if self.chain_id is not None:
-            _require_identifier(self.chain_id, "chain_id")
-        if self.sequence_index is not None:
-            _require_nonnegative_integer(self.sequence_index, "sequence_index")
-        if (self.chain_id is None) != (self.sequence_index is None):
-            raise WorkflowError("chain_id and sequence_index must be supplied together")
 
 
 @dataclass(frozen=True, slots=True)

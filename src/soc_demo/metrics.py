@@ -28,7 +28,8 @@ from .domain import (
     to_json,
 )
 from .scenarios import scenario_fingerprint
-from .workflow import StageSpan, WorkflowCost, WorkflowResult
+from .trace import StageSpan
+from .workflow import WorkflowCost, WorkflowResult
 
 
 class MetricsError(SchemaError):

@@ -22,10 +22,12 @@ from .domain import (
     ReviewOutcome,
     ReviewRequest,
     ReviewResolution,
-    SchemaError,
     to_json,
 )
-from .workflow import ReviewBinding, StageSpan, WorkflowError, WorkflowResult
+from .errors import WorkflowError
+from .reviews import ReviewBinding, ReviewChain
+from .trace import StageSpan
+from .workflow import WorkflowResult
 
 
 class ActionExecutionError(WorkflowError):
@@ -48,23 +50,6 @@ class ExecutionStatus(str, Enum):
     BLOCKED = "blocked"
     FAILED = "failed"
     SKIPPED = "skipped"
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewChain:
-    """Defines an ordered analyst review escalation chain."""
-
-    chain_id: str
-    request_ids: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        _require_identifier(self.chain_id, "chain_id")
-        if not self.request_ids:
-            raise ActionExecutionError("request_ids must not be empty")
-        for request_id in self.request_ids:
-            _require_identifier(request_id, "request ID")
-        if len(set(self.request_ids)) != len(self.request_ids):
-            raise ActionExecutionError("request_ids must not contain duplicates")
 
 
 @dataclass(frozen=True, slots=True)
