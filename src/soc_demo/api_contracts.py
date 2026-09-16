@@ -1,4 +1,4 @@
-"""Define contracts for the deterministic API-only experiment arm."""
+"""Define API-only inputs and validate evidence for API-backed decisions."""
 
 from __future__ import annotations
 
@@ -62,6 +62,11 @@ def validate_policy_evidence(
     known_ids.update(entity.entity_id for entity in case.entities)
     known_ids.update(attempt.attempt_id for attempt in attempts)
     evidence_refs = list(result.decision.evidence_refs)
+    evidence_refs.extend(
+        evidence_ref
+        for judgment in result.decision.judgments
+        for evidence_ref in judgment.evidence_refs
+    )
     evidence_refs.extend(
         evidence_ref
         for proposal in result.action_proposals

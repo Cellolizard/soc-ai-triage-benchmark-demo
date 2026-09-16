@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -18,6 +19,7 @@ from .typesafe import (
     TypeSafeRequest,
     TypeSafeResponse,
     TypeSafeUsage,
+    validate_typesafe_response,
 )
 
 
@@ -104,7 +106,7 @@ class TypeSafeDecisionStage:
         model_reference = experiment_input.spec.configuration.typesafe_model
         if model_reference is None:
             raise TypeSafeError("TypeSafe configuration requires typesafe_model")
-        questions = self.question_planner.plan(state)
+        questions = self.question_planner.plan(deepcopy(state))
         request = TypeSafeRequest(
             run_id=experiment_input.spec.run_id,
             call_id=call_id,
@@ -116,11 +118,8 @@ class TypeSafeDecisionStage:
                 start_offset_ms,
             ),
         )
-        response = self.client.evaluate(request)
-        if not isinstance(response, TypeSafeResponse):
-            raise TypeSafeError("client.evaluate must return a TypeSafeResponse value")
-        if response.call_id != request.call_id:
-            raise TypeSafeError("TypeSafe response call_id does not match the request")
+        response = deepcopy(self.client.evaluate(deepcopy(request)))
+        validate_typesafe_response(response, request)
         latency_ms = response.simulated_latency_ms
         if latency_ms == 0 and response.actual_latency_ms is not None:
             latency_ms = response.actual_latency_ms

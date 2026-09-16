@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+
 from .domain import ExperimentArm, to_dict
 from .enrichment_plan import (
     EnrichmentPlanner,
@@ -64,24 +65,34 @@ class ApiLlmDecisionComponent:
     def decide(self, experiment_input: ExperimentInput) -> DecisionResult:
         """Run precomputed enrichment and one structured model decision."""
         _validate_input(experiment_input)
+        if experiment_input.spec.configuration.arm is not ExperimentArm.API_LLM:
+            raise LlmDecisionError("API+LLM component requires the API_LLM experiment arm")
+        return self.propose(experiment_input)
+
+    def propose(self, experiment_input: ExperimentInput) -> DecisionResult:
+        """Generate a proposal for an API+LLM arm before validation or review."""
+        _validate_input(experiment_input)
         model_reference = experiment_input.spec.configuration.llm_model
         if model_reference is None:
             raise LlmDecisionError("API+LLM configuration requires llm_model")
         case = deepcopy(experiment_input.scenario.case)
         steps = self.enrichment_planner.plan(case)
         enrichment = run_precomputed_enrichment(experiment_input, steps)
+        state = {
+            "case": to_dict(case),
+            "enrichment": {
+                step_id: to_dict(attempt)
+                for step_id, attempt in enrichment.evidence_by_step.items()
+            },
+        }
+        if experiment_input.sop_bundle is not None:
+            state["sop"] = to_dict(experiment_input.sop_bundle)
         request = ModelRequest(
             run_id=experiment_input.spec.run_id,
             call_id="api-llm-decision",
             provider=model_reference.provider,
             model=model_reference.model,
-            input={
-                "case": to_dict(case),
-                "enrichment": {
-                    step_id: to_dict(attempt)
-                    for step_id, attempt in enrichment.evidence_by_step.items()
-                },
-            },
+            input=state,
             requested_at=timestamp_at(
                 experiment_input.spec.started_at,
                 enrichment.completion_offset_ms,
@@ -90,7 +101,7 @@ class ApiLlmDecisionComponent:
             response_schema=LLM_DECISION_RESPONSE_SCHEMA,
             tools=(),
         )
-        response = self.model_client.generate(request)
+        response = self.model_client.generate(deepcopy(request))
         validate_model_response(response, request)
         if response.status is not ModelResponseStatus.COMPLETED:
             raise LlmDecisionError("API+LLM requires one completed model response")
@@ -100,13 +111,16 @@ class ApiLlmDecisionComponent:
             raise LlmDecisionError(
                 "completed API+LLM response must contain structured output"
             )
+        latency_ms = response.simulated_latency_ms
+        if latency_ms == 0 and response.actual_latency_ms is not None:
+            latency_ms = response.actual_latency_ms
         stage_spans = list(enrichment.stage_spans)
         stage_spans.append(
             StageSpan(
                 stage_id=f"model-{response.response_id}",
                 kind="llm_call",
                 start_offset_ms=enrichment.completion_offset_ms,
-                duration_ms=response.simulated_latency_ms,
+                duration_ms=latency_ms,
                 record_ids=(response.response_id,),
             )
         )
@@ -134,7 +148,7 @@ class ApiLlmDecisionComponent:
                 ),
             ),
             completion_offset_ms=(
-                enrichment.completion_offset_ms + response.simulated_latency_ms
+                enrichment.completion_offset_ms + latency_ms
             ),
             component_version=self.version,
         )
@@ -158,9 +172,12 @@ def run_api_llm(
 def _validate_input(experiment_input: ExperimentInput) -> None:
     if not isinstance(experiment_input, ExperimentInput):
         raise WorkflowError("experiment_input must be an ExperimentInput value")
-    if experiment_input.spec.configuration.arm is not ExperimentArm.API_LLM:
+    if experiment_input.spec.configuration.arm not in {
+        ExperimentArm.API_LLM,
+        ExperimentArm.API_LLM_TYPESAFE,
+    }:
         raise LlmDecisionError(
-            "API+LLM component requires the API_LLM experiment arm"
+            "LLM proposal requires the API_LLM or API_LLM_TYPESAFE experiment arm"
         )
 
 

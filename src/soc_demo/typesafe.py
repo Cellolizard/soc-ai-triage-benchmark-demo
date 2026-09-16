@@ -371,8 +371,23 @@ class ScriptedTypeSafeClient:
             raise TypeSafeError(f"no scripted response exists for {request.call_id}")
         if response.call_id != request.call_id or response.model != request.model:
             raise TypeSafeError("scripted response does not match the request")
+        validate_typesafe_response(response, request)
         self.calls.append(deepcopy(request))
         return deepcopy(response)
+
+
+def validate_typesafe_response(
+    response: TypeSafeResponse, request: TypeSafeRequest
+) -> None:
+    """Validate response identity and answers against the requested questions."""
+    if not isinstance(response, TypeSafeResponse):
+        raise TypeSafeError("client.evaluate must return a TypeSafeResponse value")
+    if response.call_id != request.call_id:
+        raise TypeSafeError("TypeSafe response call_id does not match the request")
+    if set(response.answers) != set(request.questions):
+        raise TypeSafeError("TypeSafe response answers must match the request questions")
+    for question_id, answer in response.answers.items():
+        _validate_answer(request.questions[question_id], answer, question_id)
 
 
 def _normalize_response(
@@ -439,8 +454,7 @@ def _normalize_answer(
             probabilities=_required_mapping(value, "probabilities"),
             confidence=_required_number(value, "confidence"),
         )
-        if set(answer.probabilities) != set(question.criteria):
-            raise TypeSafeError(f"answer {question_id} probabilities do not match criteria")
+        _validate_answer(question, answer, question_id)
         return answer
     if answer_type != TypeSafeQuestionType.SCORE:
         raise TypeSafeError(f"answer {question_id} has the wrong type")
@@ -450,6 +464,25 @@ def _normalize_answer(
         probabilities=_required_mapping(value, "probabilities"),
         confidence=_required_number(value, "confidence"),
     )
+    _validate_answer(question, answer, question_id)
+    return answer
+
+
+def _validate_answer(
+    question: TypeSafeQuestion, answer: TypeSafeAnswer, question_id: str
+) -> None:
+    if isinstance(question, NoulQuestion):
+        if not isinstance(answer, NoulAnswer):
+            raise TypeSafeError(f"answer {question_id} has the wrong type")
+        return
+    if isinstance(question, ChoiceQuestion):
+        if not isinstance(answer, ChoiceAnswer):
+            raise TypeSafeError(f"answer {question_id} has the wrong type")
+        if set(answer.probabilities) != set(question.criteria):
+            raise TypeSafeError(f"answer {question_id} probabilities do not match criteria")
+        return
+    if not isinstance(answer, ScoreAnswer):
+        raise TypeSafeError(f"answer {question_id} has the wrong type")
     expected_levels = {str(index) for index in range(len(question.criteria))}
     if set(answer.probabilities) != expected_levels:
         raise TypeSafeError(f"answer {question_id} levels do not match criteria")
@@ -460,7 +493,6 @@ def _normalize_answer(
         raise TypeSafeError(f"answer {question_id} legend does not match criteria")
     if not 0 <= answer.score <= len(question.criteria) - 1:
         raise TypeSafeError(f"answer {question_id} score is outside criteria")
-    return answer
 
 
 def _copy_questions(value: Mapping[str, TypeSafeQuestion]) -> dict[str, TypeSafeQuestion]:
