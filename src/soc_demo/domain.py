@@ -846,4 +846,10 @@ def to_dict(record: Any) -> dict[str, Any]:
 
 def to_json(record: Any) -> str:
     """Serialize a domain record to stable JSON."""
-    return json.dumps(to_dict(record), sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        to_dict(record),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
