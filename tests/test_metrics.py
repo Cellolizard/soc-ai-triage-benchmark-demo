@@ -17,6 +17,7 @@ from soc_demo.metrics import (
     calculate_run_metrics,
     evaluate_run,
     trace_from_action,
+    trace_from_triage,
     trace_from_workflow,
 )
 from test_actions import (
@@ -74,6 +75,26 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(metrics.action_dispatch_count, 1)
         self.assertEqual(metrics.action_success_count, 1)
         self.assertEqual(metrics.audit_event_count, 4)
+
+    def test_preserves_all_cost_categories_in_triage_trace(self) -> None:
+        result = replace(
+            make_workflow_result(),
+            cost=replace(
+                make_workflow_result().cost,
+                enrichment_cost_usd="0",
+                analyst_cost_usd="0",
+                llm_cost_usd="0.25",
+                typesafe_cost_usd="0.40",
+                other_cost_usd="0.05",
+            ),
+        )
+
+        trace = trace_from_triage(result, make_scenario())
+
+        self.assertEqual(trace.cost.llm_cost_usd, "0.25")
+        self.assertEqual(trace.cost.typesafe_cost_usd, "0.40")
+        self.assertEqual(trace.cost.other_cost_usd, "0.05")
+        self.assertEqual(trace.cost.total_known_cost_usd, "0.70")
 
     def test_aggregates_percentiles_and_costs_for_one_arm(self) -> None:
         scenario = make_scenario()

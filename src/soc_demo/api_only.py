@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from copy import deepcopy
 from typing import Protocol
 
+from .api_contracts import PolicyContext, WorkflowSpec
 from .domain import (
     Case,
     EvidenceRef,
     Scenario,
 )
-from .enrichment_plan import EnrichmentStep, run_precomputed_enrichment
+from .enrichment_plan import (
+    EnrichmentStep,
+    run_precomputed_enrichment,
+    validate_enrichment_plan,
+)
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
@@ -19,12 +23,9 @@ from .experiment import (
     ExperimentRunner,
     PolicyResult,
     ReviewResolver,
-    ScriptedAnalyst,
-    ScriptedResolution,
     TriageResult,
 )
 from .trace import StageSpan
-from .workflow import PolicyContext, WorkflowSpec
 
 
 class ApiOnlyPolicy(Protocol):
@@ -53,7 +54,7 @@ class ApiOnlyDecisionComponent:
             raise WorkflowError("API-only component requires a WorkflowSpec value")
         _validate_policy(self.policy)
         case = deepcopy(experiment_input.scenario.case)
-        steps = _validate_plan(self.policy.plan(case))
+        steps = validate_enrichment_plan(self.policy.plan(case), source="policy.plan")
         enrichment = run_precomputed_enrichment(experiment_input, steps)
         stage_spans = list(enrichment.stage_spans)
         elapsed_ms = enrichment.completion_offset_ms
@@ -122,22 +123,6 @@ def _validate_policy(policy: ApiOnlyPolicy) -> None:
         getattr(policy, "evaluate", None)
     ):
         raise WorkflowError("policy must implement plan and evaluate")
-
-
-def _validate_plan(value: object) -> tuple[EnrichmentStep, ...]:
-    if not isinstance(value, Iterable):
-        raise WorkflowError("policy.plan must return an iterable")
-    try:
-        steps = tuple(value)
-    except TypeError as error:
-        raise WorkflowError("policy.plan must return an iterable") from error
-    for step in steps:
-        if not isinstance(step, EnrichmentStep):
-            raise WorkflowError("policy.plan must return EnrichmentStep values")
-    step_ids = tuple(step.step_id for step in steps)
-    if len(set(step_ids)) != len(step_ids):
-        raise WorkflowError("enrichment steps must have unique IDs")
-    return steps
 
 
 def _validate_policy_evidence(

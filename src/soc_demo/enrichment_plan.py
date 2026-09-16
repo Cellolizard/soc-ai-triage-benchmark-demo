@@ -99,16 +99,7 @@ def run_precomputed_enrichment(
         ExperimentArm.API_LLM_TYPESAFE,
     }:
         raise WorkflowError("precomputed enrichment requires an API-backed arm")
-    try:
-        copied_steps = tuple(steps)
-    except TypeError as error:
-        raise WorkflowError("steps must be iterable") from error
-    for step in copied_steps:
-        if not isinstance(step, EnrichmentStep):
-            raise WorkflowError("steps must contain EnrichmentStep values")
-    step_ids = tuple(step.step_id for step in copied_steps)
-    if len(step_ids) != len(set(step_ids)):
-        raise WorkflowError("enrichment steps must have unique IDs")
+    copied_steps = validate_enrichment_plan(steps)
 
     scenario = experiment_input.scenario
     provider = MockEnrichmentProvider(
@@ -169,6 +160,27 @@ def run_precomputed_enrichment(
         ),
         completion_offset_ms=elapsed_ms,
     )
+
+
+def validate_enrichment_plan(
+    value: object,
+    *,
+    source: str = "enrichment plan",
+) -> tuple[EnrichmentStep, ...]:
+    """Validate and materialize an ordered enrichment plan."""
+    if not isinstance(value, Iterable):
+        raise WorkflowError(f"{source} must return an iterable")
+    try:
+        steps = tuple(value)
+    except TypeError as error:
+        raise WorkflowError(f"{source} must return an iterable") from error
+    for step in steps:
+        if not isinstance(step, EnrichmentStep):
+            raise WorkflowError(f"{source} must return EnrichmentStep values")
+    step_ids = tuple(step.step_id for step in steps)
+    if len(step_ids) != len(set(step_ids)):
+        raise WorkflowError("enrichment steps must have unique IDs")
+    return steps
 
 
 def _timestamp_at(value: str, offset_ms: int) -> str:

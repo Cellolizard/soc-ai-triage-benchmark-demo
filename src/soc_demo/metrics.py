@@ -36,50 +36,50 @@ from .metric_records import (
 )
 from .scenarios import scenario_fingerprint
 from .trace import StageSpan
-def trace_from_workflow(
+def trace_from_triage(
     result: TriageResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
-    """Create a metrics trace from a completed workflow result."""
+    """Create a metrics trace from a completed triage result."""
     if not isinstance(result, TriageResult):
-        raise MetricsError("result must be a WorkflowResult value")
+        raise MetricsError("result must be a TriageResult value")
     _validate_optional_scenario(result.experiment_run, scenario)
     return RunTrace(
         experiment_run=deepcopy(result.experiment_run),
         stage_spans=deepcopy(result.stage_spans),
-        cost=_cost_from_workflow(result.cost),
+        cost=_cost_from_triage(result.cost),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
     )
 
 
-def trace_from_triage(
+def trace_from_workflow(
     result: TriageResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
-    """Create a metrics trace from an arm-neutral triage result."""
-    return trace_from_workflow(result, scenario)
+    """Create a metrics trace through the legacy workflow name."""
+    return trace_from_triage(result, scenario)
 
 
 def trace_from_action(
-    workflow_result: TriageResult,
+    triage_result: TriageResult,
     action_result: ActionExecutionResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
-    """Combine workflow and action records into one end-to-end trace."""
-    if not isinstance(workflow_result, TriageResult):
-        raise MetricsError("workflow_result must be a WorkflowResult value")
+    """Combine triage and action records into one end-to-end trace."""
+    if not isinstance(triage_result, TriageResult):
+        raise MetricsError("triage_result must be a TriageResult value")
     if not isinstance(action_result, ActionExecutionResult):
         raise MetricsError("action_result must be an ActionExecutionResult value")
-    if workflow_result.experiment_run.run_id != action_result.experiment_run.run_id:
-        raise MetricsError("workflow and action results must reference the same run")
-    if workflow_result.experiment_run.scenario_ref != action_result.experiment_run.scenario_ref:
-        raise MetricsError("workflow and action results must reference the same scenario")
+    if triage_result.experiment_run.run_id != action_result.experiment_run.run_id:
+        raise MetricsError("triage and action results must reference the same run")
+    if triage_result.experiment_run.scenario_ref != action_result.experiment_run.scenario_ref:
+        raise MetricsError("triage and action results must reference the same scenario")
     _validate_optional_scenario(action_result.experiment_run, scenario)
     return RunTrace(
         experiment_run=deepcopy(action_result.experiment_run),
-        stage_spans=deepcopy(workflow_result.stage_spans) + deepcopy(action_result.stage_spans),
-        cost=_cost_from_workflow(workflow_result.cost),
+        stage_spans=deepcopy(triage_result.stage_spans) + deepcopy(action_result.stage_spans),
+        cost=_cost_from_triage(triage_result.cost),
         audit_events=deepcopy(action_result.audit_events),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
@@ -336,12 +336,15 @@ def evaluate_run(
     )
 
 
-def _cost_from_workflow(cost: ExperimentCost) -> CostBreakdown:
+def _cost_from_triage(cost: ExperimentCost) -> CostBreakdown:
     if not isinstance(cost, ExperimentCost):
-        raise MetricsError("cost must be a WorkflowCost value")
+        raise MetricsError("cost must be an ExperimentCost value")
     return CostBreakdown(
         enrichment_cost_usd=cost.enrichment_cost_usd,
         analyst_cost_usd=cost.analyst_cost_usd,
+        llm_cost_usd=cost.llm_cost_usd,
+        typesafe_cost_usd=cost.typesafe_cost_usd,
+        other_cost_usd=cost.other_cost_usd,
         unknown_charge_count=cost.unknown_charge_count,
     )
 
