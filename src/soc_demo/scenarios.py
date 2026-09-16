@@ -354,7 +354,7 @@ def _enrichment_fixture(value: Any, path: str) -> EnrichmentFixture:
             "evidence_status",
             "modeled_latency_ms",
         },
-        {"response", "fault"},
+        {"response", "fault", "usage_units", "cost_usd"},
     )
     fault_value = data.get("fault")
     return _construct(
@@ -374,6 +374,8 @@ def _enrichment_fixture(value: Any, path: str) -> EnrichmentFixture:
             modeled_latency_ms=data["modeled_latency_ms"],
             response=_optional_mapping(data.get("response"), f"{path}.response"),
             fault=None if fault_value is None else _fault(fault_value, f"{path}.fault"),
+            usage_units=data.get("usage_units", 0),
+            cost_usd=data.get("cost_usd", 0),
         ),
         path,
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
@@ -158,7 +159,12 @@ def _require_timestamp(value: str, name: str) -> None:
 
 
 def _require_nonnegative(value: int | float, name: str) -> None:
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value < 0
+    ):
         raise SchemaError(f"{name} must be a non-negative number")
 
 
@@ -354,6 +360,8 @@ class EnrichmentFixture:
     modeled_latency_ms: int
     response: Mapping[str, Any] | None = None
     fault: FaultInjection | None = None
+    usage_units: float = 0
+    cost_usd: float | None = 0
 
     def __post_init__(self) -> None:
         _require_id(self.fixture_id, "fixture_id")
@@ -364,6 +372,9 @@ class EnrichmentFixture:
         _require_nonnegative_integer(self.modeled_latency_ms, "modeled_latency_ms")
         if self.response is not None:
             _require_mapping(self.response, "response")
+        _require_nonnegative(self.usage_units, "usage_units")
+        if self.cost_usd is not None:
+            _require_nonnegative(self.cost_usd, "cost_usd")
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,6 +385,7 @@ class EnrichmentAttempt:
     operation: str
     target: str
     attempted_at: str
+    observed_at: str
     evidence_status: EvidenceStatus
     attempt_number: int
     simulated_latency_ms: int
@@ -391,6 +403,7 @@ class EnrichmentAttempt:
         _require_text(self.operation, "operation")
         _require_text(self.target, "target")
         _require_timestamp(self.attempted_at, "attempted_at")
+        _require_timestamp(self.observed_at, "observed_at")
         _require_positive_integer(self.attempt_number, "attempt_number")
         _require_nonnegative_integer(self.simulated_latency_ms, "simulated_latency_ms")
         if self.actual_latency_ms is not None:

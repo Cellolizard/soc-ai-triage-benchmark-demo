@@ -156,7 +156,7 @@ class ScenarioLoaderTest(unittest.TestCase):
         self.assertEqual(scenario_fingerprint(scenario), scenario_fingerprint(scenario))
         self.assertEqual(
             scenario_fingerprint(scenario),
-            "ae6aea07793fa65dde2088650c3099ffce3082aca497c0cc83dde5e4e4d63d46",
+            "9545fd2bbb92d8e972a53d6154065b83714a57b25737f4ddba5822a6d31cf05f",
         )
         validate_scenario_ref(scenario, scenario_ref)
         self.assertEqual(
@@ -165,7 +165,7 @@ class ScenarioLoaderTest(unittest.TestCase):
         )
         self.assertEqual(
             derive_trial_seed(scenario_ref, master_seed=7, trial_index=2),
-            35469360243343977383330344419589245604293031591647065045655994467765732486207,
+            22057164542603160866727478747148768739471387220264810447452864971452565220641,
         )
         self.assertNotEqual(
             derive_trial_seed(scenario_ref, master_seed=7, trial_index=1),
