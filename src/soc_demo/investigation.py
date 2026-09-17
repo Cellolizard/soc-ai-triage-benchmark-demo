@@ -120,3 +120,4 @@ class InvestigationTrace:
     task_results: tuple[HumanTaskResult, ...]
     turn_offsets_ms: tuple[int, ...]
     version: str = "investigation-runner-v1"
+    component_version: str = field(default="unversioned-component", kw_only=True)

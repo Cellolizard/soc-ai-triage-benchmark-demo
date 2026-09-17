@@ -56,6 +56,7 @@ def run_investigation(
     def finish(result, case):
         return result, case, InvestigationTrace(
             configuration.reference, tuple(task_results), tuple(offsets),
+            component_version=result.component_version,
         )
 
     def fail(code, error, case, *, duration_known=True):
@@ -204,7 +205,7 @@ def _validate_turn(step, offset_ms, started_at, run_id, work) -> None:
             raise WorkflowError("enrichment completion exceeds the timestamp range") from error
         if not start_time <= attempted <= completed <= end_time:
             raise WorkflowError("enrichment work must fall within its turn")
-        if _source_time(attempt.observed_at) > completed:
+        if _source_time(attempt.observed_at) > completed and step.failure is None:
             raise WorkflowError("enrichment must not expose future observations")
     for prefix in ("model", "typesafe"):
         requests = {request.call_id: request for request in getattr(step, f"{prefix}_requests")}

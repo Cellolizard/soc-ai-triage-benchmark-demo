@@ -14,9 +14,7 @@ from .domain import (
     EnrichmentAttempt,
     ExperimentArm,
 )
-from .enrichment import EnrichmentRequest
-from .enrichment_mock import MockEnrichmentProvider
-from .enrichment_service import EnrichmentService
+from .enrichment import EnrichmentService, MockEnrichmentProvider
 from .errors import WorkflowError
 from .experiment import ExperimentCost, ExperimentInput
 from .trace import StageSpan
@@ -160,98 +158,32 @@ def run_precomputed_enrichment(
         raise WorkflowError("precomputed enrichment requires an API-backed arm")
     copied_steps = validate_enrichment_plan(steps)
     layers = validate_investigation_layers(investigation_layers)
+    from .enrichment_execution import EnrichmentPlanExecution
 
+    execution = EnrichmentPlanExecution(
+        create_mock_enrichment_service(experiment_input),
+        run_id=experiment_input.spec.run_id, started_at=experiment_input.spec.started_at,
+        case=experiment_input.scenario.case,
+    )
+    return execution.run(copied_steps, layers)
+
+
+def create_mock_enrichment_service(experiment_input: ExperimentInput) -> EnrichmentService:
+    """Create a fresh fixture-backed session without passing a scenario to planners."""
+    if not isinstance(experiment_input, ExperimentInput):
+        raise WorkflowError("experiment_input must be an ExperimentInput value")
     scenario = experiment_input.scenario
     provider = MockEnrichmentProvider(
         scenario.enrichment_fixtures,
         fault_schedule=scenario.fault_schedule,
     )
-    service = EnrichmentService(
+    return EnrichmentService(
         provider,
         cache_mode=experiment_input.spec.configuration.cache_mode,
         cache_seed=experiment_input.spec.cache_seed,
         cache_latency_ms=experiment_input.spec.cache_latency_ms,
         scenario_fingerprint=experiment_input.spec.scenario_ref.content_hash,
         provider_version=provider.provider_version,
-    )
-    attempts_by_step: dict[str, EnrichmentAttempt] = {}
-    attempts_by_lookup: dict[tuple[str, str, str], EnrichmentAttempt] = {}
-    stage_spans: list[StageSpan] = []
-    elapsed_ms = 0
-
-    def execute(step: EnrichmentStep) -> None:
-        nonlocal elapsed_ms
-        request = EnrichmentRequest(
-            run_id=experiment_input.spec.run_id,
-            call_id=f"enrichment-{step.step_id}",
-            provider=step.provider,
-            operation=step.operation,
-            target=step.target,
-            requested_at=_timestamp_at(experiment_input.spec.started_at, elapsed_ms),
-            fixture_id=step.fixture_id,
-        )
-        attempt = service.lookup(request)
-        attempts_by_step[step.step_id] = attempt
-        attempts_by_lookup[_lookup_key(step)] = attempt
-        stage_spans.append(
-            StageSpan(
-                stage_id=f"enrichment-{step.step_id}",
-                kind="enrichment",
-                start_offset_ms=elapsed_ms,
-                duration_ms=attempt.simulated_latency_ms,
-                record_ids=(attempt.attempt_id,),
-            )
-        )
-        elapsed_ms += attempt.simulated_latency_ms
-
-    for step in copied_steps:
-        execute(step)
-    for layer in layers:
-        selected = validate_enrichment_plan(
-            layer.planner.plan(InvestigationContext(scenario.case, attempts_by_step)),
-            source=f"investigation layer {layer.layer_id}",
-        )
-        for step in selected:
-            previous = attempts_by_step.get(step.step_id)
-            if previous is not None and _lookup_key(previous) != _lookup_key(step):
-                raise WorkflowError("investigation step ID conflicts with an earlier lookup")
-        stage_spans.append(StageSpan(
-            stage_id=f"investigation-{layer.layer_id}",
-            kind="enrichment_planning",
-            start_offset_ms=elapsed_ms,
-            duration_ms=layer.planning_latency_ms,
-        ))
-        elapsed_ms += layer.planning_latency_ms
-        for step in selected:
-            previous = attempts_by_step.get(step.step_id) or attempts_by_lookup.get(
-                _lookup_key(step)
-            )
-            if previous is None:
-                execute(step)
-            else:
-                if step.fixture_id is not None and step.fixture_id != previous.fixture_id:
-                    raise WorkflowError("investigation fixture ID conflicts with reused evidence")
-                attempts_by_step[step.step_id] = previous
-
-    attempts = service.history
-    enrichment_cost = sum(
-        (
-            Decimal(str(attempt.cost_usd))
-            for attempt in attempts
-            if attempt.cost_usd is not None
-        ),
-        Decimal(0),
-    )
-    unknown_charges = sum(1 for attempt in attempts if attempt.cost_usd is None)
-    return PrecomputedEnrichmentResult(
-        attempts=attempts,
-        evidence_by_step=attempts_by_step,
-        stage_spans=tuple(stage_spans),
-        cost=ExperimentCost(
-            enrichment_cost_usd=_decimal_string(enrichment_cost),
-            unknown_charge_count=unknown_charges,
-        ),
-        completion_offset_ms=elapsed_ms,
     )
 
 

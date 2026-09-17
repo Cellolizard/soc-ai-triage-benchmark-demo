@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from .domain import Case, EnrichmentAttempt, EvidenceRef, ExperimentArm, RunMode
 from .errors import WorkflowError
 from .experiment import ExperimentSpec, PolicyResult, _require_timestamp
+from .investigation import HumanTaskIntent, HumanTaskUpdate
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,18 @@ class WorkflowSpec(ExperimentSpec):
         if self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY}:
             raise WorkflowError("API-only workflow supports MOCK and REPLAY modes")
         _require_nonnegative_integer(self.policy_latency_ms, "policy_latency_ms")
+
+
+class HumanEvidencePlanner(Protocol):
+    """Select human evidence acquisition from a policy assessment and completed work."""
+
+    version: str
+
+    def plan(
+        self, context: PolicyContext, assessment: PolicyResult,
+        completed_tasks: tuple[HumanTaskUpdate, ...],
+    ) -> HumanTaskIntent | None:
+        """Return one request, or None to publish the assessment for shared review."""
 
 
 def validate_policy_evidence(

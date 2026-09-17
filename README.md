@@ -356,6 +356,49 @@ reject non-null investigation traces until reconstruction is supported; existing
 snapshots remain compatible. Acquisition does not classify payment instructions
 or establish independent contact authentication.
 
+### Deterministic phishing acquisition
+
+`ApiOnlyInvestigationComponent` in `soc_demo.api_investigation` connects a
+`PhishingAssessmentPolicy` and `PhishingInstructionPlanner` to the shared runner.
+Construct it with the run's `ExperimentInput`, a `WorkflowSpec` whose policy version
+matches the policy, and optional enrichment investigation layers. Use a fresh
+component per run. Pass the same input and an `InvestigationConfig` to
+`ExperimentRunner.run`.
+The investigation trace records the adapter, assessment-policy, and acquisition
+planner versions. Record planner parameters and enrichment-layer configuration in
+the run configuration settings.
+
+Default enrichment and configured layers run once against the initial delivered
+case. Subsequent turns reuse that evidence without additional lookup charges or
+changed observation times. The policy evaluates at enrichment completion and
+again after each human task; `policy_latency_ms` covers assessment and human-request
+selection on each turn. Evidence can become stale while waiting. The component
+does not automatically refresh payment state or enrich newly visible entities.
+
+`PhishingInstructionPlanner` in `soc_demo.phishing_acquisition` requires `PH-ID-03`
+and `BF-ID-03`, an explicit requester ID, and a verification timeout. For unresolved
+instruction assessments, it selects visible `beneficiary_change_request` and
+`payment_instruction_sent` events in source/ID order. Configure private scripts
+with task type `verify_payment_instruction` and subjects from
+`subject_from_event`. Each instruction version gets one attempt. Any terminal
+task outcome suppresses automatic repetition; a different instruction or changed
+content remains eligible. Cases without these instruction events request no task.
+
+Acquisition turns publish no provisional decisions or reviews. After acquisition,
+the final assessment enters the shared Tier 2 review process. Instruction
+verification remains `unknown` under the current assessment rules, even if a
+scripted observation claims success. Collected observations remain in the runtime
+case and investigation trace for inspection; they do not supply an authentication
+policy. Other findings, such as credential exposure, remain independent.
+
+Completed enrichment survives a later planner or policy failure. Invalid future
+observations stop execution before further planning or assessment; their receipts
+and charges can remain in a failed run but cannot support a decision. Serial
+acquisition cannot run alongside response actions: a policy that proposes an
+action while requesting human evidence fails rather than deferring that action.
+This adapter does not implement concurrent urgent financial referrals, payment
+intervention, MCP acquisition, or saved investigation snapshots.
+
 ## Role-based action approvals
 
 `ActionExecutionSpec.role_approval_policy` adds a shared human-authority gate to
