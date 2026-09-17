@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from enum import Enum
 from typing import Protocol
 
@@ -27,6 +27,12 @@ from .domain import (
 )
 from .errors import WorkflowError
 from .failures import RunFailure
+from .investigation import (
+    HumanTaskIntent,
+    InvestigationConfig,
+    InvestigationTrace,
+    ResumableDecisionComponent,
+)
 from .models import ModelRequest, ModelResponse
 from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
@@ -362,7 +368,7 @@ class ExperimentInput:
 
 @dataclass(frozen=True, slots=True)
 class DecisionResult:
-    """Contain the output of one arm-specific decision component."""
+    """Contain one decision turn's result, failure, or request for human evidence."""
 
     decision: DecisionRecord | None
     action_proposals: tuple[ActionProposal, ...] = ()
@@ -377,9 +383,18 @@ class DecisionResult:
     completion_offset_ms: int = 0
     component_version: str = "unversioned-component"
     failure: RunFailure | None = None
+    human_task: HumanTaskIntent | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
-        if self.failure is not None:
+        if self.human_task is not None:
+            if not isinstance(self.human_task, HumanTaskIntent):
+                raise WorkflowError("human_task must be a HumanTaskIntent value")
+            if (
+                self.decision is not None or self.action_proposals or self.review_specs
+                or self.failure is not None
+            ):
+                raise WorkflowError("pending evidence cannot include decisions, actions, or reviews")
+        elif self.failure is not None:
             if not isinstance(self.failure, RunFailure):
                 raise WorkflowError("failure must be a RunFailure value")
             if self.decision is not None or self.action_proposals or self.review_specs:
@@ -515,8 +530,13 @@ class TriageResult:
     typesafe_requests: tuple[TypeSafeRequest, ...] = ()
     typesafe_responses: tuple[TypeSafeResponse, ...] = ()
     failure: RunFailure | None = None
+    investigation: InvestigationTrace | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.investigation is not None and not isinstance(
+            self.investigation, InvestigationTrace
+        ):
+            raise WorkflowError("investigation must be an InvestigationTrace value")
         if not isinstance(self.experiment_run, ExperimentRun):
             raise WorkflowError("experiment_run must be an ExperimentRun value")
         if self.status not in {status.value for status in TriageStatus}:
@@ -570,24 +590,37 @@ class TriageResult:
 
 @dataclass(slots=True)
 class ExperimentRunner:
-    """Run a decision component and the shared human-review simulation."""
+    """Run decisions, optional evidence acquisition, and shared human review."""
 
     def run(
         self,
         experiment_input: ExperimentInput,
-        component: DecisionComponent,
+        component: DecisionComponent | ResumableDecisionComponent,
         analyst: ReviewResolver,
+        *,
+        investigation: InvestigationConfig | None = None,
     ) -> TriageResult:
         """Run one decision component through the common triage lifecycle."""
         if not isinstance(experiment_input, ExperimentInput):
             raise WorkflowError("experiment_input must be an ExperimentInput value")
-        if not callable(getattr(component, "decide", None)):
-            raise WorkflowError("component must implement decide")
         if not callable(getattr(analyst, "resolve", None)):
             raise WorkflowError("analyst must implement resolve")
-        decision_result = component.decide(experiment_input)
+        investigation_trace = None
+        decision_case = experiment_input.scenario.case
+        if investigation is not None:
+            from .investigation_runner import run_investigation
+
+            decision_result, decision_case, investigation_trace = run_investigation(
+                experiment_input, component, investigation,
+            )
+        else:
+            if not callable(getattr(component, "decide", None)):
+                raise WorkflowError("component must implement decide")
+            decision_result = component.decide(experiment_input)
         if not isinstance(decision_result, DecisionResult):
             raise WorkflowError("component.decide must return a DecisionResult value")
+        if decision_result.human_task is not None:
+            raise WorkflowError("human tasks require a configured resumable investigation")
         contract = experiment_input.decision_contract
         if contract is not None and decision_result.failure is None:
             span = StageSpan(
@@ -599,7 +632,7 @@ class ExperimentRunner:
             )
             try:
                 contract.validate(
-                    decision_result.decision, experiment_input.scenario.case,
+                    decision_result.decision, decision_case,
                     decision_result.enrichment_attempts, decision_result.action_proposals,
                 )
             except DecisionContractError as error:
@@ -671,10 +704,11 @@ class ExperimentRunner:
                         sequence_index=step_index,
                     )
                 )
-                analyst_cost += experiment_input.spec.analyst_cost_model.cost_for(
-                    review_step.tier,
-                    review_step.active_handling_time_ms,
-                )
+                with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+                    analyst_cost += experiment_input.spec.analyst_cost_model.cost_for(
+                        review_step.tier,
+                        review_step.active_handling_time_ms,
+                    )
                 if resolution.outcome is not ReviewOutcome.ESCALATED:
                     terminal_outcome = resolution.outcome
                     break
@@ -724,12 +758,13 @@ class ExperimentRunner:
             ended_at=ended_at,
             terminal_outcome=status,
         )
-        cost = replace(
-            decision_result.cost,
-            analyst_cost_usd=_decimal_string(
-                Decimal(decision_result.cost.analyst_cost_usd) + analyst_cost
-            ),
-        )
+        with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+            cost = replace(
+                decision_result.cost,
+                analyst_cost_usd=_decimal_string(
+                    Decimal(decision_result.cost.analyst_cost_usd) + analyst_cost
+                ),
+            )
         return TriageResult(
             experiment_run=experiment_run,
             stage_spans=tuple(stage_spans),
@@ -744,6 +779,7 @@ class ExperimentRunner:
             policy_version=experiment_input.spec.policy_version,
             analyst_version=getattr(analyst, "version", "unversioned-analyst"),
             failure=decision_result.failure,
+            investigation=investigation_trace,
         )
 
 

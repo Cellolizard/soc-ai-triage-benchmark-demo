@@ -315,9 +315,46 @@ Completed work, no response, task failure, and timeout are distinct outcomes.
 A completed task can report that an instruction was not authorized; completion
 does not itself establish instruction authenticity or authorize an action.
 
-The service exposes task-level timing, labor cost, and collected evidence through
-the Python API. It is not connected to experiment resumption, MCP tools, saved run
-snapshots, aggregate metrics, or the dashboard. It makes no external calls.
+### Resumable investigations
+
+Pass an `InvestigationConfig` as `ExperimentRunner.run(..., investigation=config)`
+to enable serial evidence acquisition. Configure the scripts, maximum task count,
+and maximum per-task timeout explicitly. The component must implement
+`advance(InvestigationContext)` instead of `decide(ExperimentInput)`.
+
+Each turn returns a `DecisionResult` containing only that turn's telemetry and
+cost, with absolute run-relative stage offsets. To request evidence, set
+`human_task` to a `HumanTaskIntent` and `decision` to `None`. Pending requests cannot
+include actions, reviews, or failures. The runner binds the subject to a visible
+event, stamps the request time, waits on the logical clock, and resumes at task
+completion. No wall-clock sleep or external contact occurs. Task failures and
+timeouts resume with an outcome but no fabricated evidence. Further requests need
+new IDs and remain subject to the configured limits.
+
+The context exposes the case as of the turn's start, previously collected
+enrichment, completed task outcomes, and the SOP and decision contract. It excludes
+the scenario, response scripts, labor rates, and ground truth. Future alerts and
+events are withheld; entities referenced only by future alerts are withheld too.
+Unreferenced, undated entities are initial context. Fixture authors must keep
+future observations out of otherwise visible payloads. Final citations must
+identify delivered evidence, even when a hidden event occurs during the final
+turn. Collected events remain separate from the original, hash-bound scenario.
+
+The runner accumulates turn telemetry, task labor, and elapsed time before running
+the existing review process. Human-task queue and handling phases contribute to
+human-time metrics; external waiting has its own stage metric. Loaded labor,
+including non-SOC roles, uses `analyst_cost_usd`; unknown charges remain explicit.
+`TriageResult.investigation` retains the acquisition configuration reference and
+completed tasks. Count and timeout-limit failures retain prior work and dispatch
+no final actions or reviews.
+An exception or invalid turn preserves earlier records and marks the unreported
+turn's duration and charge as unknown.
+
+This Python API is opt-in. Existing one-pass adapters, MCP tools, the CLI, and the
+dashboard do not initiate these investigations. Snapshot capture and loading
+reject non-null investigation traces until reconstruction is supported; existing
+snapshots remain compatible. Acquisition does not classify payment instructions
+or establish independent contact authentication.
 
 ## Role-based action approvals
 

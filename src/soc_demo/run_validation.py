@@ -53,6 +53,8 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     action = document["action_result"]
     _require_fields(ExperimentInput, inputs)
     _require_fields(TriageResult, triage)
+    if triage.get("investigation") is not None:
+        raise SchemaError("investigation snapshots are not supported")
     if action is not None:
         _require_fields(ActionExecutionResult, action)
     run = _record(ExperimentRun, (action or triage)["experiment_run"])
@@ -100,6 +102,7 @@ def _require_fields(record_type, value):
     expected = {field.name for field in fields(record_type) if field.init}
     optional = {
         ExperimentInput: {"decision_contract"},
+        TriageResult: {"investigation"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},
     }.get(record_type, set())

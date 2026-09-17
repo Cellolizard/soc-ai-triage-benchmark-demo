@@ -87,6 +87,13 @@ class HumanTaskService:
             return None
         return deepcopy(result)
 
+    def scheduled_completion(self, task_id: str) -> str:
+        """Return the next wake time to the trusted scheduler, never a decision component."""
+        result = self._tasks.get(task_id)
+        if result is None:
+            raise HumanTaskError("task ID is unknown to this run")
+        return result.completed_at
+
     def _complete(
         self, task_id: str, request: HumanTaskRequest, script: HumanTaskScript, offset_ms: int,
     ) -> HumanTaskResult:
@@ -137,5 +144,8 @@ class HumanTaskService:
         return microseconds // 1000
 
     def _at(self, offset_ms: int) -> str:
-        return (self._started_at.astimezone(timezone.utc)
-                + timedelta(milliseconds=offset_ms)).isoformat()
+        try:
+            return (self._started_at.astimezone(timezone.utc)
+                    + timedelta(milliseconds=offset_ms)).isoformat()
+        except OverflowError as error:
+            raise HumanTaskError("task time exceeds the supported timestamp range") from error

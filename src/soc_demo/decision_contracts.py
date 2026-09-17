@@ -121,15 +121,6 @@ class DecisionContract:
         ids = tuple(judgment.question_id for judgment in decision.judgments)
         if len(ids) != len(set(ids)) or set(ids) != set(questions):
             raise DecisionContractError("decision must answer each contract question exactly once")
-        known = Counter([("case", case.case_id)])
-        for source_type, records, attribute in (
-            ("alert", case.alerts, "alert_id"),
-            ("event", case.events, "event_id"),
-            ("entity", case.entities, "entity_id"),
-            ("enrichment", attempts, "attempt_id"),
-        ):
-            known.update((source_type, getattr(record, attribute)) for record in records)
-        refs = list(decision.evidence_refs)
         for judgment in decision.judgments:
             question = questions[judgment.question_id]
             if judgment.value not in question.choices:
@@ -138,11 +129,30 @@ class DecisionContract:
                 raise DecisionContractError("probability labels must be permitted answers")
             if judgment.value != question.uncertain_value and not judgment.evidence_refs:
                 raise DecisionContractError("a non-uncertain judgment requires cited evidence")
-            refs.extend(judgment.evidence_refs)
-        refs.extend(ref for proposal in proposals for ref in proposal.evidence_refs)
-        for ref in refs:
-            if not isinstance(ref, EvidenceRef) or known[(ref.source_type, ref.reference_id)] != 1:
-                raise DecisionContractError("evidence reference must identify one available record")
+        validate_evidence_references(decision, case, attempts, proposals)
+
+
+def validate_evidence_references(
+    decision: DecisionRecord,
+    case: Case,
+    attempts: tuple[EnrichmentAttempt, ...],
+    proposals: tuple[ActionProposal, ...] = (),
+) -> None:
+    """Require every citation to identify one record in the supplied evidence view."""
+    known = Counter([("case", case.case_id)])
+    for source_type, records, attribute in (
+        ("alert", case.alerts, "alert_id"),
+        ("event", case.events, "event_id"),
+        ("entity", case.entities, "entity_id"),
+        ("enrichment", attempts, "attempt_id"),
+    ):
+        known.update((source_type, getattr(record, attribute)) for record in records)
+    refs = list(decision.evidence_refs)
+    refs.extend(ref for judgment in decision.judgments for ref in judgment.evidence_refs)
+    refs.extend(ref for proposal in proposals for ref in proposal.evidence_refs)
+    for ref in refs:
+        if not isinstance(ref, EvidenceRef) or known[(ref.source_type, ref.reference_id)] != 1:
+            raise DecisionContractError("evidence reference must identify one available record")
 
 
 def _text(value: object, name: str) -> None:

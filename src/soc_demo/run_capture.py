@@ -31,6 +31,8 @@ def capture_run(
         raise RunFormatError("experiment_input must be an ExperimentInput value")
     if not isinstance(triage_result, TriageResult):
         raise RunFormatError("triage_result must be a TriageResult value")
+    if triage_result.investigation is not None:
+        raise RunFormatError("investigation snapshots are not supported")
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):
         raise RunFormatError("action_result must be an ActionExecutionResult value")
     trace = (

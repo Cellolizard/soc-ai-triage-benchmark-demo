@@ -115,10 +115,12 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
     ]
     triage_latency_ms = min(action_starts, default=total_latency_ms)
     human_queue_ms = sum(
-        span.duration_ms for span in trace.stage_spans if span.kind == "human_queue"
+        span.duration_ms for span in trace.stage_spans
+        if span.kind in {"human_queue", "human_task_queue"}
     )
     human_handling_ms = sum(
-        span.duration_ms for span in trace.stage_spans if span.kind == "human_handling"
+        span.duration_ms for span in trace.stage_spans
+        if span.kind in {"human_handling", "human_task_handling"}
     )
     enrichment_attempts = tuple(run.enrichment_attempts)
     incomplete_statuses = {
@@ -160,7 +162,8 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
         total_latency_ms=total_latency_ms,
         triage_latency_ms=triage_latency_ms,
         time_to_human_queue_ms=min(
-            (span.start_offset_ms for span in trace.stage_spans if span.kind == "human_queue"),
+            (span.start_offset_ms for span in trace.stage_spans
+             if span.kind in {"human_queue", "human_task_queue"}),
             default=None,
         ),
         human_queue_ms=human_queue_ms,
