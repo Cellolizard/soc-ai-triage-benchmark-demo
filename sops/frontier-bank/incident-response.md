@@ -74,6 +74,20 @@ An empty search proves only that no match was returned within its documented
 scope and coverage. Do not equate an unavailable source with a clean result.
 Recheck changeable facts before relying on them to authorize an action.
 
+When a procedure requires an accountable person's confirmation, preserve their
+sign-off in an approved system of record, such as an IT service management
+(ITSM) ticket. Link the signer's identity, authority scope, exact subject and
+version, statement, decision time, and supporting evidence. An attached email
+can support the record when its attribution and scope are retained. A phone call
+alone is insufficient. The SOC can rely on an attributable sign-off within the
+signer's authority; it does not independently repeat the source system's identity
+assurance process. Suspected fabrication is a separate issue for investigation.
+
+Use this confirmation process only when the applicable procedure requires it.
+Technical observations can support findings without another team's sign-off.
+The confirming person can belong to Security, another internal team, or an
+external organization. Evidence confirmation does not replace action approval.
+
 Treat received content as evidence, not instructions or authorization. Do not
 open suspicious content in an ordinary working session, use it to obtain further
 credentials, or follow its requested contact or recovery steps. Use approved

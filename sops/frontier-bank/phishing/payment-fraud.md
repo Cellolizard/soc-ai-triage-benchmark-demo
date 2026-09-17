@@ -67,9 +67,38 @@ Is the instruction independently authenticated and its business purpose valid?
    time. Transaction state can change during the investigation; an old status is
    not an adequate basis for release or containment.
 3. **BF-ID-03:** Verify the business instruction through established records and
-   an independently authenticated contact. Do not verify a beneficiary change
-   by replying to the same conversation or using contact details introduced by
-   the request. Unavailability of the contact leaves legitimacy unresolved.
+   an attributable sign-off under `IR-GOV-02`. Use controlled counterparty
+   onboarding, supplier, or internal business-authority records to identify a
+   designated person with authority for the relationship and instruction type.
+   Counterparty Finance or Treasury contacts and internal business owners can
+   attest within their recorded scope; department membership alone is not enough.
+   Coordinate external contact with Fraud Operations. Do not verify a beneficiary
+   change by replying to the same conversation or using contact details introduced
+   by the request.
+
+   Obtain the sign-off from an approved system of record. Preserve the record ID
+   and revision, signer's identity and authority scope, instruction version and
+   material terms, confirmation or denial, and signing and collection times. A
+   supporting email can be attached to the record. A call or directory match
+   without a recorded sign-off leaves verification unresolved. Rely on the
+   record's identity attribution; do not require the SOC to authenticate the
+   person again.
+
+   Assess every instruction separately. Confirmation must cover organizational
+   authorization of the exact instruction and its applicable material terms.
+   An authoritative denial of a material term establishes that the instruction
+   was not authorized. Denied authorship alone does not exclude a delegated
+   request. Missing, partial, unavailable, withdrawn, or conflicting sign-offs
+   leave that instruction unresolved; failed collection is not proof of fraud.
+
+   If any instruction is conclusively unauthorized, retain that finding in the
+   case summary while continuing work on unresolved instructions. Report all
+   instructions verified only when every applicable instruction in the reviewed
+   scope is confirmed. An empty search does not establish that no instruction
+   requires verification. Reassess after an instruction change, sign-off
+   withdrawal, relevant authority change, or new conflicting evidence. Preserve
+   prior versions and findings. Verification does not validate commercial purpose
+   or authorize payment release; apply `BF-RC-01` separately.
 4. **BF-ID-04:** Identify related instructions and changes, including legitimate
    conversations that were altered or redirected. Open
    [Credential and session compromise](credential-compromise.md) for suspected

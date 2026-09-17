@@ -33,6 +33,7 @@ rights or replace the requirements in the linked procedures.
 | Compensating control | An authorized alternative measure used to reduce an exposure when the intended control is unavailable or incomplete. Its limitations remain part of the incident assessment. |
 | Residual risk | Risk that remains after response measures. Record its owner and acceptance or unresolved status; do not represent it as eliminated. |
 | Out-of-band verification | Confirmation through an independently established channel, not contact details supplied only by the suspect message or compromised conversation. |
+| Recorded attestation | An attributable statement about a specific subject, preserved in a system of record with the signer's identity, authority scope, decision time, and supporting evidence. It can support a finding without granting authority to execute a response action. |
 | Accepted handoff | A transfer of specified work that the receiving owner has acknowledged, with outstanding decisions and review timing recorded. Sending a request alone is not acceptance. |
 
 ## Messaging, identity, and endpoint response
@@ -64,6 +65,7 @@ rights or replace the requirements in the linked procedures.
 | CISO | Chief information security officer. |
 | CIO | Chief information officer. |
 | DLP | Data loss prevention. |
+| ITSM | IT service management. |
 | SOC | Security operations center. |
 | SOP | Standard operating procedure. |
 | UTC | Coordinated Universal Time. |
