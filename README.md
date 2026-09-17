@@ -286,6 +286,39 @@ and loaded Tier 2 labor cost use the existing shared review engine and experimen
 timing controls. The policy proposes no response actions and grants no authority.
 The packaged CLI demo remains separate; corpus execution uses the Python API.
 
+## Human evidence tasks
+
+`HumanTaskService` in `soc_demo.human_task_service` simulates obtaining evidence
+through human work, separately from action approval. Contracts in
+`soc_demo.human_tasks` define requests, synthetic response scripts, receipts, and
+results. `subject_from_event` binds a request to an event's source, ID, and complete
+content. This binding detects changed instructions; it does not authenticate them.
+
+Each script specifies sequential queue, active handling, and external waiting
+phases. Labor cost equals annual loaded cost divided by annual workable hours,
+multiplied by active handling hours. Calculations use 28-digit decimal precision
+and half-even rounding. Queue and external waiting incur no modeled labor cost.
+Unknown rates remain unknown when active work occurs; no role-to-tier mapping is
+inferred.
+
+`submit` returns a receipt without the scripted outcome or completion time.
+`collect` returns `None` until the task finishes. The orchestrator owns the logical
+clock and private scripts; decision components receive only receipts and released
+observations. Use a fresh service for each run and equivalent scripts across
+comparison arms. Exact request retries return the original receipt. Reusing an ID
+with changed inputs fails; a new ID schedules additional work.
+
+The request deadline limits total elapsed time, including queues and waiting.
+A timeout charges only handling performed before that deadline and releases no
+partial or late evidence. Completion exactly at the deadline is permitted.
+Completed work, no response, task failure, and timeout are distinct outcomes.
+A completed task can report that an instruction was not authorized; completion
+does not itself establish instruction authenticity or authorize an action.
+
+The service exposes task-level timing, labor cost, and collected evidence through
+the Python API. It is not connected to experiment resumption, MCP tools, saved run
+snapshots, aggregate metrics, or the dashboard. It makes no external calls.
+
 ## Role-based action approvals
 
 `ActionExecutionSpec.role_approval_policy` adds a shared human-authority gate to
