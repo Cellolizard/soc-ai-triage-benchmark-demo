@@ -16,6 +16,17 @@ Use [`.env.example`](.env.example) as the environment-variable reference.
 
 `SOC_DEMO_MODE=mock` is the required safe default. Provider-specific credentials and model identifiers are optional and should be configured only for an explicitly selected experiment arm.
 
+## Frontier Bank procedures
+
+The [draft SOP collection](sops/frontier-bank/README.md) defines a process-first
+phishing response for Frontier Bank. It covers Identification, Containment,
+Eradication, and Recovery, with shared response authority and branches for
+credential compromise, malware delivery, and payment fraud.
+
+The proposed policies are independent of response tools and decision technologies.
+They are not approved operational controls or regulatory requirements. The offline
+demo uses separate, minimal fixtures and does not execute this collection.
+
 ## Run the offline demo
 
 From the repository root, run:
