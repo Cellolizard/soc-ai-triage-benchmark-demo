@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
 from .errors import WorkflowError
@@ -15,6 +15,7 @@ from .experiment import (
     TriageResult,
 )
 from .scenario_corpus import ScenarioCorpusEntry
+from .sops import SopBundleCatalog, SopLoadError
 
 
 InputFactory: TypeAlias = Callable[[ScenarioCorpusEntry], ExperimentInput]
@@ -48,6 +49,13 @@ class CorpusExperimentRunner:
     """Run selected entries with caller-provided experiment components."""
 
     experiment_runner: ExperimentRunner = field(default_factory=ExperimentRunner)
+    sop_catalog: SopBundleCatalog | None = None
+
+    def __post_init__(self) -> None:
+        if self.sop_catalog is not None and not isinstance(
+            self.sop_catalog, SopBundleCatalog
+        ):
+            raise WorkflowError("sop_catalog must be a SopBundleCatalog value")
 
     def run(
         self,
@@ -80,6 +88,7 @@ class CorpusExperimentRunner:
                 raise WorkflowError("input_factory must return ExperimentInput values")
             if experiment_input.spec.scenario_ref != entry.scenario_ref:
                 raise WorkflowError("input_factory returned an input for the wrong scenario")
+            experiment_input = self._attach_sop_bundle(entry, experiment_input)
             run_id = experiment_input.spec.run_id
             if run_id in run_ids:
                 raise WorkflowError(f"entries must produce unique run IDs: {run_id}")
@@ -93,3 +102,22 @@ class CorpusExperimentRunner:
             result = self.experiment_runner.run(experiment_input, component, analyst)
             runs.append(CorpusRun(entry, experiment_input, result))
         return tuple(runs)
+
+    def _attach_sop_bundle(
+        self,
+        entry: ScenarioCorpusEntry,
+        experiment_input: ExperimentInput,
+    ) -> ExperimentInput:
+        if self.sop_catalog is None:
+            return experiment_input
+        try:
+            resolved_sop = self.sop_catalog.resolve(entry.scenario.sop_bundle_ref)
+        except SopLoadError as error:
+            raise WorkflowError(f"{entry.path}: {error}") from error
+        if experiment_input.sop_bundle is None:
+            return replace(experiment_input, sop_bundle=resolved_sop)
+        if experiment_input.sop_bundle != resolved_sop:
+            raise WorkflowError(
+                "input_factory returned an SOP bundle that does not match the catalog"
+            )
+        return experiment_input

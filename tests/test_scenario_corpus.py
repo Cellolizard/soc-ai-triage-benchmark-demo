@@ -149,6 +149,24 @@ class ScenarioCorpusTest(unittest.TestCase):
         with self.assertRaisesRegex(ScenarioCorpusError, "does not exist"):
             load_scenario_corpus(CORPUS_ROOT, sop_catalog=SopBundleCatalog())
 
+    def test_runner_attaches_catalog_sop_to_experiment_input(self) -> None:
+        bundle = load_sop_markdown_bundle_file(
+            Path(__file__).parents[1] / "sops" / "frontier-bank" / "requirements.json"
+        )
+        entry = load_scenario_corpus(CORPUS_ROOT).select(limit=1)[0]
+
+        runs = CorpusExperimentRunner(
+            sop_catalog=SopBundleCatalog((bundle,))
+        ).run(
+            (entry,),
+            lambda selected: ExperimentInput(make_spec(selected.scenario), selected.scenario),
+            lambda _: EmptyDecisionComponent(),
+            lambda _: ScriptedAnalyst({}),
+        )
+
+        self.assertIsNotNone(runs[0].experiment_input.sop_bundle)
+        self.assertEqual(runs[0].experiment_input.sop_bundle.bundle, bundle)
+
     def test_rejects_duplicate_run_ids_before_running_components(self) -> None:
         entries = load_scenario_corpus(CORPUS_ROOT).select(limit=2)
         component_calls = []
