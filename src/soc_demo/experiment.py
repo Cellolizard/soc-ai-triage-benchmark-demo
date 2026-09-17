@@ -262,7 +262,12 @@ class PolicyResult:
 
 @dataclass(frozen=True, slots=True)
 class ExperimentSpec:
-    """Pin the shared inputs and versions for one experiment run."""
+    """Pin the shared inputs and versions for one experiment run.
+
+    Nonempty review_timing replaces queue and handling durations by tier without
+    changing review requirements or escalation paths. An empty tuple preserves
+    the durations supplied by each decision component.
+    """
 
     run_id: str
     scenario_ref: ArtifactRef
@@ -275,6 +280,7 @@ class ExperimentSpec:
     analyst_cost_model: AnalystCostModel
     cache_latency_ms: int = 0
     cache_seed: tuple[EnrichmentAttempt, ...] = ()
+    review_timing: tuple[ReviewStep, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
         _require_identifier(self.run_id, "run_id")
@@ -307,6 +313,18 @@ class ExperimentSpec:
         if self.configuration.cache_mode is CacheMode.WARM and not copied_seed:
             raise WorkflowError("WARM cache mode requires cache_seed")
         object.__setattr__(self, "cache_seed", copied_seed)
+        try:
+            timings = tuple(self.review_timing)
+        except TypeError as error:
+            raise WorkflowError("review_timing must be iterable") from error
+        if any(not isinstance(step, ReviewStep) for step in timings):
+            raise WorkflowError("review_timing must contain ReviewStep values")
+        if timings and (
+            len(timings) != len(AnalystTier)
+            or {step.tier for step in timings} != set(AnalystTier)
+        ):
+            raise WorkflowError("review_timing must define every analyst tier exactly once")
+        object.__setattr__(self, "review_timing", timings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -570,9 +588,11 @@ class ExperimentRunner:
         analyst_cost = Decimal(0)
         review_terminal_outcomes: list[ReviewOutcome] = []
         elapsed_ms = decision_result.completion_offset_ms
+        review_timing = {step.tier: step for step in experiment_input.spec.review_timing}
         for review in decision_result.review_specs:
             terminal_outcome: ReviewOutcome | None = None
             for step_index, review_step in enumerate(review.steps):
+                review_step = review_timing.get(review_step.tier, review_step)
                 request_id = f"{review.review_id}-{review_step.tier.value}"
                 request = ReviewRequest(
                     request_id=request_id,

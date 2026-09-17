@@ -93,6 +93,33 @@ clears the selection. Comparisons accept triage snapshots only. Failed outcomes
 remain visible; unknown measurements are not converted to zero. Cost values retain
 their recorded decimal precision. No accuracy or compliance score is inferred.
 
+## Corpus run configuration
+
+`CorpusRunFactory` in `soc_demo.corpus_configuration` prepares inputs for selected
+scenarios and one experiment arm. It requires explicit workflow and policy versions, a
+master seed, a trial index, loaded labor rates, per-tier review durations, and
+scenario-specific analyst response scripts. `CorpusExperimentRunner.run` accepts
+the factory as `input_factory` and its `analyst_for` method as `analyst_factory`.
+Decision components and the SOP catalog are supplied separately. Corpus execution
+is not exposed by the CLI or dashboard.
+
+Analyst response scripts are keyed by scenario ID. Use the same script catalog
+across paired arms and trials so each configuration records the same controls.
+
+Trial seeds depend on the master seed, scenario reference, and trial index. They
+are independent of arm and selection order. Run IDs include the group, arm, trial
+index, and a hash of the pinned scenario and execution configuration. Configuration
+hashes include declared model settings, labor rates, review scripts, timing,
+versions, and any supplied cache seed. Changing the group creates new run IDs
+without creating independent samples. Logical time starts when the case opens.
+
+Review timing controls replace queue and handling durations for each requested
+tier; they do not add reviews or change escalation paths. Only active handling
+time incurs labor cost. Missing scripts or responses fail instead of implying
+approval. Scripts are recorded as experiment settings, not derived from expert
+labels or added to provider inputs. Warm-cache runs require explicit seeds for
+each selected scenario. The factory supports mock and replay modes only.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage

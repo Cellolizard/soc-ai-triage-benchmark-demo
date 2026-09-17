@@ -129,6 +129,7 @@ class ComparisonValidationTest(unittest.TestCase):
             (SPEC + "cache_latency_ms", 90),
             (SPEC + "cache_seed", [{"attempt_id": PRIVATE}]),
             (SPEC + "analyst_cost_model", {**spec["analyst_cost_model"], "version": PRIVATE}),
+            (SPEC + "review_timing", [{"tier": "tier_1", "queue_delay_ms": 100}]),
             (CONFIG + "seed", 123),
             (CONFIG + "mode", "replay"),
             (CONFIG + "cache_mode", "warm"),
@@ -140,6 +141,15 @@ class ComparisonValidationTest(unittest.TestCase):
             with self.subTest(path=path):
                 altered = changed(snapshot, path, value)
                 self.assert_invalid((paired((self.snapshots[0], altered)),), path.split(".")[-1])
+
+    def test_legacy_snapshots_use_component_review_timing(self):
+        legacy = []
+        for snapshot in self.snapshots:
+            document = snapshot.to_dict()
+            del document["experiment_input"]["spec"]["review_timing"]
+            legacy.append(RunSnapshot(json.dumps(document)))
+        validate_pairs((paired(tuple(legacy)),), self.baseline)
+        validate_pairs((paired((legacy[0], self.snapshots[1])),), self.baseline)
 
     def test_rejects_scenario_reference_mismatch(self):
         different = make_snapshot(ExperimentArm.API_LLM, scenario_id=PRIVATE)

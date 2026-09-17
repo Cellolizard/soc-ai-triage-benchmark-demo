@@ -85,6 +85,7 @@ def validate_pairs(
                 for name in _SHARED_CONFIGURATION_FIELDS
             })
             current_controls.update({
+                "spec.review_timing": spec.get("review_timing", []),
                 "experiment_input.scenario": inputs["scenario"],
                 "experiment_input.sop_bundle": inputs["sop_bundle"],
                 "triage_result.analyst_version": document["triage_result"]["analyst_version"],
