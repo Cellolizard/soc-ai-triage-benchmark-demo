@@ -4,23 +4,26 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .domain import Case, EnrichmentAttempt, EvidenceRef, ExperimentArm, RunMode
 from .errors import WorkflowError
-from .experiment import ExperimentSpec, PolicyResult
+from .experiment import ExperimentSpec, PolicyResult, _require_timestamp
 
 
 @dataclass(frozen=True, slots=True)
 class PolicyContext:
-    """Contain the case and completed enrichment evidence."""
+    """Contain the case, completed evidence, and optional simulated evaluation time."""
 
     case: Case
     evidence_by_step: Mapping[str, EnrichmentAttempt]
+    logical_time: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.case, Case):
             raise WorkflowError("case must be a Case value")
+        if self.logical_time is not None:
+            _require_timestamp(self.logical_time, "logical_time")
         try:
             copied = dict(self.evidence_by_step)
         except (TypeError, ValueError) as error:

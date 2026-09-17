@@ -29,6 +29,7 @@ from .experiment import (
     PolicyResult,
     ReviewResolver,
     TriageResult,
+    _timestamp_at,
 )
 from .trace import StageSpan
 
@@ -72,7 +73,10 @@ class ApiOnlyDecisionComponent:
         stage_spans = list(enrichment.stage_spans)
         elapsed_ms = enrichment.completion_offset_ms
 
-        context = PolicyContext(case, enrichment.evidence_by_step)
+        context = PolicyContext(
+            case, enrichment.evidence_by_step,
+            logical_time=_timestamp_at(spec.started_at, elapsed_ms),
+        )
         policy_result = self.policy.evaluate(context)
         validate_policy_evidence(policy_result, case, enrichment.attempts)
         policy_record_ids = (policy_result.decision.decision_id,) + tuple(

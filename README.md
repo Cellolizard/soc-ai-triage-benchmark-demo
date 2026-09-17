@@ -236,6 +236,56 @@ authority, or produce a target-specific response plan. Response policies and
 expert-label evaluation remain separate. The packaged CLI demo does not select
 this contract.
 
+## Deterministic phishing assessment
+
+`PhishingAssessmentPolicy` in `soc_demo.phishing_assessment` implements a bounded
+API-only assessment. Use it with `ApiOnlyDecisionComponent`. Its initial plan
+uses `DefaultEnrichmentPlanner`; configure `PhishingInvestigationPlanner` as a
+separate investigation layer to collect payment evidence. Evaluation reads only
+the normalized case and collected enrichment, not scenario IDs or expert labels.
+
+| Evidence | Finding |
+| --- | --- |
+| Credential submission linked to an earlier received message | Suspected credential exposure |
+| Attachment opening linked to a received message and a subsequent suspicious process on the same identified device | Suspected payload execution, not confirmed attribution |
+| An instruction linked to a payment with fresh, consistent Treasury evidence | Pending, sent, or rejected financial exposure |
+
+Message and device correlations require matching source namespaces and explicit
+identifiers. Case membership alone is insufficient. Normalized event types are
+trusted synthetic observations; the policy does not interpret raw message text,
+alert tags, or entity labels as findings. Reputation alone does not establish
+message intent or execution, and privilege alone does not establish compromise.
+
+Payment findings require the exact provider, operation, and target. Observation
+must be no later than lookup completion, and completion no later than evaluation.
+A usable result must be available, have no error, and satisfy the configured maximum age.
+Forward state progression is permitted; conflicting observations, unexplained
+regressions, unsupported state events, or missing instruction links remain
+unresolved. Multiple payments require consistent assessment categories; mixed
+states return `unknown`, not an inferred worst-case category.
+
+Version 1 has no classification rules for message intent, application-access
+exposure, instruction verification, or privileged-access exposure. Those questions
+retain their uncertain answers. The policy never infers `not_observed` or
+`not_applicable` from absent evidence. Any `unknown`, `undetermined`, or
+`suspected` answer triggers an evidence-specific Tier 2 review under `PH-ID-07`.
+One review covers the unresolved questions; it is not an action approval.
+Review disposition does not replace the recorded assessment or establish closure.
+
+Construction requires a resolved SOP bundle containing `PH-ID-07`, an explicit
+Tier 2 `ReviewStep`, and `payment_max_age_ms`. The maximum age is an experiment
+parameter, not a bank policy threshold. Record it in configuration settings and
+pin `PHISHING_ASSESSMENT_VERSION` as the policy version. Supply
+`phishing_decision_contract()` as `ExperimentInput.decision_contract` and record
+the default and investigation planner configuration as usual.
+
+`PolicyContext.logical_time` identifies the simulated evaluation start. The
+API-only component supplies it after enrichment and investigation finish. Direct
+assessment calls must supply it explicitly. Review queue time, active handling,
+and loaded Tier 2 labor cost use the existing shared review engine and experiment
+timing controls. The policy proposes no response actions and grants no authority.
+The packaged CLI demo remains separate; corpus execution uses the Python API.
+
 ## Role-based action approvals
 
 `ActionExecutionSpec.role_approval_policy` adds a shared human-authority gate to
