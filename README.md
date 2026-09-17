@@ -236,6 +236,51 @@ authority, or produce a target-specific response plan. Response policies and
 expert-label evaluation remain separate. The packaged CLI demo does not select
 this contract.
 
+## Role-based action approvals
+
+`ActionExecutionSpec.role_approval_policy` adds a shared human-authority gate to
+simulated action execution. A `RoleApprovalPolicy` in `soc_demo.approvals` contains
+a versioned synthetic principal directory, an authority scope catalog, and an
+explicit `ApprovalPlan` for each proposal. Configure these as trusted experiment
+inputs, separate from model output. A missing plan blocks execution when this
+gate is configured. Without a role policy, only the existing action-policy and
+analyst-review checks apply.
+
+Each plan requires all listed roles. Grants must match the required role and
+scope exactly, and the scope must enumerate the action name and target. Roles
+include Tier 2 security, Tier 3 incident lead, service owner, Legal, and payment
+authority. Tier 3 does not imply ownership, Legal approval, or payment authority.
+Plans explicitly specify requester independence and distinct approvers. The
+directory's canonical person IDs prevent multiple accounts for one person from
+satisfying those constraints. Service identities cannot provide human approval.
+For a human-initiated request, identify that person as the requester, not the
+service account that carries the request.
+
+Create `ApprovalRecord` fixtures using `approval_binding_hash`, then pass them to
+`execution_input_from_triage(..., approval_records=...)`. The hash binds the
+complete proposal and plan to the run. It detects changes but does not authenticate
+identities, sign approvals, or validate external state behind evidence references.
+The gate checks approval outcome, authority, binding, and validity period before
+every invocation, including retries. Duplicate decisions for one requirement are
+rejected. Role approvals cannot override an action-policy denial or replace its
+required analyst reviews. An empty plan waives only the additional role check.
+
+Saved action results retain the complete role policy and supplied records.
+Authorization decisions identify inspected approval records. Snapshot validation
+rechecks role authority for recorded invocations; older snapshots remain readable.
+Reusing an execution ID with changed policy or records fails.
+
+These fixtures represent existing decisions. They do not simulate approval
+requests, owner or payment-officer labor, queue time, or revocation. Approval
+checks add no modeled latency. Existing analyst metrics therefore do not represent
+the full human cost of these approvals. SOP action-class selection, response
+planning, and current-state revalidation remain separate from this gate. The CLI
+demo does not configure a role policy.
+
+Action execution retries require an explicit `not_applied` effect state as well
+as a configured retryable error. An applied or unknown effect stops automatic
+retries and remains recorded with the failed attempt.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage

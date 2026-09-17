@@ -3,7 +3,19 @@
 from dataclasses import fields
 from typing import Any
 
-from .actions import ActionExecutionResult, AuditEvent
+from .actions import ActionExecutionResult, AuditEvent, AuthorizationDecision
+from .approvals import (
+    ApprovalPlan,
+    ApprovalPrincipal,
+    ApprovalRecord,
+    ApprovalRequirement,
+    ApprovalRole,
+    AuthorityScope,
+    RoleApprovalPolicy,
+    RoleGrant,
+    check_role_approvals,
+    validate_approval_records,
+)
 from .decision_contracts import DecisionContract, DecisionQuestion
 from .domain import (
     ActionAttempt,
@@ -44,6 +56,8 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     if action is not None:
         _require_fields(ActionExecutionResult, action)
     run = _record(ExperimentRun, (action or triage)["experiment_run"])
+    if action is not None:
+        _validate_role_approvals(action, run)
     scenario = load_scenario(inputs["scenario"])
     validate_scenario_ref(scenario, run.scenario_ref)
     failure = _record(RunFailure, triage["failure"]) if triage["failure"] is not None else None
@@ -77,13 +91,18 @@ def _record(record_type, value):
     _require_fields(record_type, value)
     converted = dict(value)
     for name, converter in _CONVERTERS.get(record_type, {}).items():
-        converted[name] = converter(value[name])
+        if name in value:
+            converted[name] = converter(value[name])
     return record_type(**converted)
 
 
 def _require_fields(record_type, value):
     expected = {field.name for field in fields(record_type) if field.init}
-    optional = {"decision_contract"} if record_type is ExperimentInput else set()
+    optional = {
+        ExperimentInput: {"decision_contract"},
+        ActionExecutionResult: {"role_approval_policy", "approval_records"},
+        AuthorizationDecision: {"approval_record_ids"},
+    }.get(record_type, set())
     if (
         not isinstance(value, dict)
         or set(value) - expected
@@ -102,7 +121,48 @@ def _records(record_type, values):
     return tuple(_record(record_type, value) for value in _tuple(values))
 
 
+def _validate_role_approvals(action, run):
+    approvals = validate_approval_records(
+        _records(ApprovalRecord, action.get("approval_records", []))
+    )
+    decisions = _records(AuthorizationDecision, action["authorization_decisions"])
+    known = {record.approval_id for record in approvals}
+    if any(set(decision.approval_record_ids) - known for decision in decisions):
+        raise SchemaError("authorization references an unknown approval record")
+    value = action.get("role_approval_policy")
+    if value is None:
+        if approvals:
+            raise SchemaError("approval records require a role approval policy")
+        return
+    policy = _record(RoleApprovalPolicy, value)
+    proposals = {proposal.proposal_id: proposal for proposal in run.action_proposals}
+    for attempt in run.action_attempts:
+        if attempt.status not in {ActionAttemptStatus.EXECUTED, ActionAttemptStatus.FAILED}:
+            continue
+        check = check_role_approvals(
+            policy, run.run_id, proposals[attempt.proposal_id], approvals, attempt.attempted_at
+        )
+        if not check.allowed:
+            raise SchemaError("recorded action invocation lacks required role approvals")
+
+
 _CONVERTERS = {
+    RoleApprovalPolicy: {
+        "principals": lambda value: _records(ApprovalPrincipal, value),
+        "scopes": lambda value: _records(AuthorityScope, value),
+        "plans": lambda value: _records(ApprovalPlan, value),
+    },
+    ApprovalPrincipal: {"grants": lambda value: _records(RoleGrant, value)},
+    ApprovalPlan: {"requirements": lambda value: _records(ApprovalRequirement, value)},
+    ApprovalRequirement: {"authority": lambda value: _record(RoleGrant, value)},
+    RoleGrant: {"role": ApprovalRole},
+    ApprovalRecord: {"outcome": ReviewOutcome},
+    AuthorizationDecision: {
+        "effective_risk": ActionRisk,
+        "required_requirement_refs": lambda value: _records(ArtifactRef, value),
+        "qualifying_review_ids": _tuple,
+        "approval_record_ids": _tuple,
+    },
     DecisionContract: {"questions": lambda value: _records(DecisionQuestion, value)},
     ExperimentRun: {
         "scenario_ref": lambda value: _record(ArtifactRef, value),

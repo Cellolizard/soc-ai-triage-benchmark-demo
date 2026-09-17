@@ -10,6 +10,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Protocol
 
+from .approvals import ApprovalRecord, RoleApprovalPolicy, validate_approval_records
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -53,8 +54,12 @@ class ActionExecutionInput:
     review_bindings: tuple[ReviewBinding, ...]
     review_chains: tuple[ReviewChain, ...]
     triage_completion_offset_ms: int
+    approval_records: tuple[ApprovalRecord, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "approval_records", validate_approval_records(self.approval_records)
+        )
         if not isinstance(self.experiment_run, ExperimentRun):
             raise ActionExecutionError("experiment_run must be an ExperimentRun value")
         if self.experiment_run.action_attempts:
@@ -121,6 +126,7 @@ class AuthorizationDecision:
     required_requirement_refs: tuple[ArtifactRef, ...] = ()
     qualifying_review_ids: tuple[str, ...] = ()
     policy_rule_id: str | None = None
+    approval_record_ids: tuple[str, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
         _require_identifier(self.authorization_id, "authorization_id")
@@ -142,6 +148,10 @@ class AuthorizationDecision:
             raise ActionExecutionError("qualifying_review_ids must not contain duplicates")
         if self.policy_rule_id is not None:
             _require_identifier(self.policy_rule_id, "policy_rule_id")
+        for approval_id in self.approval_record_ids:
+            _require_identifier(approval_id, "approval record ID")
+        if len(set(self.approval_record_ids)) != len(self.approval_record_ids):
+            raise ActionExecutionError("approval_record_ids must not contain duplicates")
 
 
 class ActionPolicy(Protocol):
@@ -216,8 +226,13 @@ class ActionExecutionSpec:
     retry_backoff_ms: tuple[int, ...] = ()
     total_budget_ms: int | None = None
     continue_after_failure: bool = True
+    role_approval_policy: RoleApprovalPolicy | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.role_approval_policy is not None and not isinstance(
+            self.role_approval_policy, RoleApprovalPolicy
+        ):
+            raise ActionExecutionError("role_approval_policy must be a RoleApprovalPolicy value")
         _require_identifier(self.execution_id, "execution_id")
         _require_identifier(self.policy_version, "policy_version")
         _require_identifier(self.simulator_version, "simulator_version")
@@ -294,8 +309,19 @@ class ActionExecutionResult:
     proposal_statuses: tuple[tuple[str, ActionAttemptStatus], ...]
     status: ExecutionStatus
     ended_at: str
+    role_approval_policy: RoleApprovalPolicy | None = field(default=None, kw_only=True)
+    approval_records: tuple[ApprovalRecord, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.role_approval_policy is not None and not isinstance(
+            self.role_approval_policy, RoleApprovalPolicy
+        ):
+            raise ActionExecutionError("role_approval_policy must be a RoleApprovalPolicy value")
+        object.__setattr__(
+            self, "approval_records", validate_approval_records(self.approval_records)
+        )
+        if self.approval_records and self.role_approval_policy is None:
+            raise ActionExecutionError("approval records require a role approval policy")
         _require_identifier(self.execution_id, "execution_id")
         if not isinstance(self.experiment_run, ExperimentRun):
             raise ActionExecutionError("experiment_run must be an ExperimentRun value")

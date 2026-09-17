@@ -204,22 +204,39 @@ class ActionExecutionTest(unittest.TestCase):
         )
         self.assertTrue(any(event.event_type == "retry_scheduled" for event in result.audit_events))
 
-    def test_timeout_is_a_failed_attempt_with_unknown_effect_preserved(self) -> None:
+    def test_timeout_preserves_effect_and_does_not_repeat_a_possible_change(self) -> None:
         inputs = make_triage_input()
-        simulator = RecordingSimulator(
-            [SimulatedActionResult(ActionAttemptStatus.EXECUTED, 20, EffectState.UNKNOWN)]
-        )
+        for effect in (EffectState.UNKNOWN, EffectState.APPLIED):
+            for status, latency in (
+                (ActionAttemptStatus.EXECUTED, 20),
+                (ActionAttemptStatus.FAILED, 8),
+            ):
+                with self.subTest(effect=effect, status=status):
+                    simulator = RecordingSimulator([
+                        SimulatedActionResult(status, latency, effect, error_code="timeout")
+                    ])
+                    spec = make_spec_for_actions(
+                        AllowPolicy(), simulator, timeout_ms=10, max_attempts=2,
+                        retryable_error_codes=("timeout",), retry_backoff_ms=(3,),
+                    )
 
-        result = ActionExecutionService().execute(
-            make_spec_for_actions(AllowPolicy(), simulator, timeout_ms=10), inputs
-        )
+                    result = ActionExecutionService().execute(spec, inputs)
 
-        attempt = result.action_attempts[0]
-        self.assertEqual(result.status, ExecutionStatus.FAILED)
-        self.assertEqual(attempt.status, ActionAttemptStatus.FAILED)
-        self.assertEqual(attempt.error_code, "timeout")
-        self.assertEqual(attempt.simulated_latency_ms, 10)
-        self.assertEqual(attempt.result["effect_state"], "unknown")
+                    attempt = result.action_attempts[0]
+                    self.assertEqual(result.status, ExecutionStatus.FAILED)
+                    self.assertEqual(attempt.status, ActionAttemptStatus.FAILED)
+                    self.assertEqual(attempt.error_code, "timeout")
+                    self.assertEqual(attempt.simulated_latency_ms, min(latency, 10))
+                    self.assertEqual(attempt.result["effect_state"], effect.value)
+                    self.assertEqual(len(simulator.calls), 1)
+                    self.assertFalse(any(
+                        span.kind == "retry_backoff" for span in result.stage_spans
+                    ))
+                    self.assertTrue(any(
+                        event.event_type == "retry_not_scheduled"
+                        and event.details.get("effect_state") == effect.value
+                        for event in result.audit_events
+                    ))
 
     def test_timeout_boundary_is_successful(self) -> None:
         inputs = make_triage_input()

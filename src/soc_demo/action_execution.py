@@ -29,6 +29,7 @@ from .actions import (
     _require_text,
     _require_timestamp,
 )
+from .approvals import ApprovalRecord, check_role_approvals
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -37,6 +38,7 @@ from .domain import (
     ExperimentRun,
     ReviewOutcome,
     ReviewRequest,
+    to_dict,
     to_json,
 )
 from .reviews import ReviewBinding, ReviewChain
@@ -44,8 +46,12 @@ from .trace import StageSpan
 from .experiment import TriageResult
 
 
-def execution_input_from_triage(result: TriageResult) -> ActionExecutionInput:
-    """Create an action input without inferring approvals."""
+def execution_input_from_triage(
+    result: TriageResult,
+    *,
+    approval_records: tuple[ApprovalRecord, ...] = (),
+) -> ActionExecutionInput:
+    """Attach trusted approval fixtures without inferring authority from triage."""
     if not isinstance(result, TriageResult):
         raise ActionExecutionError("result must be a TriageResult value")
     grouped: dict[str, list[tuple[int, ReviewBinding]]] = {}
@@ -70,6 +76,7 @@ def execution_input_from_triage(result: TriageResult) -> ActionExecutionInput:
         review_bindings=deepcopy(result.review_bindings),
         review_chains=tuple(chains),
         triage_completion_offset_ms=triage_offset,
+        approval_records=approval_records,
     )
 
 
@@ -194,6 +201,8 @@ def _execute_once(
         proposal_statuses=tuple(proposal_statuses),
         status=status,
         ended_at=ended_at,
+        role_approval_policy=spec.role_approval_policy,
+        approval_records=inputs.approval_records,
     )
 
 
@@ -272,8 +281,14 @@ def _execute_proposal(
                 logical_time,
                 "authorization_decided",
                 decision.reason_code,
-                (decision.authorization_id,),
-                {"allowed": decision.allowed, "effective_risk": decision.effective_risk.value},
+                (decision.authorization_id, *decision.approval_record_ids),
+                {
+                    "allowed": decision.allowed,
+                    "effective_risk": decision.effective_risk.value,
+                    "role_approval_policy_version": (
+                        spec.role_approval_policy.version if spec.role_approval_policy else None
+                    ),
+                },
                 f"authorization-{proposal.proposal_id}-{invocation_number}",
             )
         )
@@ -438,6 +453,21 @@ def _execute_proposal(
             break
         if error_code not in spec.retryable_error_codes:
             break
+        if result.effect_state is not EffectState.NOT_APPLIED:
+            audit_events.append(
+                _audit_event(
+                    spec,
+                    inputs.experiment_run.run_id,
+                    proposal.proposal_id,
+                    _timestamp_at(inputs.experiment_run.started_at, elapsed_ms),
+                    "retry_not_scheduled",
+                    "action effect is applied or unknown",
+                    (last_failure.attempt_id,),
+                    {"effect_state": result.effect_state.value},
+                    f"retry-not-scheduled-{proposal.proposal_id}-{invocation_number}",
+                )
+            )
+            break
         backoff_ms = spec.retry_backoff_ms[invocation_number - 1]
         remaining_after_backoff = _remaining_budget(spec.total_budget_ms, elapsed_ms)
         if remaining_after_backoff is not None and remaining_after_backoff <= backoff_ms:
@@ -507,6 +537,7 @@ def _enforce_authorization(
     logical_time: str,
     invocation_number: int,
 ) -> AuthorizationDecision:
+    decision = replace(decision, approval_record_ids=())
     if not decision.allowed:
         return decision
     for requirement_ref in decision.required_requirement_refs:
@@ -528,6 +559,17 @@ def _enforce_authorization(
         binding = binding_by_id.get(review_id)
         if binding is None or proposal.proposal_id not in binding.proposal_ids:
             return replace(decision, allowed=False, reason_code="approval_not_bound_to_proposal")
+    if spec.role_approval_policy is not None:
+        check = check_role_approvals(
+            spec.role_approval_policy, inputs.experiment_run.run_id, proposal,
+            inputs.approval_records, logical_time,
+        )
+        decision = replace(
+            decision,
+            allowed=check.allowed,
+            reason_code=decision.reason_code if check.allowed else check.reason_code,
+            approval_record_ids=check.approval_ids,
+        )
     return decision
 
 
@@ -709,6 +751,8 @@ def _validate_execution_inputs(
         raise ActionExecutionError("spec must be an ActionExecutionSpec value")
     if not isinstance(inputs, ActionExecutionInput):
         raise ActionExecutionError("inputs must be an ActionExecutionInput value")
+    if inputs.approval_records and spec.role_approval_policy is None:
+        raise ActionExecutionError("approval records require a role approval policy")
     proposal_ids = tuple(
         proposal.proposal_id for proposal in inputs.experiment_run.action_proposals
     )
@@ -757,6 +801,9 @@ def _execution_fingerprint(
             "continue_after_failure": spec.continue_after_failure,
         },
     }
+    if spec.role_approval_policy is not None:
+        value["role_approval_policy"] = to_dict(spec.role_approval_policy)
+        value["approval_records"] = [to_dict(record) for record in inputs.approval_records]
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
