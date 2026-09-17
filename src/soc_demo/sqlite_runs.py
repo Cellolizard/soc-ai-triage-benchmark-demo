@@ -28,17 +28,30 @@ _INSERT = (
 class SqliteRunStore:
     """Open a local run database and retain snapshots until explicitly closed."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, read_only: bool = False) -> None:
+        """Open a database, or validate an existing database in read-only mode."""
         self._connection: sqlite3.Connection | None = None
+        self._read_only = read_only
         if not isinstance(path, (str, Path)) or not str(path):
             raise RunStoreError("Database path must be a non-empty string or Path")
         connection = None
         try:
-            if str(path) != ":memory:":
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(str(path))
+            if read_only:
+                connection = sqlite3.connect(
+                    f"{Path(path).absolute().as_uri()}?mode=ro", uri=True
+                )
+            else:
+                if str(path) != ":memory:":
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(str(path))
             connection.row_factory = sqlite3.Row
-            self._initialize(connection)
+            if read_only:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version != _SCHEMA_VERSION:
+                    raise RunStoreError("Unsupported run database schema version")
+                connection.execute(f"{_SELECT} LIMIT 0")
+            else:
+                self._initialize(connection)
         except (OSError, sqlite3.Error, ValueError):
             if connection is not None:
                 connection.close()
@@ -118,6 +131,8 @@ class SqliteRunStore:
     def save_many(self, snapshots: Iterable[RunSnapshot]) -> None:
         """Save a batch atomically, rolling back all additions on any conflict."""
         connection = self._require_connection()
+        if self._read_only:
+            raise RunStoreError("Run database is read-only")
         try:
             batch = tuple(snapshots)
         except TypeError:

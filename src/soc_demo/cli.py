@@ -1,9 +1,11 @@
-"""Run the offline demo and print its comparison report."""
+"""Run the offline demo or open the saved-run dashboard."""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,8 +17,8 @@ from .sqlite_runs import SqliteRunStore
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Return a process exit code after writing JSON or an error message."""
-    parser = argparse.ArgumentParser(description="Run synthetic SOC triage without network calls.")
+    """Dispatch a local demo or dashboard command and return its exit code."""
+    parser = argparse.ArgumentParser(description="Run and inspect synthetic SOC experiments.")
     commands = parser.add_subparsers(dest="command", required=True)
     demo = commands.add_parser("demo", help="Run one scripted phishing case across all five arms")
     demo.add_argument(
@@ -27,7 +29,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--run-group", default=DEMO_VERSION,
         help="Stable prefix for the five run IDs (default: %(default)s)",
     )
+    dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
+    dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
+    dashboard.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
+    if args.command == "dashboard":
+        if not 1 <= args.port <= 65535:
+            parser.error("--port must be between 1 and 65535")
+        return _launch_dashboard(args.database, args.port)
     try:
         with SqliteRunStore(args.database) as store:
             report = run_demo(store, run_group=args.run_group)
@@ -46,6 +55,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     return int(any(
         item.metrics.terminal_outcome == "failed" for item in report.comparison.comparisons
     ))
+
+
+def _launch_dashboard(database: Path, port: int) -> int:
+    if importlib.util.find_spec("streamlit") is None:
+        print(
+            "Error: Install the dashboard extra with pip install -e '.[dashboard]'.",
+            file=sys.stderr,
+        )
+        return 1
+    command = [
+        sys.executable, "-m", "streamlit", "run", str(Path(__file__).with_name("dashboard.py")),
+        "--server.address=127.0.0.1", f"--server.port={port}", "--server.headless=true",
+        "--browser.gatherUsageStats=false", "--server.fileWatcherType=none",
+        "--", "--database", str(database),
+    ]
+    try:
+        return subprocess.call(command)
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        print("Error: Could not start the dashboard server.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

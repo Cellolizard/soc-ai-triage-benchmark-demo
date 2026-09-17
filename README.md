@@ -54,6 +54,34 @@ case; it does not create an independent research sample. Timestamps use a fixed
 logical clock, not the invocation time. The command exits with status 1 if a run
 fails or the snapshots cannot be saved.
 
+## Open the dashboard
+
+Install the optional dashboard dependencies in a virtual environment:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dashboard]'
+soc-demo dashboard
+```
+
+Open the [dashboard](http://127.0.0.1:8501) in a browser. Use `--database` to select another
+database and `--port` to change the port. The server binds to localhost and
+disables Streamlit usage telemetry. The CLI demo does not require Streamlit.
+
+The dashboard reads existing snapshots without running experiments or calling
+providers. A missing database remains absent; run `soc-demo demo` separately to
+populate it. Filters select an execution mode, architecture, or exact scenario ID.
+Pages contain up to 50 runs. Select a run to inspect timing, cost, stage records,
+evidence, reviews, SOPs, and recorded configuration.
+
+For a comparison, select one run per architecture from the current page and choose
+a baseline. Each selection forms one paired observation, subject to the same
+compatibility checks as `compare_runs`. Changing the database, filters, or page
+clears the selection. Comparisons accept triage snapshots only. Failed outcomes
+remain visible; unknown measurements are not converted to zero. Cost values retain
+their recorded decimal precision. No accuracy or compliance score is inferred.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage
@@ -65,6 +93,8 @@ bodies are excluded; normalized model outputs are retained.
 database. Saving identical content under the same run ID has no effect. Saving
 different content under an existing run ID raises `RunConflictError`.
 `save_many` saves a batch in one transaction; any conflict rolls back the batch.
+`SqliteRunStore(path, read_only=True)` opens an existing database without creating
+or migrating its schema and rejects saves. SQLite enforces the read-only boundary.
 
 Keep databases under an ignored directory such as `data/`. Snapshots are for
 inspection and comparison, not executable replay. Use only synthetic inputs;

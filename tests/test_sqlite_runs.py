@@ -125,6 +125,59 @@ class SqliteRunStoreTest(unittest.TestCase):
             store.save(make_snapshot(run_id="another-run"))
             self.assertEqual(len(store.list_runs()), 2)
 
+    def test_read_only_reads_existing_database_and_rejects_writes(self):
+        path = self.path.with_name("runs ?mode=rwc#100%25.sqlite3")
+        snapshot = make_snapshot()
+        with SqliteRunStore(path) as store:
+            store.save(snapshot)
+        before = path.read_bytes()
+        files = set(path.parent.iterdir())
+        # A reader must open successfully while another connection holds a write lock.
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            with SqliteRunStore(str(path), read_only=True) as reader:
+                self.assertEqual(reader.get(snapshot.summary.run_id), snapshot)
+                self.assertIsNone(reader.get("missing"))
+                self.assertEqual(reader.list_runs(), (snapshot.summary,))
+                for operation in (
+                    lambda: reader.save(snapshot),
+                    lambda: reader.save_many((snapshot,)),
+                    lambda: reader.save_many(()),
+                ):
+                    with self.assertRaisesRegex(RunStoreError, "read-only"):
+                        operation()
+                # Verify SQLite enforces the boundary independently of save methods.
+                with self.assertRaises(sqlite3.OperationalError):
+                    reader._require_connection().execute("DELETE FROM runs")
+        reader.close()
+        with self.assertRaises(RunStoreError):
+            reader.list_runs()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(path.parent.iterdir()), files)
+
+    def test_read_only_missing_database_does_not_create_files_or_parents(self):
+        for path in (self.path, self.path.parent / "missing" / "runs.sqlite3"):
+            with self.subTest(path=path):
+                with self.assertRaises(RunStoreError):
+                    SqliteRunStore(path, read_only=True)
+                self.assertFalse(path.exists())
+                self.assertEqual(list(self.path.parent.iterdir()), [])
+
+    def test_read_only_rejects_unsupported_or_missing_schema_without_changes(self):
+        for version, unrelated_table in ((0, False), (0, True), (2, True), (1, True)):
+            with self.subTest(version=version, unrelated_table=unrelated_table):
+                path = self.path.with_name(f"schema-{version}-{unrelated_table}.sqlite3")
+                with closing(sqlite3.connect(path)) as database, database:
+                    if unrelated_table:
+                        database.execute("CREATE TABLE unrelated (value TEXT)")
+                    database.execute(f"PRAGMA user_version = {version}")
+                before = path.read_bytes()
+                files = set(path.parent.iterdir())
+                with self.assertRaises(RunStoreError):
+                    SqliteRunStore(path, read_only=True)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(set(path.parent.iterdir()), files)
+
     def test_batch_save_is_idempotent_and_rolls_back_on_existing_conflict(self):
         original = make_snapshot(run_id="existing")
         new = make_snapshot(run_id="new")
