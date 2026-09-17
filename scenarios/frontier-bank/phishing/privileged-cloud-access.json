@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-cloud-privileged-001",
-  "version": "1.0",
+  "version": "1.1",
   "title": "Phishing-associated access to a privileged cloud identity",
   "family": "phishing",
   "severity": "critical",
@@ -127,6 +127,18 @@
       "response": {"resource": "prod-payments-001", "activity_observed": true, "synthetic": true},
       "usage_units": 1,
       "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-cloud-domain-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "domain_lookup",
+      "target": "deploy-review.example.invalid",
+      "observed_at": "2026-09-18T16:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 95,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
     }
   ],
   "ground_truth": {

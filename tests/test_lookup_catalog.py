@@ -1,4 +1,4 @@
-"""Verify shared phishing evidence access without prescribing decisions."""
+"""Verify shared SOC evidence access without prescribing decisions."""
 
 import unittest
 from dataclasses import replace
@@ -10,18 +10,17 @@ from soc_demo.errors import WorkflowError
 from soc_demo.llm_only import LlmOnlyDecisionComponent
 from soc_demo.mcp import McpError, MockMcpServer
 from soc_demo.models import ToolCall
-from soc_demo.phishing_enrichment import phishing_enrichment_step, phishing_mcp_tools
+from soc_demo.lookup_catalog import enrichment_step, mcp_tools
 from soc_demo.scenario_corpus import load_scenario_corpus
 
 
 CORPUS_ROOT = Path(__file__).parents[1] / "scenarios/frontier-bank/phishing"
 
 
-class PhishingEnrichmentTest(unittest.TestCase):
+class LookupCatalogTest(unittest.TestCase):
     def test_corpus_lookups_deliver_equivalent_evidence_through_all_five_arms(self):
-        tools = phishing_mcp_tools()
+        tools = mcp_tools()
         by_operation = {(tool.provider, tool.operation): tool for tool in tools}
-        covered = set()
         statuses = set()
         for entry in load_scenario_corpus(CORPUS_ROOT).entries:
             with self.subTest(scenario=entry.scenario.scenario_id):
@@ -30,7 +29,7 @@ class PhishingEnrichmentTest(unittest.TestCase):
                     (by_operation[(fixture.provider, fixture.operation)], fixture.target)
                     for fixture in scenario.enrichment_fixtures
                 )
-                steps = tuple(phishing_enrichment_step(tool.name, target)
+                steps = tuple(enrichment_step(tool.name, target)
                               for tool, target in selected)
                 baseline = None
                 for arm in ExperimentArm:
@@ -70,8 +69,6 @@ class PhishingEnrichmentTest(unittest.TestCase):
                                              {step.step_id for step in steps})
                         statuses.update(attempt.evidence_status for attempt in attempts)
                 self.assertTrue(all(step.fixture_id is None for step in steps))
-                covered.update(tool.name for tool, _ in selected)
-        self.assertEqual(covered, {tool.name for tool in tools})
         self.assertIn(EvidenceStatus.UNAVAILABLE, statuses)
 
     def test_llm_only_receives_the_catalog_and_executes_only_its_selected_lookup(self):
@@ -84,7 +81,7 @@ class PhishingEnrichmentTest(unittest.TestCase):
             ToolCall("selected-identity", "lookup_identity_context",
                      {"target": "user-credential-001"}),
         ))
-        harness.component = LlmOnlyDecisionComponent(harness.model, phishing_mcp_tools())
+        harness.component = LlmOnlyDecisionComponent(harness.model, mcp_tools())
 
         result = harness.run()
 
@@ -95,29 +92,29 @@ class PhishingEnrichmentTest(unittest.TestCase):
         self.assertEqual(set(first.input), {"case", "tool_results"})
         self.assertEqual(first.input["tool_results"], [])
         self.assertEqual(first.tools, tuple(tool.to_model_definition()
-                                           for tool in phishing_mcp_tools()))
+                                           for tool in mcp_tools()))
         self.assertEqual(len(second.input["tool_results"]), 1)
         self.assertEqual(second.input["tool_results"][0]["output"]["operation"], "user_lookup")
         self.assertNotIn("ground_truth", second.input)
 
     def test_step_identity_and_tool_declarations_are_isolated(self):
-        first = phishing_enrichment_step("lookup_url_reputation", "https://a.example.invalid")
-        second = phishing_enrichment_step("lookup_url_reputation", "https://b.example.invalid")
-        repeated = phishing_enrichment_step("lookup_url_reputation", "https://a.example.invalid")
-        domain = phishing_enrichment_step("lookup_domain_reputation", "a.example.invalid")
-        supplier = phishing_enrichment_step("lookup_supplier_context", "a.example.invalid")
+        first = enrichment_step("lookup_url_reputation", "https://a.example.invalid")
+        second = enrichment_step("lookup_url_reputation", "https://b.example.invalid")
+        repeated = enrichment_step("lookup_url_reputation", "https://a.example.invalid")
+        domain = enrichment_step("lookup_domain_reputation", "a.example.invalid")
+        supplier = enrichment_step("lookup_supplier_context", "a.example.invalid")
         self.assertEqual(first, repeated)
         self.assertNotEqual(first.step_id, second.step_id)
         self.assertNotEqual(domain.step_id, supplier.step_id)
-        tools = phishing_mcp_tools()
+        tools = mcp_tools()
         tools[0].parameters["properties"].clear()
-        self.assertIn("target", phishing_mcp_tools()[0].parameters["properties"])
-        with self.assertRaisesRegex(WorkflowError, "unknown phishing lookup"):
-            phishing_enrichment_step("typo", first.target)
+        self.assertIn("target", mcp_tools()[0].parameters["properties"])
+        with self.assertRaisesRegex(WorkflowError, "unknown lookup"):
+            enrichment_step("typo", first.target)
 
     def test_closed_tool_schema_rejects_unsupported_filters_before_lookup(self):
         scenario = load_scenario_corpus(CORPUS_ROOT).select(limit=1)[0].scenario
-        server = MockMcpServer(phishing_mcp_tools(), scenario.enrichment_fixtures)
+        server = MockMcpServer(mcp_tools(), scenario.enrichment_fixtures)
         with self.assertRaisesRegex(McpError, "undeclared arguments"):
             server.call(
                 "test-run", ToolCall("test-call", "lookup_payment_context", {

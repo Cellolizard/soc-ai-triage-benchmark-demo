@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-undetermined-001",
-  "version": "1.0",
+  "version": "1.1",
   "title": "Suspicious QR message with incomplete recipient evidence",
   "family": "phishing",
   "severity": "medium",
@@ -80,6 +80,30 @@
       "modeled_latency_ms": 500,
       "response": null,
       "usage_units": 0,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-undetermined-domain-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "domain_lookup",
+      "target": "account-check.example.invalid",
+      "observed_at": "2026-09-18T14:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 95,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-undetermined-identity",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "user-undetermined-001",
+      "observed_at": "2026-09-18T14:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 45,
+      "response": null,
+      "usage_units": 1,
       "cost_usd": null
     }
   ],

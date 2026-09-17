@@ -120,6 +120,40 @@ approval. Scripts are recorded as experiment settings, not derived from expert
 labels or added to provider inputs. Warm-cache runs require explicit seeds for
 each selected scenario. The factory supports mock and replay modes only.
 
+## Default enrichment
+
+`DefaultEnrichmentPlanner` in `soc_demo.default_enrichment` selects an initial
+enrichment pass from normalized case entities, independent of case type. It uses
+the shared lookup catalog and does not inspect fixture availability or expert
+labels.
+
+| Entity | Default lookups |
+| --- | --- |
+| URL | URL reputation and hostname reputation |
+| Email address | Reputation of the address's domain |
+| IP address | IP reputation |
+| File hash | File reputation |
+| Host | Endpoint context |
+| User | Identity directory context |
+
+Hostname reputation uses IP lookup for IP literals and domain lookup otherwise.
+Domain targets are lowercased, and one terminal DNS dot is removed. IPv4 and IPv6
+targets use their canonical textual forms. URL paths and queries are preserved.
+Identical lookups are deduplicated and ordered by lookup name and target.
+Malformed supported observables fail planning before requests execute.
+
+Supplier, payment, and cloud-audit queries remain separate investigation
+capabilities. Application, cloud-resource, and dataset entities have no default
+lookup rule. They remain in the case for deeper investigation. The planner does
+not select response actions or implement evidence-dependent investigation layers.
+
+API-backed arms can use this planner for their precomputed enrichment. LLM-only
+continues to select its own tools and does not receive default results in advance.
+Record `DEFAULT_ENRICHMENT_VERSION` and `LOOKUP_CATALOG_VERSION` in experiment
+settings. The [corpus coverage notes](scenarios/frontier-bank/README.md#default-enrichment-coverage)
+describe missing evidence and unknown costs. The CLI demo retains its packaged
+single-case policy.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage

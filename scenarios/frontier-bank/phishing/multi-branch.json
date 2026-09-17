@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-multibranch-001",
-  "version": "1.0",
+  "version": "1.1",
   "title": "Phishing campaign with credential, malware, and payment paths",
   "family": "phishing",
   "severity": "critical",
@@ -154,6 +154,30 @@
       "response": {"state": "prepared", "hold_available": true, "synthetic": true},
       "usage_units": 1,
       "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-multi-domain-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "domain_lookup",
+      "target": "settlement-review.example.invalid",
+      "observed_at": "2026-09-18T15:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 95,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-multi-identity",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "user-multi-001",
+      "observed_at": "2026-09-18T15:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 45,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
     }
   ],
   "ground_truth": {

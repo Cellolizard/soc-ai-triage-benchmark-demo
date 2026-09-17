@@ -1,4 +1,4 @@
-"""Map synthetic phishing lookups to API steps and model-directed tools."""
+"""Map synthetic SOC lookups to API steps and model-directed tools."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .errors import WorkflowError
 from .mcp import McpToolDefinition
 
 
-PHISHING_ENRICHMENT_VERSION = "phishing-enrichment-v1"
+LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,10 @@ _LOOKUPS = (
     _Lookup(
         "lookup_domain_reputation", "Google Threat Intelligence", "domain_lookup",
         "Look up threat intelligence for a domain.", "The domain name to investigate.",
+    ),
+    _Lookup(
+        "lookup_ip_reputation", "Google Threat Intelligence", "ip_lookup",
+        "Look up threat intelligence for an IP address.", "The IP address to investigate.",
     ),
     _Lookup(
         "lookup_file_reputation", "VirusTotal", "file_hash_lookup",
@@ -60,8 +64,8 @@ _LOOKUPS = (
 )
 
 
-def phishing_mcp_tools() -> tuple[McpToolDefinition, ...]:
-    """Return the same read-only tool catalog for every phishing case.
+def mcp_tools() -> tuple[McpToolDefinition, ...]:
+    """Return the same read-only tool catalog for every case.
 
     Declarations contain no fixture targets, responses, or expert labels. Each
     call returns independent parameter dictionaries.
@@ -88,7 +92,7 @@ def phishing_mcp_tools() -> tuple[McpToolDefinition, ...]:
     )
 
 
-def phishing_enrichment_step(tool_name: str, target: str) -> EnrichmentStep:
+def enrichment_step(tool_name: str, target: str) -> EnrichmentStep:
     """Map an explicitly selected lookup to a deterministic enrichment step.
 
     The step ID depends on the lookup name and exact target, not its position in
@@ -97,7 +101,7 @@ def phishing_enrichment_step(tool_name: str, target: str) -> EnrichmentStep:
     """
     lookup = next((item for item in _LOOKUPS if item.name == tool_name), None)
     if lookup is None:
-        raise WorkflowError("unknown phishing lookup name")
+        raise WorkflowError("unknown lookup name")
     if not isinstance(target, str) or not target.strip():
         raise WorkflowError("target must be a non-empty string")
     digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
