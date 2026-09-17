@@ -5,10 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from soc_demo.domain import ArtifactRef, DecisionRecord, ExperimentArm, ScenarioFamily
+from soc_demo.errors import WorkflowError
 from soc_demo.experiment import (
     DecisionResult,
     ExperimentInput,
-    ExperimentRunner,
     ExperimentSpec,
     ScriptedAnalyst,
 )
@@ -17,8 +17,9 @@ from soc_demo.scenario_corpus import (
     load_scenario_corpus,
     scenario_reference,
 )
+from soc_demo.scenario_execution import CorpusExperimentRunner
 from soc_demo.scenarios import scenario_fingerprint
-from test_workflow import make_configuration, make_cost_model
+from test_workflow import make_configuration, make_cost_model, make_spec
 
 
 CORPUS_ROOT = Path(__file__).parents[1] / "scenarios" / "frontier-bank" / "phishing"
@@ -123,14 +124,30 @@ class ScenarioCorpusTest(unittest.TestCase):
             analyst_cost_model=make_cost_model(),
         )
 
-        result = ExperimentRunner().run(
-            ExperimentInput(spec=spec, scenario=scenario),
-            EmptyDecisionComponent(),
-            ScriptedAnalyst({}),
+        runs = CorpusExperimentRunner().run(
+            (entry,),
+            lambda selected: ExperimentInput(spec=spec, scenario=selected.scenario),
+            lambda _: EmptyDecisionComponent(),
+            lambda _: ScriptedAnalyst({}),
         )
+        result = runs[0].triage_result
 
         self.assertEqual(result.experiment_run.scenario_ref, entry.scenario_ref)
         self.assertEqual(result.status, "triage_complete")
+
+    def test_rejects_duplicate_run_ids_before_running_components(self) -> None:
+        entries = load_scenario_corpus(CORPUS_ROOT).select(limit=2)
+        component_calls = []
+
+        with self.assertRaisesRegex(WorkflowError, "unique run IDs"):
+            CorpusExperimentRunner().run(
+                entries,
+                lambda entry: ExperimentInput(make_spec(entry.scenario), entry.scenario),
+                lambda _: component_calls.append(True) or EmptyDecisionComponent(),
+                lambda _: ScriptedAnalyst({}),
+            )
+
+        self.assertEqual(component_calls, [])
 
 
 if __name__ == "__main__":
