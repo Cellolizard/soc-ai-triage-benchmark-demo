@@ -125,6 +125,48 @@ class SqliteRunStoreTest(unittest.TestCase):
             store.save(make_snapshot(run_id="another-run"))
             self.assertEqual(len(store.list_runs()), 2)
 
+    def test_batch_save_is_idempotent_and_rolls_back_on_existing_conflict(self):
+        original = make_snapshot(run_id="existing")
+        new = make_snapshot(run_id="new")
+        conflict = make_snapshot(run_id="existing", outcome=ReviewOutcome.APPROVED)
+        with SqliteRunStore(self.path) as store:
+            store.save(original)
+            with self.assertRaises(RunConflictError):
+                store.save_many((new, conflict))
+            self.assertIsNone(store.get("new"))
+            self.assertEqual(store.get("existing"), original)
+            store.save_many((original, new, new))
+            store.save_many((snapshot for snapshot in (original, new)))
+            self.assertEqual(len(store.list_runs()), 2)
+
+    def test_batch_save_rejects_internal_conflicts_and_invalid_values(self):
+        original = make_snapshot(run_id="new")
+        conflict = make_snapshot(run_id="new", outcome=ReviewOutcome.APPROVED)
+        with SqliteRunStore(self.path) as store:
+            with self.assertRaises(RunConflictError):
+                store.save_many((original, conflict))
+            self.assertEqual(store.list_runs(), ())
+            for batch in (None, (original, object())):
+                with self.subTest(batch_type=type(batch)), self.assertRaises(RunStoreError):
+                    store.save_many(batch)
+                self.assertEqual(store.list_runs(), ())
+            store.save_many(())
+            self.assertEqual(store.list_runs(), ())
+
+    def test_batch_save_rolls_back_database_failure(self):
+        first = make_snapshot(run_id="first")
+        second = make_snapshot(run_id="second")
+        with SqliteRunStore(self.path) as store:
+            with closing(sqlite3.connect(self.path)) as connection:
+                connection.execute(
+                    "CREATE TRIGGER reject_second BEFORE INSERT ON runs "
+                    "WHEN NEW.run_id = 'second' BEGIN SELECT RAISE(FAIL, 'blocked'); END"
+                )
+                connection.commit()
+            with self.assertRaises(RunStoreError):
+                store.save_many((first, second))
+            self.assertEqual(store.list_runs(), ())
+
     def test_filters_combine_and_pagination_has_stable_order(self):
         snapshots = (
             make_snapshot(run_id="b"),

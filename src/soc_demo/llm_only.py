@@ -89,6 +89,8 @@ class LlmOnlyDecisionComponent:
             scenario_fingerprint=experiment_input.spec.scenario_ref.content_hash,
         )
         base_input = {"case": to_dict(experiment_input.scenario.case)}
+        if experiment_input.sop_bundle is not None:
+            base_input["sop"] = to_dict(experiment_input.sop_bundle)
         tool_results: list[McpToolResult] = []
         model_requests: list[ModelRequest] = []
         model_responses: list[ModelResponse] = []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 from .domain import ExperimentArm, RunMode
@@ -112,25 +113,34 @@ class SqliteRunStore:
 
     def save(self, snapshot: RunSnapshot) -> None:
         """Save a snapshot once, rejecting different content for an existing ID."""
+        self.save_many((snapshot,))
+
+    def save_many(self, snapshots: Iterable[RunSnapshot]) -> None:
+        """Save a batch atomically, rolling back all additions on any conflict."""
         connection = self._require_connection()
-        if not isinstance(snapshot, RunSnapshot):
+        try:
+            batch = tuple(snapshots)
+        except TypeError:
+            raise RunStoreError("Snapshots must be an iterable of RunSnapshot values") from None
+        if any(not isinstance(snapshot, RunSnapshot) for snapshot in batch):
             raise RunStoreError("Snapshot must be a RunSnapshot")
-        summary = snapshot.summary
         try:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                row = connection.execute(
-                    f"{_SELECT} WHERE run_id = ?", (summary.run_id,)
-                ).fetchone()
-                if row is not None:
-                    existing = _load_snapshot(row)
-                    if existing.document_json != snapshot.document_json:
-                        raise RunConflictError("Run ID already has different content")
-                    return
-                connection.execute(
-                    _INSERT,
-                    (*_summary_values(summary), snapshot.document_json, snapshot.content_hash),
-                )
+                for snapshot in batch:
+                    summary = snapshot.summary
+                    row = connection.execute(
+                        f"{_SELECT} WHERE run_id = ?", (summary.run_id,)
+                    ).fetchone()
+                    if row is not None:
+                        existing = _load_snapshot(row)
+                        if existing.document_json != snapshot.document_json:
+                            raise RunConflictError("Run ID already has different content")
+                        continue
+                    connection.execute(
+                        _INSERT,
+                        (*_summary_values(summary), snapshot.document_json, snapshot.content_hash),
+                    )
         except (sqlite3.Error, OverflowError, UnicodeError):
             raise RunStoreError("Could not save run snapshot") from None
 

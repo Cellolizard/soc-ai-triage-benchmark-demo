@@ -16,6 +16,44 @@ Use [`.env.example`](.env.example) as the environment-variable reference.
 
 `SOC_DEMO_MODE=mock` is the required safe default. Provider-specific credentials and model identifiers are optional and should be configured only for an explicitly selected experiment arm.
 
+## Run the offline demo
+
+From the repository root, run:
+
+```sh
+PYTHONPATH=src python3 -m soc_demo demo
+```
+
+The command runs one synthetic Frontier Bank phishing case across API-only,
+LLM-only, API+LLM, API+TypeSafe, and API+LLM+TypeSafe. It saves five triage snapshots
+to `data/soc_demo.sqlite3` and prints a JSON comparison against API-only.
+All arms use the same simulated Tier 2 approval gate. No response action executes.
+
+LLM-only requests enrichment through mocked MCP tools. API-backed arms complete
+enrichment before invoking their decision component. Each arm receives the same
+SOP bundle. API+TypeSafe uses a scripted primary decision; API+LLM+TypeSafe uses a
+scripted SOP check of the LLM proposal.
+
+This command always uses scripted providers. It does not read `.env` files or
+provider environment variables, even if `SOC_DEMO_MODE=live` is set. The model
+identifiers `gemini-scripted` and `jev-scripted` identify fixtures, not live models.
+The JSON report and saved configurations record illustrative cost and timing
+assumptions. Results validate the workflow wiring; they do not measure accuracy,
+SOP compliance, regulatory compliance, or real-world provider performance.
+
+To select a database or a run ID prefix, use:
+
+```sh
+PYTHONPATH=src python3 -m soc_demo demo --database data/example.sqlite3 --run-group example-1
+```
+
+Repeating an unchanged run group leaves its snapshots unchanged. Conflicting
+content fails without adding or overwriting any runs in that group. Use a new run
+group to retain results after changing fixtures. A new group repeats the same
+case; it does not create an independent research sample. Timestamps use a fixed
+logical clock, not the invocation time. The command exits with status 1 if a run
+fails or the snapshots cannot be saved.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage
@@ -26,6 +64,7 @@ bodies are excluded; normalized model outputs are retained.
 `SqliteRunStore` saves, loads, and filters snapshots in an explicitly selected local
 database. Saving identical content under the same run ID has no effect. Saving
 different content under an existing run ID raises `RunConflictError`.
+`save_many` saves a batch in one transaction; any conflict rolls back the batch.
 
 Keep databases under an ignored directory such as `data/`. Snapshots are for
 inspection and comparison, not executable replay. Use only synthetic inputs;

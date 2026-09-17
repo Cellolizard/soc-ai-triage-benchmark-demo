@@ -14,8 +14,14 @@ authors = [
 ]
 dependencies = []
 
+[project.scripts]
+soc-demo = "soc_demo.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+soc_demo = ["demo_assets/*.md", "demo_assets/*.json"]
 
 [tool.ruff]
 line-length = 100
@@ -27,4 +33,3 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-
