@@ -244,6 +244,26 @@ class ScenarioLoaderTest(unittest.TestCase):
             (("action-quarantine-message", "action-notify-user"),),
         )
 
+    def test_frontier_phishing_corpus_loads_as_unique_labeled_scenarios(self) -> None:
+        corpus_root = Path(__file__).parents[1] / "scenarios" / "frontier-bank" / "phishing"
+        paths = sorted(corpus_root.glob("*.json"))
+
+        scenarios = tuple(load_scenario_file(path) for path in paths)
+
+        self.assertEqual(len(scenarios), 8)
+        self.assertEqual(
+            len({scenario.scenario_id for scenario in scenarios}), len(scenarios)
+        )
+        self.assertTrue(all(scenario.ground_truth is not None for scenario in scenarios))
+        self.assertIn(
+            "negative_control",
+            {tag for scenario in scenarios for tag in scenario.sampling_tags},
+        )
+        self.assertIn(
+            "multi_branch",
+            {tag for scenario in scenarios for tag in scenario.sampling_tags},
+        )
+
     def test_rejects_unknown_top_level_fields(self) -> None:
         payload = scenario_payload()
         payload["unexpected"] = True

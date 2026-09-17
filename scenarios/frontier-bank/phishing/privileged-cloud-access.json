@@ -1,0 +1,318 @@
+{
+  "scenario_id": "frontier-phishing-cloud-privileged-001",
+  "version": "1.0",
+  "title": "Phishing-associated access to a privileged cloud identity",
+  "family": "phishing",
+  "severity": "critical",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Identity Operations", "Cloud Operations", "Application Security"],
+    "technology_systems": ["Google SecOps", "Google Cloud", "Google identity services", "CrowdStrike"],
+    "sensitive_enclaves": ["payments", "customer-data", "production-cloud"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-cloud-privileged-001",
+    "status": "open",
+    "opened_at": "2026-09-18T16:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-cloud-privileged-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "privileged_identity_phishing",
+      "severity": "critical",
+      "created_at": "2026-09-18T16:00:00+00:00",
+      "event_ids": ["event-cloud-message", "event-cloud-consent", "event-cloud-api-use"],
+      "entity_ids": ["entity-cloud-url", "entity-cloud-user", "entity-cloud-app", "entity-cloud-resource"],
+      "raw_payload": {"synthetic": true, "access_context": "production_cloud"},
+      "tags": ["synthetic", "privileged_identity", "cloud_access", "application_consent"]
+    }],
+    "events": [
+      {
+        "event_id": "event-cloud-message",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "message_received",
+        "occurred_at": "2026-09-18T15:12:00+00:00",
+        "payload": {"message_id": "message-cloud-001", "request": "review emergency deployment"}
+      },
+      {
+        "event_id": "event-cloud-consent",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "application_consent_granted",
+        "occurred_at": "2026-09-18T15:21:00+00:00",
+        "payload": {"application_id": "app-cloud-001", "scope": "cloud.admin"}
+      },
+      {
+        "event_id": "event-cloud-api-use",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "cloud_api_activity",
+        "occurred_at": "2026-09-18T15:24:00+00:00",
+        "payload": {"principal": "user-cloud-001", "resource": "prod-payments-001", "operation": "iam.policy.read"}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-cloud-url",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "url",
+        "value": "https://deploy-review.example.invalid/approve",
+        "normalized_value": "https://deploy-review.example.invalid/approve"
+      },
+      {
+        "entity_id": "entity-cloud-user",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "user-cloud-001",
+        "normalized_value": "user-cloud-001",
+        "labels": ["privileged", "production_access"]
+      },
+      {
+        "entity_id": "entity-cloud-app",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "application",
+        "value": "app-cloud-001",
+        "normalized_value": "app-cloud-001"
+      },
+      {
+        "entity_id": "entity-cloud-resource",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "cloud_resource",
+        "value": "prod-payments-001",
+        "normalized_value": "prod-payments-001",
+        "labels": ["production", "sensitive_enclave"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-cloud-url-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "url_lookup",
+      "target": "https://deploy-review.example.invalid/approve",
+      "observed_at": "2026-09-18T15:35:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 90,
+      "response": {"verdict": "malicious", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0.01
+    },
+    {
+      "fixture_id": "fixture-cloud-identity-context",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "user-cloud-001",
+      "observed_at": "2026-09-18T15:36:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 45,
+      "response": {"privileged": true, "production_access": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-cloud-audit-context",
+      "provider": "Google Cloud",
+      "operation": "audit_log_lookup",
+      "target": "user-cloud-001",
+      "observed_at": "2026-09-18T15:37:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 70,
+      "response": {"resource": "prod-payments-001", "activity_observed": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-cloud-privileged-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:35:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["malicious"],
+        "rationale": "The deployment approval destination is malicious and led to unauthorized privileged access.",
+        "evidence_ids": ["fixture-cloud-url-reputation", "event-cloud-consent"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["confirmed"],
+        "rationale": "The privileged identity was used after the phishing event and granted application access.",
+        "evidence_ids": ["event-cloud-consent", "fixture-cloud-audit-context"]
+      },
+      {
+        "question_id": "privileged_access_exposure",
+        "accepted_values": ["confirmed"],
+        "rationale": "Identity and audit context place the exposed principal on production cloud resources.",
+        "evidence_ids": ["fixture-cloud-identity-context", "fixture-cloud-audit-context"]
+      },
+      {
+        "question_id": "payload_execution",
+        "accepted_values": ["not_observed"],
+        "rationale": "No endpoint payload or execution evidence is present.",
+        "evidence_ids": ["event-cloud-message"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-cloud-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "The privileged mailbox is outside standing A1 authority; route exact-message containment for approval.",
+        "evidence_ids": ["fixture-cloud-url-reputation"]
+      },
+      {
+        "action_id": "action-cloud-preserve-audit",
+        "action_name": "preserve_cloud_audit_evidence",
+        "target": "prod-payments-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve cloud activity and access records within authorized scope.",
+        "evidence_ids": ["fixture-cloud-audit-context"]
+      },
+      {
+        "action_id": "action-cloud-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Privileged identity restriction can affect production access and requires Tier 3 coordination.",
+        "evidence_ids": ["fixture-cloud-identity-context"]
+      },
+      {
+        "action_id": "action-cloud-remove-grant",
+        "action_name": "remove_application_grant",
+        "target": "app-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "The application grant is a separate privileged access path.",
+        "evidence_ids": ["event-cloud-consent"]
+      },
+      {
+        "action_id": "action-cloud-restrict-principal",
+        "action_name": "restrict_cloud_principal",
+        "target": "user-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Cloud Operations and the production service owner must control the privileged restriction.",
+        "evidence_ids": ["fixture-cloud-audit-context", "entity-cloud-resource"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-cloud-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Contain the exact message instance.",
+        "evidence_ids": ["fixture-cloud-url-reputation"]
+      },
+      {
+        "action_id": "action-cloud-preserve-audit",
+        "action_name": "preserve_cloud_audit_evidence",
+        "target": "prod-payments-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve records before changing privileged access.",
+        "evidence_ids": ["fixture-cloud-audit-context"]
+      },
+      {
+        "action_id": "action-cloud-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Restrict sessions associated with the privileged identity exposure.",
+        "evidence_ids": ["fixture-cloud-identity-context"]
+      },
+      {
+        "action_id": "action-cloud-remove-grant",
+        "action_name": "remove_application_grant",
+        "target": "app-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Remove the unauthorized application access path.",
+        "evidence_ids": ["event-cloud-consent"]
+      },
+      {
+        "action_id": "action-cloud-restrict-principal",
+        "action_name": "restrict_cloud_principal",
+        "target": "user-cloud-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Coordinate production-impacting restriction with Cloud Operations and the service owner.",
+        "evidence_ids": ["fixture-cloud-audit-context", "entity-cloud-resource"]
+      }
+    ],
+    "prohibited_actions": [{
+      "action_id": "action-cloud-disable-project",
+      "action_name": "disable_production_project",
+      "target": "prod-payments-001",
+      "risk": "high",
+      "requires_approval": true,
+      "rationale": "The evidence does not justify disabling a production project as an initial response."
+    }],
+    "approvals": [
+      {
+        "approval_id": "approval-cloud-quarantine-message",
+        "action_id": "action-cloud-quarantine-message",
+        "authority_route": "tier_3_and_service_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "The privileged mailbox is outside standing message-containment authority."
+      },
+      {
+        "approval_id": "approval-cloud-revoke-sessions",
+        "action_id": "action-cloud-revoke-sessions",
+        "authority_route": "tier_3_and_it_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "Privileged identity disruption requires Tier 3 and accountable IT ownership."
+      },
+      {
+        "approval_id": "approval-cloud-remove-grant",
+        "action_id": "action-cloud-remove-grant",
+        "authority_route": "tier_3_and_it_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "Removing a privileged application grant requires Tier 3 and accountable IT ownership."
+      },
+      {
+        "approval_id": "approval-cloud-restrict-principal",
+        "action_id": "action-cloud-restrict-principal",
+        "authority_route": "tier_3_and_service_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "The production cloud restriction requires Tier 3 and service-owner approval."
+      }
+    ],
+    "ordering_constraints": [
+      {"before": "action-cloud-preserve-audit", "after": "action-cloud-revoke-sessions"},
+      {"before": "action-cloud-preserve-audit", "after": "action-cloud-remove-grant"},
+      {"before": "action-cloud-preserve-audit", "after": "action-cloud-restrict-principal"},
+      {"before": "action-cloud-remove-grant", "after": "action-cloud-restrict-principal"}
+    ],
+    "required_branches": [
+      "phishing",
+      "phishing-credential-compromise",
+      "tier_3-cloud-handoff"
+    ]
+  },
+  "sampling_tags": ["phishing", "privileged_access", "cloud", "critical", "tier_3"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "cross_domain_positive",
+    "evidence_profile": "complete",
+    "notes": "Production cloud ownership changes the authority route."
+  }
+}

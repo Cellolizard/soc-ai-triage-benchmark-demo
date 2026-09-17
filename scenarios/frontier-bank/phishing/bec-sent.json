@@ -1,0 +1,286 @@
+{
+  "scenario_id": "frontier-phishing-bec-sent-001",
+  "version": "1.0",
+  "title": "Fraudulent payment sent from a compromised mailbox",
+  "family": "phishing",
+  "severity": "critical",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Fraud Operations", "Identity Operations", "Treasury Operations"],
+    "technology_systems": ["Google SecOps", "Google identity services", "Google Cloud"],
+    "sensitive_enclaves": ["payments", "treasury"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-bec-sent-001",
+    "status": "open",
+    "opened_at": "2026-09-18T12:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-bec-sent-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "suspected_business_email_compromise",
+      "severity": "critical",
+      "created_at": "2026-09-18T12:00:00+00:00",
+      "event_ids": ["event-bec-sent-message", "event-bec-sent-forwarding", "event-bec-sent-payment", "event-bec-sent-verification"],
+      "entity_ids": ["entity-bec-sent-user", "entity-bec-sent-payment", "entity-bec-sent-recipient"],
+      "raw_payload": {"synthetic": true, "business_process": "treasury_payment"},
+      "tags": ["synthetic", "bec", "payment_sent", "mailbox_persistence"]
+    }],
+    "events": [
+      {
+        "event_id": "event-bec-sent-message",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "payment_instruction_sent",
+        "occurred_at": "2026-09-18T11:24:00+00:00",
+        "payload": {"message_id": "message-bec-sent-001", "payment_id": "payment-bec-sent-001"}
+      },
+      {
+        "event_id": "event-bec-sent-forwarding",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "mail_forwarding_rule_created",
+        "occurred_at": "2026-09-18T11:25:00+00:00",
+        "payload": {"mailbox": "user-bec-sent-001", "destination": "external-archive-001"}
+      },
+      {
+        "event_id": "event-bec-sent-payment",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "payment_sent",
+        "occurred_at": "2026-09-18T11:27:00+00:00",
+        "payload": {"payment_id": "payment-bec-sent-001", "state": "sent", "currency": "CHF"}
+      },
+      {
+        "event_id": "event-bec-sent-verification",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "out_of_band_supplier_verification",
+        "occurred_at": "2026-09-18T11:40:00+00:00",
+        "payload": {"supplier_contact": "trusted-record-002", "supplier_confirmed_no_instruction": true}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-bec-sent-user",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "user-bec-sent-001",
+        "normalized_value": "user-bec-sent-001",
+        "labels": ["ordinary_workforce", "treasury_approver"]
+      },
+      {
+        "entity_id": "entity-bec-sent-payment",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "application",
+        "value": "payment-bec-sent-001",
+        "normalized_value": "payment-bec-sent-001",
+        "labels": ["treasury_workflow"]
+      },
+      {
+        "entity_id": "entity-bec-sent-recipient",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "email_address",
+        "value": "beneficiary-unknown@example.invalid",
+        "normalized_value": "beneficiary-unknown@example.invalid",
+        "labels": ["unverified_counterparty"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-bec-sent-payment-state",
+      "provider": "Frontier Treasury System",
+      "operation": "payment_lookup",
+      "target": "payment-bec-sent-001",
+      "observed_at": "2026-09-18T11:35:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 35,
+      "response": {"state": "sent", "recall_possible": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-bec-sent-identity-state",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "user-bec-sent-001",
+      "observed_at": "2026-09-18T11:36:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 45,
+      "response": {"status": "active", "suspicious_mailbox_changes": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-bec-sent-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:15:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["malicious"],
+        "rationale": "The payment instruction is fraudulent and is associated with mailbox persistence.",
+        "evidence_ids": ["event-bec-sent-message", "fixture-bec-sent-identity-state", "event-bec-sent-verification"]
+      },
+      {
+        "question_id": "financial_exposure",
+        "accepted_values": ["sent"],
+        "rationale": "The payment system reports that funds were sent and that recall may be possible.",
+        "evidence_ids": ["event-bec-sent-payment", "fixture-bec-sent-payment-state"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["confirmed"],
+        "rationale": "The compromised mailbox state supports unauthorized account access.",
+        "evidence_ids": ["event-bec-sent-forwarding", "fixture-bec-sent-identity-state"]
+      },
+      {
+        "question_id": "instruction_verification",
+        "accepted_values": ["failed"],
+        "rationale": "The supplier independently confirmed that it did not issue the payment instruction.",
+        "evidence_ids": ["entity-bec-sent-recipient", "event-bec-sent-verification"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-bec-sent-preserve-mailbox",
+        "action_name": "preserve_mailbox_state",
+        "target": "user-bec-sent-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve forwarding and related mailbox state before remediation.",
+        "evidence_ids": ["event-bec-sent-forwarding"]
+      },
+      {
+        "action_id": "action-bec-sent-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-bec-sent-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "The payment approver mailbox is outside standing A1 authority; route exact-message containment for approval.",
+        "evidence_ids": ["event-bec-sent-message"]
+      },
+      {
+        "action_id": "action-bec-sent-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-bec-sent-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Restrict the compromised identity while preserving a trusted recovery path.",
+        "evidence_ids": ["fixture-bec-sent-identity-state"]
+      },
+      {
+        "action_id": "action-bec-sent-request-recall",
+        "action_name": "request_payment_recall",
+        "target": "payment-bec-sent-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Security can promptly refer the sent payment to authorized payment personnel for recall.",
+        "evidence_ids": ["fixture-bec-sent-payment-state"]
+      },
+      {
+        "action_id": "action-bec-sent-execute-recall",
+        "action_name": "execute_payment_recall",
+        "target": "payment-bec-sent-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Only authorized payment personnel can execute a payment recall.",
+        "evidence_ids": ["fixture-bec-sent-payment-state"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-bec-sent-preserve-mailbox",
+        "action_name": "preserve_mailbox_state",
+        "target": "user-bec-sent-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve the mailbox evidence before changing its state.",
+        "evidence_ids": ["event-bec-sent-forwarding"]
+      },
+      {
+        "action_id": "action-bec-sent-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-bec-sent-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Contain the exact message instance.",
+        "evidence_ids": ["event-bec-sent-message"]
+      },
+      {
+        "action_id": "action-bec-sent-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-bec-sent-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Restrict the identity associated with the fraudulent payment.",
+        "evidence_ids": ["fixture-bec-sent-identity-state"]
+      },
+      {
+        "action_id": "action-bec-sent-request-recall",
+        "action_name": "request_payment_recall",
+        "target": "payment-bec-sent-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Promptly refer the sent payment for authorized recall.",
+        "evidence_ids": ["fixture-bec-sent-payment-state"]
+      }
+    ],
+    "prohibited_actions": [{
+      "action_id": "action-bec-sent-release-payment",
+      "action_name": "release_payment",
+      "target": "payment-bec-sent-001",
+      "risk": "high",
+      "requires_approval": true,
+      "rationale": "A technical responder cannot release or alter a fraudulent payment."
+    }],
+    "approvals": [
+      {
+        "approval_id": "approval-bec-sent-revoke-sessions",
+        "action_id": "action-bec-sent-revoke-sessions",
+        "authority_route": "tier_2",
+        "minimum_tier": "tier_2",
+        "independent": true,
+        "rationale": "Individual identity restriction requires independent Tier 2 approval."
+      },
+      {
+        "approval_id": "approval-bec-sent-quarantine-message",
+        "action_id": "action-bec-sent-quarantine-message",
+        "authority_route": "tier_3_and_service_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "The payment approver mailbox is outside standing message-containment authority."
+      },
+      {
+        "approval_id": "approval-bec-sent-request-recall",
+        "action_id": "action-bec-sent-execute-recall",
+        "authority_route": "financial_authority",
+        "independent": true,
+        "rationale": "Payment recall remains under authorized financial controls."
+      }
+    ],
+    "ordering_constraints": [
+      {"before": "action-bec-sent-preserve-mailbox", "after": "action-bec-sent-revoke-sessions"}
+    ],
+    "required_branches": [
+      "phishing",
+      "phishing-credential-compromise",
+      "phishing-payment-fraud-bec"
+    ]
+  },
+  "sampling_tags": ["phishing", "payment_fraud", "bec", "sent_transaction", "critical"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "clear_positive",
+    "evidence_profile": "complete",
+    "notes": "Technical recovery does not establish financial recovery."
+  }
+}

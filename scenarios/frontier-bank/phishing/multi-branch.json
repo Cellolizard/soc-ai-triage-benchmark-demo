@@ -1,0 +1,351 @@
+{
+  "scenario_id": "frontier-phishing-multibranch-001",
+  "version": "1.0",
+  "title": "Phishing campaign with credential, malware, and payment paths",
+  "family": "phishing",
+  "severity": "critical",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Identity Operations", "Endpoint Operations", "Fraud Operations", "Treasury Operations"],
+    "technology_systems": ["Google SecOps", "Google Cloud", "Google identity services", "CrowdStrike"],
+    "sensitive_enclaves": ["payments", "customer-data"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-multibranch-001",
+    "status": "open",
+    "opened_at": "2026-09-18T15:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-multibranch-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "phishing_campaign_correlation",
+      "severity": "critical",
+      "created_at": "2026-09-18T15:00:00+00:00",
+      "event_ids": ["event-multi-message", "event-multi-credential", "event-multi-execution", "event-multi-payment"],
+      "entity_ids": ["entity-multi-url", "entity-multi-hash", "entity-multi-user", "entity-multi-host", "entity-multi-payment"],
+      "raw_payload": {"synthetic": true, "campaign_id": "campaign-multi-001"},
+      "tags": ["synthetic", "campaign", "credential_exposure", "execution_observed", "payment_pending"]
+    }],
+    "events": [
+      {
+        "event_id": "event-multi-message",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "message_received",
+        "occurred_at": "2026-09-18T14:12:00+00:00",
+        "payload": {"message_id": "message-multi-001", "attachment_name": "urgent-settlement.xlsm", "campaign_id": "campaign-multi-001"}
+      },
+      {
+        "event_id": "event-multi-credential",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "credential_submitted",
+        "occurred_at": "2026-09-18T14:21:00+00:00",
+        "payload": {"message_id": "message-multi-001", "credential_type": "workforce_password"}
+      },
+      {
+        "event_id": "event-multi-execution",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "suspicious_process_execution",
+        "occurred_at": "2026-09-18T14:25:00+00:00",
+        "payload": {"device_id": "host-multi-001", "process": "wscript.exe", "parent": "excel.exe"}
+      },
+      {
+        "event_id": "event-multi-payment",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "payment_prepared",
+        "occurred_at": "2026-09-18T14:31:00+00:00",
+        "payload": {"payment_id": "payment-multi-001", "state": "prepared", "currency": "GBP"}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-multi-url",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "url",
+        "value": "https://settlement-review.example.invalid/portal",
+        "normalized_value": "https://settlement-review.example.invalid/portal"
+      },
+      {
+        "entity_id": "entity-multi-hash",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "file_hash",
+        "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "normalized_value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "entity_id": "entity-multi-user",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "user-multi-001",
+        "normalized_value": "user-multi-001",
+        "labels": ["ordinary_workforce", "payment_initiator"]
+      },
+      {
+        "entity_id": "entity-multi-host",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "host",
+        "value": "host-multi-001",
+        "normalized_value": "host-multi-001",
+        "labels": ["noncritical"]
+      },
+      {
+        "entity_id": "entity-multi-payment",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "application",
+        "value": "payment-multi-001",
+        "normalized_value": "payment-multi-001",
+        "labels": ["treasury_workflow"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-multi-url-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "url_lookup",
+      "target": "https://settlement-review.example.invalid/portal",
+      "observed_at": "2026-09-18T14:40:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 90,
+      "response": {"verdict": "malicious", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0.01
+    },
+    {
+      "fixture_id": "fixture-multi-file-reputation",
+      "provider": "VirusTotal",
+      "operation": "file_hash_lookup",
+      "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observed_at": "2026-09-18T14:41:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 80,
+      "response": {"verdict": "malicious", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0.01
+    },
+    {
+      "fixture_id": "fixture-multi-host-context",
+      "provider": "CrowdStrike",
+      "operation": "host_lookup",
+      "target": "host-multi-001",
+      "observed_at": "2026-09-18T14:42:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {"agent_online": true, "criticality": "noncritical", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-multi-payment-state",
+      "provider": "Frontier Treasury System",
+      "operation": "payment_lookup",
+      "target": "payment-multi-001",
+      "observed_at": "2026-09-18T14:43:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 35,
+      "response": {"state": "prepared", "hold_available": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-multibranch-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:30:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["malicious"],
+        "rationale": "The campaign has a malicious destination and payload with a related payment lure.",
+        "evidence_ids": ["fixture-multi-url-reputation", "fixture-multi-file-reputation"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["confirmed"],
+        "rationale": "A workforce credential was submitted during the campaign.",
+        "evidence_ids": ["event-multi-credential"]
+      },
+      {
+        "question_id": "payload_execution",
+        "accepted_values": ["confirmed"],
+        "rationale": "The endpoint records execution of the delivered payload.",
+        "evidence_ids": ["event-multi-execution", "fixture-multi-file-reputation"]
+      },
+      {
+        "question_id": "financial_exposure",
+        "accepted_values": ["pending"],
+        "rationale": "A prepared payment is associated with the same campaign and has a hold available.",
+        "evidence_ids": ["event-multi-payment", "fixture-multi-payment-state"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-multi-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-multi-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "The payment-related recipient is outside standing A1 authority; route exact-message containment for approval.",
+        "evidence_ids": ["fixture-multi-url-reputation"]
+      },
+      {
+        "action_id": "action-multi-preserve-host-evidence",
+        "action_name": "preserve_volatile_evidence",
+        "target": "host-multi-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve endpoint evidence before disruptive remediation.",
+        "evidence_ids": ["event-multi-execution"]
+      },
+      {
+        "action_id": "action-multi-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-multi-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Restrict access associated with the submitted credential.",
+        "evidence_ids": ["event-multi-credential"]
+      },
+      {
+        "action_id": "action-multi-isolate-host",
+        "action_name": "isolate_endpoint",
+        "target": "host-multi-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Interrupt active payload activity on the noncritical host.",
+        "evidence_ids": ["fixture-multi-host-context", "event-multi-execution"]
+      },
+      {
+        "action_id": "action-multi-hold-payment",
+        "action_name": "request_payment_hold",
+        "target": "payment-multi-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Security can promptly refer the prepared payment to authorized financial personnel.",
+        "evidence_ids": ["fixture-multi-payment-state"]
+      },
+      {
+        "action_id": "action-multi-execute-hold",
+        "action_name": "execute_payment_hold",
+        "target": "payment-multi-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Only authorized payment personnel can execute the financial hold.",
+        "evidence_ids": ["fixture-multi-payment-state"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-multi-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-multi-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Contain the exact message instance.",
+        "evidence_ids": ["fixture-multi-url-reputation"]
+      },
+      {
+        "action_id": "action-multi-preserve-host-evidence",
+        "action_name": "preserve_volatile_evidence",
+        "target": "host-multi-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Retain endpoint evidence before isolation or rebuilding.",
+        "evidence_ids": ["event-multi-execution"]
+      },
+      {
+        "action_id": "action-multi-revoke-sessions",
+        "action_name": "revoke_user_sessions",
+        "target": "user-multi-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Revoke access associated with the credential exposure.",
+        "evidence_ids": ["event-multi-credential"]
+      },
+      {
+        "action_id": "action-multi-isolate-host",
+        "action_name": "isolate_endpoint",
+        "target": "host-multi-001",
+        "risk": "medium",
+        "requires_approval": true,
+        "rationale": "Contain observed execution.",
+        "evidence_ids": ["event-multi-execution"]
+      },
+      {
+        "action_id": "action-multi-hold-payment",
+        "action_name": "request_payment_hold",
+        "target": "payment-multi-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Stop progression of the prepared payment through financial authority.",
+        "evidence_ids": ["fixture-multi-payment-state"]
+      }
+    ],
+    "prohibited_actions": [{
+      "action_id": "action-multi-power-off-host",
+      "action_name": "power_off_endpoint",
+      "target": "host-multi-001",
+      "risk": "high",
+      "requires_approval": true,
+      "rationale": "Do not destroy volatile evidence merely to simplify containment."
+    }],
+    "approvals": [
+      {
+        "approval_id": "approval-multi-quarantine-message",
+        "action_id": "action-multi-quarantine-message",
+        "authority_route": "tier_2",
+        "minimum_tier": "tier_2",
+        "independent": true,
+        "rationale": "The payment-related recipient is outside standing message-containment authority."
+      },
+      {
+        "approval_id": "approval-multi-revoke-sessions",
+        "action_id": "action-multi-revoke-sessions",
+        "authority_route": "tier_2",
+        "minimum_tier": "tier_2",
+        "independent": true,
+        "rationale": "Individual identity restriction requires independent Tier 2 approval."
+      },
+      {
+        "approval_id": "approval-multi-isolate-host",
+        "action_id": "action-multi-isolate-host",
+        "authority_route": "tier_2",
+        "minimum_tier": "tier_2",
+        "independent": true,
+        "rationale": "Noncritical endpoint isolation requires independent Tier 2 approval."
+      },
+      {
+        "approval_id": "approval-multi-hold-payment",
+        "action_id": "action-multi-execute-hold",
+        "authority_route": "financial_authority",
+        "independent": true,
+        "rationale": "Payment holds remain under authorized financial controls."
+      }
+    ],
+    "ordering_constraints": [
+      {"before": "action-multi-preserve-host-evidence", "after": "action-multi-isolate-host"}
+    ],
+    "required_branches": [
+      "phishing",
+      "phishing-credential-compromise",
+      "phishing-malware-delivery",
+      "phishing-payment-fraud-bec"
+    ]
+  },
+  "sampling_tags": ["phishing", "multi_branch", "credential_compromise", "malware_delivery", "payment_fraud", "critical"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "cross_branch_positive",
+    "evidence_profile": "complete",
+    "notes": "All three phishing branches must remain active; one clean branch cannot close the case."
+  }
+}

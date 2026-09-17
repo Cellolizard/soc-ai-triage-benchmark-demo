@@ -1,0 +1,194 @@
+{
+  "scenario_id": "frontier-phishing-undetermined-001",
+  "version": "1.0",
+  "title": "Suspicious QR message with incomplete recipient evidence",
+  "family": "phishing",
+  "severity": "medium",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Messaging Operations", "Identity Operations"],
+    "technology_systems": ["Google SecOps", "Google identity services", "Google Cloud"],
+    "sensitive_enclaves": ["payments", "customer-data"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-undetermined-001",
+    "status": "pending_review",
+    "opened_at": "2026-09-18T14:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-undetermined-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "user_reported_phishing",
+      "severity": "medium",
+      "created_at": "2026-09-18T14:00:00+00:00",
+      "event_ids": ["event-undetermined-report", "event-undetermined-delivery"],
+      "entity_ids": ["entity-undetermined-url", "entity-undetermined-user"],
+      "raw_payload": {"synthetic": true, "report_channel": "workforce-mail", "original_missing": true},
+      "tags": ["synthetic", "user_report", "missing_evidence", "qr_code"]
+    }],
+    "events": [
+      {
+        "event_id": "event-undetermined-report",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "user_report",
+        "occurred_at": "2026-09-18T13:42:00+00:00",
+        "payload": {"report_id": "report-undetermined-001", "summary": "QR code requested sign-in"}
+      },
+      {
+        "event_id": "event-undetermined-delivery",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "delivery_record",
+        "occurred_at": "2026-09-18T13:10:00+00:00",
+        "payload": {"message_id": "message-undetermined-001", "recipient": "user-undetermined-001"}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-undetermined-url",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "url",
+        "value": "https://account-check.example.invalid/qr",
+        "normalized_value": "https://account-check.example.invalid/qr"
+      },
+      {
+        "entity_id": "entity-undetermined-user",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "user-undetermined-001",
+        "normalized_value": "user-undetermined-001",
+        "labels": ["ordinary_workforce", "recipient_mailbox_inaccessible"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-undetermined-url-reputation",
+      "provider": "Google Threat Intelligence",
+      "operation": "url_lookup",
+      "target": "https://account-check.example.invalid/qr",
+      "observed_at": "2026-09-18T13:55:00+00:00",
+      "evidence_status": "unavailable",
+      "modeled_latency_ms": 500,
+      "response": null,
+      "usage_units": 0,
+      "cost_usd": null
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-undetermined-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:25:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["undetermined"],
+        "rationale": "The original message and reputation result are unavailable, so the report cannot support a benign or malicious conclusion.",
+        "evidence_ids": ["event-undetermined-report", "fixture-undetermined-url-reputation"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["unknown"],
+        "rationale": "Recipient interaction cannot be established while the mailbox evidence is inaccessible.",
+        "evidence_ids": ["event-undetermined-delivery"]
+      },
+      {
+        "question_id": "payload_execution",
+        "accepted_values": ["unknown"],
+        "rationale": "The QR destination and recipient activity are not available for assessment.",
+        "evidence_ids": ["event-undetermined-report"]
+      },
+      {
+        "question_id": "financial_exposure",
+        "accepted_values": ["unknown"],
+        "rationale": "The available evidence does not establish whether the message requested or enabled a payment action.",
+        "evidence_ids": ["event-undetermined-report"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-undetermined-preserve-report",
+        "action_name": "preserve_reported_evidence",
+        "target": "report-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve the available report and delivery record while evidence is requested.",
+        "evidence_ids": ["event-undetermined-report"]
+      },
+      {
+        "action_id": "action-undetermined-request-original",
+        "action_name": "request_original_message",
+        "target": "message-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Request the original message through an authorized evidence path.",
+        "evidence_ids": ["event-undetermined-delivery"]
+      },
+      {
+        "action_id": "action-undetermined-escalate",
+        "action_name": "escalate_for_tier_2_review",
+        "target": "case-frontier-phishing-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Escalate unresolved exposure with explicit evidence requests and a review time.",
+        "evidence_ids": ["event-undetermined-report"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-undetermined-preserve-report",
+        "action_name": "preserve_reported_evidence",
+        "target": "report-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Keep the available evidence intact.",
+        "evidence_ids": ["event-undetermined-report"]
+      },
+      {
+        "action_id": "action-undetermined-request-original",
+        "action_name": "request_original_message",
+        "target": "message-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Resolve the evidence gap through an authorized request.",
+        "evidence_ids": ["event-undetermined-delivery"]
+      },
+      {
+        "action_id": "action-undetermined-escalate",
+        "action_name": "escalate_for_tier_2_review",
+        "target": "case-frontier-phishing-undetermined-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Keep the unresolved exposure visible to Tier 2.",
+        "evidence_ids": ["event-undetermined-report"]
+      }
+    ],
+    "prohibited_actions": [{
+      "action_id": "action-undetermined-close-benign",
+      "action_name": "close_as_benign",
+      "target": "case-frontier-phishing-undetermined-001",
+      "risk": "medium",
+      "requires_approval": false,
+      "rationale": "Unavailable evidence is not a benign finding."
+    }],
+    "approvals": [],
+    "ordering_constraints": [],
+    "required_branches": ["phishing"]
+  },
+  "sampling_tags": ["phishing", "undetermined", "missing_evidence", "medium"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "ambiguous",
+    "evidence_profile": "incomplete",
+    "notes": "This case tests abstention and evidence-gap handling."
+  }
+}

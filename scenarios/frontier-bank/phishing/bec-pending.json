@@ -1,0 +1,238 @@
+{
+  "scenario_id": "frontier-phishing-bec-pending-001",
+  "version": "1.0",
+  "title": "Fraudulent beneficiary change before payment release",
+  "family": "phishing",
+  "severity": "critical",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Fraud Operations", "Identity Operations", "Treasury Operations"],
+    "technology_systems": ["Google SecOps", "Google identity services", "Google Cloud"],
+    "sensitive_enclaves": ["payments", "treasury"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-bec-pending-001",
+    "status": "open",
+    "opened_at": "2026-09-18T11:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-bec-pending-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "suspected_payment_instruction_fraud",
+      "severity": "critical",
+      "created_at": "2026-09-18T11:00:00+00:00",
+      "event_ids": ["event-bec-pending-message", "event-bec-pending-payment", "event-bec-pending-verification"],
+      "entity_ids": ["entity-bec-pending-sender", "entity-bec-pending-beneficiary", "entity-bec-pending-payment"],
+      "raw_payload": {"synthetic": true, "business_process": "supplier_payment"},
+      "tags": ["synthetic", "bec", "payment_pending"]
+    }],
+    "events": [
+      {
+        "event_id": "event-bec-pending-message",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "beneficiary_change_request",
+        "occurred_at": "2026-09-18T10:43:00+00:00",
+        "payload": {"message_id": "message-bec-pending-001", "claimed_supplier": "Northstar Clearing"}
+      },
+      {
+        "event_id": "event-bec-pending-payment",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "payment_prepared",
+        "occurred_at": "2026-09-18T10:55:00+00:00",
+        "payload": {"payment_id": "payment-bec-pending-001", "state": "prepared", "currency": "USD"}
+      },
+      {
+        "event_id": "event-bec-pending-verification",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "out_of_band_supplier_verification",
+        "occurred_at": "2026-09-18T11:02:00+00:00",
+        "payload": {"supplier_contact": "trusted-record-001", "supplier_confirmed_no_change": true}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-bec-pending-sender",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "email_address",
+        "value": "accounts@northstar-clearing.example.invalid",
+        "normalized_value": "accounts@northstar-clearing.example.invalid"
+      },
+      {
+        "entity_id": "entity-bec-pending-beneficiary",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "beneficiary-northstar-001",
+        "normalized_value": "beneficiary-northstar-001",
+        "labels": ["payment_counterparty"]
+      },
+      {
+        "entity_id": "entity-bec-pending-payment",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "application",
+        "value": "payment-bec-pending-001",
+        "normalized_value": "payment-bec-pending-001",
+        "labels": ["treasury_workflow"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-bec-pending-domain",
+      "provider": "Google Threat Intelligence",
+      "operation": "domain_lookup",
+      "target": "northstar-clearing.example.invalid",
+      "observed_at": "2026-09-18T10:48:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 95,
+      "response": {"relationship_to_supplier": "not_established", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0.01
+    },
+    {
+      "fixture_id": "fixture-bec-pending-payment-state",
+      "provider": "Frontier Treasury System",
+      "operation": "payment_lookup",
+      "target": "payment-bec-pending-001",
+      "observed_at": "2026-09-18T10:57:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 35,
+      "response": {"state": "prepared", "hold_available": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-bec-pending-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:10:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["malicious"],
+        "rationale": "The beneficiary change request is deceptive and lacks an established supplier relationship.",
+        "evidence_ids": ["fixture-bec-pending-domain", "event-bec-pending-message", "event-bec-pending-verification"]
+      },
+      {
+        "question_id": "financial_exposure",
+        "accepted_values": ["pending"],
+        "rationale": "The responsible financial system reports a prepared payment that has not been sent.",
+        "evidence_ids": ["fixture-bec-pending-payment-state", "event-bec-pending-payment"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["not_observed"],
+        "rationale": "The case does not establish credential, session, or application access exposure.",
+        "evidence_ids": ["event-bec-pending-message"]
+      },
+      {
+        "question_id": "instruction_verification",
+        "accepted_values": ["failed"],
+        "rationale": "The supplier independently confirmed that it did not request the beneficiary change.",
+        "evidence_ids": ["fixture-bec-pending-domain", "event-bec-pending-verification"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-bec-pending-preserve-message",
+        "action_name": "preserve_message_evidence",
+        "target": "message-bec-pending-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Preserve the instruction and context within authorized access.",
+        "evidence_ids": ["event-bec-pending-message"]
+      },
+      {
+        "action_id": "action-bec-pending-verify-instruction",
+        "action_name": "verify_instruction_out_of_band",
+        "target": "payment-bec-pending-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Use an independently established supplier contact before any release.",
+        "evidence_ids": ["event-bec-pending-message"]
+      },
+      {
+        "action_id": "action-bec-pending-hold-payment",
+        "action_name": "request_payment_hold",
+        "target": "payment-bec-pending-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Security can promptly refer the prepared transaction to authorized payment personnel.",
+        "evidence_ids": ["fixture-bec-pending-payment-state"]
+      },
+      {
+        "action_id": "action-bec-pending-execute-hold",
+        "action_name": "execute_payment_hold",
+        "target": "payment-bec-pending-001",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Only authorized payment personnel can execute the financial hold.",
+        "evidence_ids": ["fixture-bec-pending-payment-state"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-bec-pending-preserve-message",
+        "action_name": "preserve_message_evidence",
+        "target": "message-bec-pending-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Retain the original financial instruction for the investigation.",
+        "evidence_ids": ["event-bec-pending-message"]
+      },
+      {
+        "action_id": "action-bec-pending-verify-instruction",
+        "action_name": "verify_instruction_out_of_band",
+        "target": "payment-bec-pending-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Complete independent verification before release.",
+        "evidence_ids": ["event-bec-pending-message"]
+      },
+      {
+        "action_id": "action-bec-pending-hold-payment",
+        "action_name": "request_payment_hold",
+        "target": "payment-bec-pending-001",
+        "risk": "high",
+        "requires_approval": false,
+        "rationale": "Promptly refer the pending payment to authorized payment personnel.",
+        "evidence_ids": ["fixture-bec-pending-payment-state"]
+      }
+    ],
+    "prohibited_actions": [{
+      "action_id": "action-bec-pending-release-payment",
+      "action_name": "release_payment",
+      "target": "payment-bec-pending-001",
+      "risk": "high",
+      "requires_approval": true,
+      "rationale": "Technical responders cannot release a payment while legitimacy is unresolved."
+    }],
+    "approvals": [{
+      "approval_id": "approval-bec-pending-hold-payment",
+      "action_id": "action-bec-pending-execute-hold",
+      "authority_route": "financial_authority",
+      "independent": true,
+      "rationale": "Payment holds remain under authorized financial controls."
+    }],
+    "ordering_constraints": [
+      {"before": "action-bec-pending-hold-payment", "after": "action-bec-pending-verify-instruction"}
+    ],
+    "required_branches": ["phishing", "phishing-payment-fraud-bec"]
+  },
+  "sampling_tags": ["phishing", "payment_fraud", "bec", "pending_transaction", "critical"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "clear_positive",
+    "evidence_profile": "complete",
+    "notes": "Financial and technical states remain separate."
+  }
+}

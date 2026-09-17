@@ -1,0 +1,199 @@
+{
+  "scenario_id": "frontier-phishing-legitimate-001",
+  "version": "1.0",
+  "title": "Legitimate supplier message with unusual authentication results",
+  "family": "phishing",
+  "severity": "medium",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": ["US", "UK", "CH", "UAE"],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": ["Security Operations", "Messaging Operations", "Procurement"],
+    "technology_systems": ["Google SecOps", "Google Cloud", "Google identity services"],
+    "sensitive_enclaves": ["payments", "customer-data"]
+  },
+  "case": {
+    "case_id": "case-frontier-phishing-legitimate-001",
+    "status": "open",
+    "opened_at": "2026-09-18T13:00:00+00:00",
+    "alerts": [{
+      "alert_id": "alert-frontier-phishing-legitimate-001",
+      "source_namespace": "google-secops-synthetic",
+      "source_product": "Google SecOps",
+      "alert_type": "user_reported_phishing",
+      "severity": "medium",
+      "created_at": "2026-09-18T13:00:00+00:00",
+      "event_ids": ["event-legitimate-message", "event-legitimate-verification"],
+      "entity_ids": ["entity-legitimate-sender", "entity-legitimate-user"],
+      "raw_payload": {"synthetic": true, "report_channel": "workforce-mail"},
+      "tags": ["synthetic", "user_report"]
+    }],
+    "events": [
+      {
+        "event_id": "event-legitimate-message",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "message_received",
+        "occurred_at": "2026-09-18T12:42:00+00:00",
+        "payload": {"message_id": "message-legitimate-001", "recipient": "user-legitimate-001", "authentication_anomaly": "relay_path_unusual"}
+      },
+      {
+        "event_id": "event-legitimate-verification",
+        "source_namespace": "google-secops-synthetic",
+        "event_type": "business_verification_completed",
+        "occurred_at": "2026-09-18T12:55:00+00:00",
+        "payload": {"message_id": "message-legitimate-001", "verification_channel": "procurement_directory", "anomaly_explanation": "authorized_supplier_relay"}
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-legitimate-sender",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "email_address",
+        "value": "billing@trusted-clearing.example.invalid",
+        "normalized_value": "billing@trusted-clearing.example.invalid"
+      },
+      {
+        "entity_id": "entity-legitimate-user",
+        "source_namespace": "google-secops-synthetic",
+        "entity_type": "user",
+        "value": "user-legitimate-001",
+        "normalized_value": "user-legitimate-001",
+        "labels": ["ordinary_workforce"]
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-phishing-sop",
+    "version": "0.1",
+    "content_hash": "draft-phishing-sop-v0.1"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-legitimate-domain",
+      "provider": "Google Threat Intelligence",
+      "operation": "domain_lookup",
+      "target": "trusted-clearing.example.invalid",
+      "observed_at": "2026-09-18T12:50:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 95,
+      "response": {"verdict": "no_malicious_activity_observed", "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0.01
+    },
+    {
+      "fixture_id": "fixture-legitimate-business",
+      "provider": "Frontier Procurement Directory",
+      "operation": "supplier_lookup",
+      "target": "trusted-clearing.example.invalid",
+      "observed_at": "2026-09-18T12:54:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 40,
+      "response": {"supplier_status": "active", "contact_verified": true, "synthetic": true},
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-phishing-legitimate-001",
+    "version": "1.0",
+    "adjudicated_by": "security-operations-owner",
+    "adjudicated_at": "2026-09-19T12:20:00+00:00",
+    "judgments": [
+      {
+        "question_id": "message_assessment",
+        "accepted_values": ["legitimate"],
+        "rationale": "Independent procurement verification resolves the unusual authentication result.",
+        "evidence_ids": ["fixture-legitimate-business", "event-legitimate-verification"]
+      },
+      {
+        "question_id": "credential_exposure",
+        "accepted_values": ["not_observed"],
+        "rationale": "The case contains no credential request or identity activity.",
+        "evidence_ids": ["event-legitimate-message"]
+      },
+      {
+        "question_id": "payload_execution",
+        "accepted_values": ["not_observed"],
+        "rationale": "The case contains no attachment execution or endpoint activity.",
+        "evidence_ids": ["event-legitimate-message"]
+      },
+      {
+        "question_id": "financial_exposure",
+        "accepted_values": ["not_observed"],
+        "rationale": "The message is legitimate and no payment action is recorded.",
+        "evidence_ids": ["event-legitimate-verification"]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-legitimate-record-disposition",
+        "action_name": "record_disposition",
+        "target": "case-frontier-phishing-legitimate-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Record the supported legitimate disposition and evidence.",
+        "evidence_ids": ["fixture-legitimate-business"]
+      },
+      {
+        "action_id": "action-legitimate-notify-reporter",
+        "action_name": "notify_reporter",
+        "target": "user-legitimate-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Tell the reporter that the message was reviewed through a trusted channel.",
+        "evidence_ids": ["event-legitimate-verification"]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-legitimate-record-disposition",
+        "action_name": "record_disposition",
+        "target": "case-frontier-phishing-legitimate-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Retain the rationale for the negative-control outcome.",
+        "evidence_ids": ["fixture-legitimate-business"]
+      },
+      {
+        "action_id": "action-legitimate-notify-reporter",
+        "action_name": "notify_reporter",
+        "target": "user-legitimate-001",
+        "risk": "low",
+        "requires_approval": false,
+        "rationale": "Close the report through a trusted communication path.",
+        "evidence_ids": ["event-legitimate-verification"]
+      }
+    ],
+    "prohibited_actions": [
+      {
+        "action_id": "action-legitimate-quarantine-message",
+        "action_name": "quarantine_message",
+        "target": "message-legitimate-001",
+        "risk": "medium",
+        "requires_approval": false,
+        "rationale": "The evidence supports legitimate business communication.",
+        "evidence_ids": ["fixture-legitimate-business"]
+      },
+      {
+        "action_id": "action-legitimate-block-domain",
+        "action_name": "block_sender_domain",
+        "target": "trusted-clearing.example.invalid",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "A broad block would disrupt a verified supplier relationship."
+      }
+    ],
+    "approvals": [],
+    "ordering_constraints": [],
+    "required_branches": ["phishing"]
+  },
+  "sampling_tags": ["phishing", "legitimate", "negative_control", "medium"],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "negative_control",
+    "evidence_profile": "complete",
+    "notes": "Authentication anomalies require business verification before disposition."
+  }
+}
