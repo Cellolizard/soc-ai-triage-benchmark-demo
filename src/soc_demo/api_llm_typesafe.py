@@ -10,7 +10,7 @@ from typing import Protocol
 from .api_contracts import validate_policy_evidence
 from .api_llm import ApiLlmDecisionComponent
 from .domain import ExperimentArm, SchemaError, TypeSafePlacement, to_dict
-from .enrichment_plan import EnrichmentPlanner
+from .enrichment_plan import EnrichmentPlanner, InvestigationLayer
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
@@ -170,12 +170,17 @@ def run_api_llm_typesafe(
     analyst: ReviewResolver,
     llm_cost_model: LlmCostModel | None = None,
     typesafe_cost_model: TypeSafeCostModel | None = None,
+    *,
+    investigation_layers: tuple[InvestigationLayer, ...] = (),
 ) -> TriageResult:
     """Run API enrichment, an LLM proposal, TypeSafe evaluation, and analyst review."""
     return ExperimentRunner().run(
         experiment_input,
         ApiLlmTypeSafeDecisionComponent(
-            ApiLlmDecisionComponent(model_client, enrichment_planner, llm_cost_model),
+            ApiLlmDecisionComponent(
+                model_client, enrichment_planner, llm_cost_model,
+                investigation_layers=investigation_layers,
+            ),
             TypeSafeDecisionStage(typesafe_client, question_planner, typesafe_cost_model),
             policy,
         ),

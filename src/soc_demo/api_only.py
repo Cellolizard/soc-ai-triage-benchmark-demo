@@ -16,8 +16,10 @@ from .domain import (
 )
 from .enrichment_plan import (
     EnrichmentStep,
+    InvestigationLayer,
     run_precomputed_enrichment,
     validate_enrichment_plan,
+    validate_investigation_layers,
 )
 from .errors import WorkflowError
 from .experiment import (
@@ -47,8 +49,14 @@ AnalystSimulator = ReviewResolver
 class ApiOnlyDecisionComponent:
     """Adapt deterministic enrichment and policy evaluation to the shared runner."""
 
-    def __init__(self, policy: ApiOnlyPolicy) -> None:
+    def __init__(
+        self,
+        policy: ApiOnlyPolicy,
+        *,
+        investigation_layers: tuple[InvestigationLayer, ...] = (),
+    ) -> None:
         self.policy = policy
+        self.investigation_layers = validate_investigation_layers(investigation_layers)
 
     def decide(self, experiment_input: ExperimentInput) -> DecisionResult:
         """Return the API-only decision before human review is simulated."""
@@ -58,7 +66,9 @@ class ApiOnlyDecisionComponent:
         _validate_policy(self.policy)
         case = deepcopy(experiment_input.scenario.case)
         steps = validate_enrichment_plan(self.policy.plan(case), source="policy.plan")
-        enrichment = run_precomputed_enrichment(experiment_input, steps)
+        enrichment = run_precomputed_enrichment(
+            experiment_input, steps, investigation_layers=self.investigation_layers
+        )
         stage_spans = list(enrichment.stage_spans)
         elapsed_ms = enrichment.completion_offset_ms
 
@@ -96,12 +106,14 @@ def run_api_only(
     scenario: Scenario,
     policy: ApiOnlyPolicy,
     analyst: AnalystSimulator,
+    *,
+    investigation_layers: tuple[InvestigationLayer, ...] = (),
 ) -> TriageResult:
     """Run deterministic enrichment, policy evaluation, and analyst review."""
     _validate_workflow_inputs(spec, scenario, policy, analyst)
     return ExperimentRunner().run(
         ExperimentInput(spec=spec, scenario=scenario),
-        ApiOnlyDecisionComponent(policy),
+        ApiOnlyDecisionComponent(policy, investigation_layers=investigation_layers),
         analyst,
     )
 

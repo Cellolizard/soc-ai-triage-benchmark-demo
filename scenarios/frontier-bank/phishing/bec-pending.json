@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-bec-pending-001",
-  "version": "1.1",
+  "version": "1.2",
   "title": "Fraudulent beneficiary change before payment release",
   "family": "phishing",
   "severity": "critical",
@@ -117,6 +117,18 @@
       "observed_at": "2026-09-18T11:00:00+00:00",
       "evidence_status": "missing",
       "modeled_latency_ms": 45,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-bec-pending-supplier",
+      "provider": "Frontier Procurement Directory",
+      "operation": "supplier_lookup",
+      "target": "northstar-clearing.example.invalid",
+      "observed_at": "2026-09-18T11:00:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 40,
       "response": null,
       "usage_units": 1,
       "cost_usd": null

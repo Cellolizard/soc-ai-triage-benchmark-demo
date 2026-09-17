@@ -74,7 +74,7 @@ is a fixture configuration error, not evidence of a benign result.
 
 ## Default enrichment coverage
 
-The version 1.1 cases provide fixtures for every lookup selected by
+The version 1.1 and later cases provide fixtures for every lookup selected by
 `DefaultEnrichmentPlanner`. Ten domain or identity lookups explicitly return
 `missing` evidence with no response body. They do not establish a benign verdict,
 a directory match, or an account's privileges. This includes the payment
@@ -85,3 +85,17 @@ illustrative operation latency: 95 ms for domain reputation and 45 ms for
 identity context. Their costs are unknown (`null`), not zero. Total-cost comparisons
 remain incomplete until those charges are configured. Existing findings and
 expert judgments are unchanged.
+
+## Investigation coverage
+
+`PhishingInvestigationPlanner` adds payment, supplier, and cloud-audit queries
+based on case events and completed default evidence. The eight cases cover
+payment-state lookup, independent supplier records, privileged cloud activity,
+and cases that need no additional query from these rules. This coverage does not
+constitute a complete phishing investigation or response policy.
+
+The pending and sent BEC scenarios are version 1.2. Both include an explicit
+missing supplier-directory result with no response body and an unknown cost.
+Each models one request at the existing illustrative supplier-query latency of
+40 ms. Missing supplier records do not negate the independent verification events
+already in the cases. Existing findings and expert judgments are unchanged.

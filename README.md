@@ -145,7 +145,7 @@ Malformed supported observables fail planning before requests execute.
 Supplier, payment, and cloud-audit queries remain separate investigation
 capabilities. Application, cloud-resource, and dataset entities have no default
 lookup rule. They remain in the case for deeper investigation. The planner does
-not select response actions or implement evidence-dependent investigation layers.
+not select response actions.
 
 API-backed arms can use this planner for their precomputed enrichment. LLM-only
 continues to select its own tools and does not receive default results in advance.
@@ -153,6 +153,41 @@ Record `DEFAULT_ENRICHMENT_VERSION` and `LOOKUP_CATALOG_VERSION` in experiment
 settings. The [corpus coverage notes](scenarios/frontier-bank/README.md#default-enrichment-coverage)
 describe missing evidence and unknown costs. The CLI demo retains its packaged
 single-case policy.
+
+## Investigation layers
+
+API-backed components and their `run_api_*` functions accept an ordered
+`investigation_layers` tuple. Each `InvestigationLayer` defines a unique ID, a
+planner, and an explicit modeled planning latency. Its planner receives an
+isolated `InvestigationContext` containing the case and all completed enrichment.
+It has no access to scenario fixtures or expert labels through that context.
+
+The shared enrichment runner executes each layer once, after preceding lookups
+finish and before the decision component runs. Layers share the same enrichment
+service, cache, fault schedule, and logical clock. Planning spans record elapsed
+time even when no further lookup is selected.
+
+Investigation queries reuse results with the same provider, operation, and target,
+including missing or unavailable results. Reuse adds no request, cache hit, cost,
+or lookup latency. A reused step ID cannot identify a different lookup. Reuse does
+not retry failed requests. Record the ordered layer IDs, planner versions, and
+planning latencies in experiment settings.
+
+`PhishingInvestigationPlanner` selects these read-only queries:
+
+| Case or evidence | Investigation query |
+| --- | --- |
+| Payment preparation, sending, or instruction event with a payment ID | Payment status |
+| Supplier-change or business-verification event | Supplier records for email domains already checked by default enrichment |
+| Available domain evidence reporting an unestablished supplier relationship | Supplier records for that domain |
+| Cloud activity event with a principal | Cloud audit activity for that principal |
+| Available identity evidence reporting a privileged case user, with a cloud resource in the case | Cloud audit activity for that user |
+
+These rules use synthetic event fields and normalized evidence, not vendor API
+schemas. They select investigation queries, not response actions or SOP compliance
+outcomes. Missing target fields do not produce guessed identifiers. LLM-only
+continues to choose its own mocked MCP calls; it does not run these layers.
+Record `PHISHING_INVESTIGATION_VERSION` when configuring this planner.
 
 ## Run storage
 

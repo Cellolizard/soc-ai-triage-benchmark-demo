@@ -7,7 +7,9 @@ from copy import deepcopy
 from .domain import ExperimentArm, SchemaError, to_dict
 from .enrichment_plan import (
     EnrichmentPlanner,
+    InvestigationLayer,
     run_precomputed_enrichment,
+    validate_investigation_layers,
 )
 from .errors import WorkflowError
 from .experiment import (
@@ -46,6 +48,8 @@ class ApiLlmDecisionComponent:
             "Evaluate the alert and case using the supplied structured enrichment. "
             "Do not request tools. Return the required structured decision."
         ),
+        *,
+        investigation_layers: tuple[InvestigationLayer, ...] = (),
     ) -> None:
         if not callable(getattr(model_client, "generate", None)):
             raise LlmDecisionError("model_client must implement generate")
@@ -55,6 +59,7 @@ class ApiLlmDecisionComponent:
             raise LlmDecisionError("system_instruction must be a non-empty string")
         self.model_client = model_client
         self.enrichment_planner = enrichment_planner
+        self.investigation_layers = validate_investigation_layers(investigation_layers)
         self.cost_model = cost_model or LlmCostModel()
         self.system_instruction = system_instruction
         self.version = _require_identifier(
@@ -77,7 +82,9 @@ class ApiLlmDecisionComponent:
             raise LlmDecisionError("API+LLM configuration requires llm_model")
         case = deepcopy(experiment_input.scenario.case)
         steps = self.enrichment_planner.plan(case)
-        enrichment = run_precomputed_enrichment(experiment_input, steps)
+        enrichment = run_precomputed_enrichment(
+            experiment_input, steps, investigation_layers=self.investigation_layers
+        )
         state = {
             "case": to_dict(case),
             "enrichment": {
@@ -158,11 +165,16 @@ def run_api_llm(
     enrichment_planner: ApiEnrichmentPlanner,
     analyst: ReviewResolver,
     cost_model: LlmCostModel | None = None,
+    *,
+    investigation_layers: tuple[InvestigationLayer, ...] = (),
 ) -> TriageResult:
     """Run the API+LLM arm through the shared experiment runner."""
     return ExperimentRunner().run(
         experiment_input,
-        ApiLlmDecisionComponent(model_client, enrichment_planner, cost_model),
+        ApiLlmDecisionComponent(
+            model_client, enrichment_planner, cost_model,
+            investigation_layers=investigation_layers,
+        ),
         analyst,
     )
 

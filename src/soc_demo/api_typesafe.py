@@ -16,7 +16,12 @@ from .domain import (
     TypeSafePlacement,
     to_dict,
 )
-from .enrichment_plan import EnrichmentPlanner, run_precomputed_enrichment
+from .enrichment_plan import (
+    EnrichmentPlanner,
+    InvestigationLayer,
+    run_precomputed_enrichment,
+    validate_investigation_layers,
+)
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
@@ -89,6 +94,8 @@ class ApiTypeSafeDecisionComponent:
         question_planner: TypeSafeQuestionPlanner,
         policy: TypeSafeDecisionPolicy,
         cost_model: TypeSafeCostModel | None = None,
+        *,
+        investigation_layers: tuple[InvestigationLayer, ...] = (),
     ) -> None:
         if not callable(getattr(client, "evaluate", None)):
             raise TypeSafeDecisionError("client must implement evaluate")
@@ -99,6 +106,7 @@ class ApiTypeSafeDecisionComponent:
         if not callable(getattr(policy, "evaluate", None)):
             raise TypeSafeDecisionError("policy must implement evaluate")
         self.enrichment_planner = enrichment_planner
+        self.investigation_layers = validate_investigation_layers(investigation_layers)
         self.policy = policy
         self.stage = TypeSafeDecisionStage(client, question_planner, cost_model)
         self.version = self.stage.version
@@ -110,6 +118,7 @@ class ApiTypeSafeDecisionComponent:
         enrichment = run_precomputed_enrichment(
             experiment_input,
             self.enrichment_planner.plan(case),
+            investigation_layers=self.investigation_layers,
         )
         state = _state_for_typesafe(experiment_input, case, enrichment.evidence_by_step)
         typesafe_stage = self.stage.evaluate(
@@ -179,6 +188,8 @@ def run_api_typesafe(
     policy: TypeSafeDecisionPolicy,
     analyst: ReviewResolver,
     cost_model: TypeSafeCostModel | None = None,
+    *,
+    investigation_layers: tuple[InvestigationLayer, ...] = (),
 ) -> TriageResult:
     """Run the API+TypeSafe arm through the shared experiment runner."""
     return ExperimentRunner().run(
@@ -189,6 +200,7 @@ def run_api_typesafe(
             question_planner,
             policy,
             cost_model,
+            investigation_layers=investigation_layers,
         ),
         analyst,
     )
