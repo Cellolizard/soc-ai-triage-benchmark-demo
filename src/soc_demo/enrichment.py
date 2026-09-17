@@ -37,11 +37,11 @@ class EnrichmentRequest:
         for name, value in (
             ("run_id", self.run_id),
             ("call_id", self.call_id),
-            ("provider", self.provider),
             ("operation", self.operation),
             ("target", self.target),
         ):
             _require_identifier(value, name)
+        _require_identifier(self.provider, "provider", allow_whitespace=True)
         _require_identifier(self.requested_at, "requested_at", allow_whitespace=True)
         try:
             timestamp = datetime.fromisoformat(self.requested_at.replace("Z", "+00:00"))
@@ -71,7 +71,7 @@ class EnrichmentProviderResult:
 
     def __post_init__(self) -> None:
         _require_identifier(self.fixture_id, "fixture_id")
-        _require_identifier(self.provider, "provider")
+        _require_identifier(self.provider, "provider", allow_whitespace=True)
         _require_identifier(self.operation, "operation")
         _require_identifier(self.target, "target")
         _require_identifier(self.observed_at, "observed_at", allow_whitespace=True)

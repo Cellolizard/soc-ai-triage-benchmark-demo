@@ -42,11 +42,11 @@ class EnrichmentStep:
     def __post_init__(self) -> None:
         for name, value in (
             ("step_id", self.step_id),
-            ("provider", self.provider),
             ("operation", self.operation),
             ("target", self.target),
         ):
             _require_identifier(value, name)
+        _require_identifier(self.provider, "provider", allow_whitespace=True)
         if self.fixture_id is not None:
             _require_identifier(self.fixture_id, "fixture_id")
 
@@ -210,10 +210,10 @@ def _decimal_string(value: Decimal) -> str:
     return text or "0"
 
 
-def _require_identifier(value: object, name: str) -> None:
+def _require_identifier(value: object, name: str, *, allow_whitespace: bool = False) -> None:
     if not isinstance(value, str) or not value.strip():
         raise WorkflowError(f"{name} must be a non-empty string")
-    if any(character.isspace() for character in value):
+    if not allow_whitespace and any(character.isspace() for character in value):
         raise WorkflowError(f"{name} must not contain whitespace")
 
 

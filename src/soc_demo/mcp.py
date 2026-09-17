@@ -39,7 +39,7 @@ class McpToolDefinition:
     def __post_init__(self) -> None:
         _require_identifier(self.name, "tool name")
         _require_text(self.description, "tool description")
-        _require_identifier(self.provider, "provider")
+        _require_text(self.provider, "provider")
         _require_identifier(self.operation, "operation")
         _require_identifier(self.target_argument, "target_argument")
         copied = _copy_json_object(self.parameters, "tool parameters")
@@ -147,6 +147,10 @@ class MockMcpServer:
         if definition is None:
             raise McpError(f"unknown MCP tool {tool_call.name!r}")
         arguments = dict(tool_call.arguments)
+        if definition.parameters.get("additionalProperties") is False:
+            declared = definition.parameters.get("properties", {})
+            if not isinstance(declared, Mapping) or arguments.keys() - declared.keys():
+                raise McpError(f"MCP tool {tool_call.name} received undeclared arguments")
         target = arguments.get(definition.target_argument)
         if not isinstance(target, str) or not target.strip():
             raise McpError(

@@ -1,0 +1,109 @@
+"""Map synthetic phishing lookups to API steps and model-directed tools."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from .enrichment_plan import EnrichmentStep
+from .errors import WorkflowError
+from .mcp import McpToolDefinition
+
+
+PHISHING_ENRICHMENT_VERSION = "phishing-enrichment-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    name: str
+    provider: str
+    operation: str
+    description: str
+    target_description: str
+
+
+_LOOKUPS = (
+    _Lookup(
+        "lookup_url_reputation", "Google Threat Intelligence", "url_lookup",
+        "Look up threat intelligence for a URL.", "The complete URL to investigate.",
+    ),
+    _Lookup(
+        "lookup_domain_reputation", "Google Threat Intelligence", "domain_lookup",
+        "Look up threat intelligence for a domain.", "The domain name to investigate.",
+    ),
+    _Lookup(
+        "lookup_file_reputation", "VirusTotal", "file_hash_lookup",
+        "Look up threat intelligence for a file hash.", "The file hash to investigate.",
+    ),
+    _Lookup(
+        "lookup_host_context", "CrowdStrike", "host_lookup",
+        "Look up endpoint context for a host.", "The host ID to investigate.",
+    ),
+    _Lookup(
+        "lookup_identity_context", "Frontier Identity Directory", "user_lookup",
+        "Look up identity context for a workforce user.", "The workforce user ID to investigate.",
+    ),
+    _Lookup(
+        "lookup_supplier_context", "Frontier Procurement Directory", "supplier_lookup",
+        "Look up a supplier's business relationship and verification records.",
+        "The supplier domain name to investigate.",
+    ),
+    _Lookup(
+        "lookup_payment_context", "Frontier Treasury System", "payment_lookup",
+        "Look up the status of a payment without modifying it.",
+        "The payment ID to investigate.",
+    ),
+    _Lookup(
+        "lookup_cloud_activity", "Google Cloud", "audit_log_lookup",
+        "Look up cloud audit activity for a principal.", "The principal ID to investigate.",
+    ),
+)
+
+
+def phishing_mcp_tools() -> tuple[McpToolDefinition, ...]:
+    """Return the same read-only tool catalog for every phishing case.
+
+    Declarations contain no fixture targets, responses, or expert labels. Each
+    call returns independent parameter dictionaries.
+    """
+    return tuple(
+        McpToolDefinition(
+            name=lookup.name,
+            description=lookup.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string", "minLength": 1,
+                        "description": lookup.target_description,
+                    },
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+            provider=lookup.provider,
+            operation=lookup.operation,
+        )
+        for lookup in _LOOKUPS
+    )
+
+
+def phishing_enrichment_step(tool_name: str, target: str) -> EnrichmentStep:
+    """Map an explicitly selected lookup to a deterministic enrichment step.
+
+    The step ID depends on the lookup name and exact target, not its position in
+    a plan. Fixture matching uses the provider, operation, and target. This
+    function does not select lookups, infer outcomes, or normalize identifiers.
+    """
+    lookup = next((item for item in _LOOKUPS if item.name == tool_name), None)
+    if lookup is None:
+        raise WorkflowError("unknown phishing lookup name")
+    if not isinstance(target, str) or not target.strip():
+        raise WorkflowError("target must be a non-empty string")
+    digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
+    return EnrichmentStep(
+        step_id=f"{lookup.name}-{digest}",
+        provider=lookup.provider,
+        operation=lookup.operation,
+        target=target,
+    )
