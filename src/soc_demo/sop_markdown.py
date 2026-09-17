@@ -16,12 +16,15 @@ from .sops import SopLoadError, load_sop_bundle, sop_bundle_fingerprint
 
 _LINK_PATTERN = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 _TITLE_PATTERN = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
+_REQUIREMENT_ID_PATTERN = r"[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*-\d+"
 _REQUIREMENT_LIST_PATTERN = re.compile(
-    r"^\d+\. \*\*(?P<requirement_id>[A-Z][A-Z0-9]*-[A-Z][A-Z0-9]*-\d+):\*\* "
+    rf"^(?P<marker>\d+\. )\*\*(?P<requirement_id>{_REQUIREMENT_ID_PATTERN}):\*\* "
 )
 _REQUIREMENT_HEADING_PATTERN = re.compile(
-    r"^## (?P<requirement_id>AUTH-\d+): "
+    rf"^(?P<level>#{{1,6}}) +(?P<requirement_id>{_REQUIREMENT_ID_PATTERN}): "
 )
+_HEADING_PATTERN = re.compile(r"^(#{1,6})(?:[ \t]+|$)")
+_FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def load_sop_markdown_bundle(
@@ -54,6 +57,7 @@ def load_sop_markdown_bundle(
         )
         for path, document in documents_by_path.items()
     )
+    _validate_parent_cycles(documents)
     try:
         bundle = SopBundle(
             bundle_id=bundle_id,
@@ -69,7 +73,7 @@ def load_sop_markdown_bundle(
 
 
 def load_sop_markdown_bundle_file(path: str | Path) -> SopBundle:
-    """Load a Markdown SOP bundle and its explicit JSON requirement mappings."""
+    """Load every labeled Markdown requirement using an explicit JSON catalog."""
     manifest_path = Path(path).resolve()
     try:
         content = manifest_path.read_text(encoding="utf-8")
@@ -122,15 +126,35 @@ def load_sop_markdown_bundle_file(path: str | Path) -> SopBundle:
         )
         for path in _markdown_paths(manifest_path.parent)
     }
+    definitions = {
+        path: _requirement_statements(document.content_markdown, document.document_id)
+        for path, document in documents_by_path.items()
+    }
+    defined_ids: set[str] = set()
+    for path, statements in definitions.items():
+        duplicates = defined_ids.intersection(statements)
+        if duplicates:
+            raise SopLoadError(
+                f"{path}: requirement IDs are defined in multiple documents: "
+                + ", ".join(sorted(duplicates))
+            )
+        defined_ids.update(statements)
     requirements = tuple(
         _mapped_requirement(
             item,
             index,
             manifest_path.parent,
             documents_by_path,
+            definitions,
         )
         for index, item in enumerate(_manifest_list(value["requirements"], "requirements"))
     )
+    unmapped_ids = defined_ids - {item["requirement_id"] for item in requirements}
+    if unmapped_ids:
+        raise SopLoadError(
+            "SOP catalog omits labeled requirements: " + ", ".join(sorted(unmapped_ids)),
+            source=str(manifest_path),
+        )
     payload: dict[str, object] = {
         "bundle_id": bundle_id,
         "version": version,
@@ -197,6 +221,7 @@ def _mapped_requirement(
     index: int,
     root: Path,
     documents_by_path: Mapping[Path, SopDocument],
+    definitions: Mapping[Path, Mapping[str, str]],
 ) -> dict[str, object]:
     path = f"requirements[{index}]"
     if not isinstance(value, Mapping):
@@ -217,14 +242,14 @@ def _mapped_requirement(
         raise SopLoadError(
             f"{path}.document_path does not identify a Markdown document"
         )
+    if requirement_id not in definitions[document_path]:
+        raise SopLoadError(
+            f"requirement {requirement_id} is not an explicit definition in {document.document_id}"
+        )
     statement = value.get("statement")
     if statement is None:
-        statement = _extract_requirement_statement(
-            document.content_markdown,
-            requirement_id,
-            document.document_id,
-        )
-    elif not isinstance(statement, str) or not statement.strip():
+        statement = definitions[document_path][requirement_id]
+    if not isinstance(statement, str) or not statement.strip():
         raise SopLoadError(f"{path}.statement must be non-empty text")
 
     mapped = dict(value)
@@ -242,54 +267,66 @@ def _resolve_document_path(root: Path, value: object, path: str) -> Path:
     return candidate
 
 
-def _extract_requirement_statement(
+def _requirement_statements(
     markdown: str,
-    requirement_id: str,
     document_id: str,
-) -> str:
+) -> dict[str, str]:
+    """Extract labeled heading sections and indented numbered-list contents."""
     lines = markdown.splitlines()
-    start: int | None = None
-    for index, line in enumerate(lines):
-        if _requirement_id_at_start(line) == requirement_id:
-            start = index
-            break
-    if start is None:
-        raise SopLoadError(
-            f"requirement {requirement_id} is not an explicit definition in {document_id}"
-        )
-
-    first_line = lines[start]
-    list_match = _REQUIREMENT_LIST_PATTERN.match(first_line)
-    if list_match is not None:
-        statement_lines = [first_line[list_match.end():]]
-    else:
-        heading_match = _REQUIREMENT_HEADING_PATTERN.match(first_line)
-        if heading_match is None:
+    structural_lines = _structural_lines(lines)
+    statements: dict[str, str] = {}
+    for start, line in enumerate(structural_lines):
+        list_match = _REQUIREMENT_LIST_PATTERN.match(line)
+        heading_match = _REQUIREMENT_HEADING_PATTERN.match(line)
+        match = list_match or heading_match
+        if match is None:
+            continue
+        requirement_id = match.group("requirement_id")
+        if requirement_id in statements:
             raise SopLoadError(
-                f"requirement {requirement_id} has an unsupported definition in {document_id}"
+                f"requirement {requirement_id} has multiple definitions in {document_id}"
             )
-        statement_lines = []
+        statement_lines = [line[list_match.end():]] if list_match else []
+        for index in range(start + 1, len(lines)):
+            body_line = lines[index]
+            if list_match:
+                indent = len(list_match.group("marker"))
+                if body_line.strip() and not body_line.startswith(" " * indent):
+                    break
+                statement_lines.append(body_line[indent:])
+            else:
+                boundary = _HEADING_PATTERN.match(structural_lines[index])
+                if boundary and len(boundary.group(1)) <= len(heading_match.group("level")):
+                    break
+                if _REQUIREMENT_HEADING_PATTERN.match(structural_lines[index]) or (
+                    _REQUIREMENT_LIST_PATTERN.match(structural_lines[index])
+                ):
+                    break
+                statement_lines.append(body_line)
+        statement = "\n".join(statement_lines).strip()
+        if not statement:
+            raise SopLoadError(f"requirement {requirement_id} has no statement in {document_id}")
+        statements[requirement_id] = statement
+    return statements
 
-    for line in lines[start + 1:]:
-        if _requirement_id_at_start(line) is not None:
-            break
-        if line.startswith("## "):
-            break
-        statement_lines.append(line)
-    statement = " ".join(line.strip() for line in statement_lines if line.strip())
-    if not statement:
-        raise SopLoadError(f"requirement {requirement_id} has no statement in {document_id}")
-    return statement
 
-
-def _requirement_id_at_start(line: str) -> str | None:
-    list_match = _REQUIREMENT_LIST_PATTERN.match(line)
-    if list_match is not None:
-        return list_match.group("requirement_id")
-    heading_match = _REQUIREMENT_HEADING_PATTERN.match(line)
-    if heading_match is not None:
-        return heading_match.group("requirement_id")
-    return None
+def _structural_lines(lines: list[str]) -> list[str]:
+    """Mask fenced code when locating Markdown declarations."""
+    result = []
+    fence = ""
+    for line in lines:
+        match = _FENCE_PATTERN.match(line)
+        if fence:
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+                if not match.group(2).strip():
+                    fence = ""
+            result.append("")
+        elif match:
+            fence = match.group(1)
+            result.append("")
+        else:
+            result.append(line)
+    return result
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -312,7 +349,7 @@ def _complete_document(
     documents_by_path: dict[Path, SopDocument],
     refs_by_path: dict[Path, ArtifactRef],
 ) -> SopDocument:
-    parent_path = _parent_path(path, root, documents_by_path)
+    parent_path = _parent_path(path, document.content_markdown, root, documents_by_path)
     parent_ref = refs_by_path[parent_path] if parent_path is not None else None
     links = tuple(
         _linked_refs(path, document.content_markdown, root, refs_by_path)
@@ -349,21 +386,44 @@ def _linked_refs(
 
 def _parent_path(
     path: Path,
+    markdown: str,
     root: Path,
     documents_by_path: dict[Path, SopDocument],
 ) -> Path | None:
-    root_path = root / "README.md"
-    if path == root_path:
+    declarations = [
+        line for line in _structural_lines(markdown.splitlines()) if line.startswith("Parent:")
+    ]
+    if not declarations:
         return None
-    candidate_directory = path.parent.parent if path.name == "README.md" else path.parent
-    while root in candidate_directory.parents or candidate_directory == root:
-        candidate = candidate_directory / "README.md"
-        if candidate in documents_by_path:
-            return candidate
-        if candidate_directory == root:
-            break
-        candidate_directory = candidate_directory.parent
-    return root_path if root_path in documents_by_path else None
+    if len(declarations) != 1:
+        raise SopLoadError(f"{path} must have at most one Parent declaration")
+    link = _LINK_PATTERN.match(declarations[0].removeprefix("Parent:").lstrip())
+    if link is None:
+        raise SopLoadError(f"{path}: Parent must start with a local Markdown link")
+    target = urlparse(link.group(1))
+    if target.scheme or target.netloc or not target.path or Path(target.path).is_absolute():
+        raise SopLoadError(f"{path}: Parent must reference a local Markdown document")
+    candidate = (path.parent / unquote(target.path)).resolve()
+    if root not in candidate.parents or candidate not in documents_by_path:
+        raise SopLoadError(f"{path}: Parent must reference a document in the SOP directory")
+    return candidate
+
+
+def _validate_parent_cycles(documents: tuple[SopDocument, ...]) -> None:
+    parents = {
+        document.document_id: (
+            document.parent_document_ref.artifact_id if document.parent_document_ref else None
+        )
+        for document in documents
+    }
+    for document_id in parents:
+        ancestry: set[str] = set()
+        current = document_id
+        while current is not None:
+            if current in ancestry:
+                raise SopLoadError(f"SOP document parent links contain a cycle at {current}")
+            ancestry.add(current)
+            current = parents[current]
 
 
 def _document_id(path: Path, root: Path) -> str:

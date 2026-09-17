@@ -77,6 +77,12 @@ not establish approved production policy or expert scenario labels. These files
 do not define provider prompts, model confidence thresholds, execution costs, or
 simulated analyst delays.
 
+The catalog covers every labeled requirement in the collection. Requirement
+statements retain the Markdown inside their heading section or numbered list
+item. Phase exit conditions and routing tables outside those definitions remain
+in the full document text. Procedure parents follow explicit `Parent:` links;
+directory nesting does not establish policy inheritance.
+
 ## Reference basis
 
 The lifecycle covers evidence handling, response coordination, containment,

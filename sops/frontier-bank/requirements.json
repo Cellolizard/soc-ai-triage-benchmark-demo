@@ -3,6 +3,21 @@
   "version": "0.1",
   "requirements": [
     {
+      "requirement_id": "IR-GOV-01",
+      "document_path": "incident-response.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "IR-GOV-02",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-GOV-03",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
       "requirement_id": "IR-ID-01",
       "document_path": "incident-response.md",
       "kind": "evidence"
@@ -444,4 +459,3 @@
     }
   ]
 }
-

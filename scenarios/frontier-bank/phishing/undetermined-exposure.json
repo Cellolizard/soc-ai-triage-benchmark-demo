@@ -67,7 +67,7 @@
   "sop_bundle_ref": {
     "artifact_id": "frontier-bank-phishing-sop",
     "version": "0.1",
-    "content_hash": "63ca6eededdcd67c9dea8dcede741f60c11993e97b09386ea8bfaf81220ee53d"
+    "content_hash": "4d0c7fad4ef6e053747234f168cb37c246c4a9d24ed23b11afd9d2e116edd02e"
   },
   "enrichment_fixtures": [
     {
