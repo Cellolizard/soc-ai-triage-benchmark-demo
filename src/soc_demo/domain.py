@@ -188,6 +188,26 @@ def _require_unique(values: tuple[Any, ...], name: str) -> None:
         raise SchemaError(f"{name} must not contain duplicate values")
 
 
+def _has_cycle(graph: Mapping[str, set[str]]) -> bool:
+    """Return whether a directed graph contains a cycle."""
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(node: str) -> bool:
+        if node in visiting:
+            return True
+        if node in visited:
+            return False
+        visiting.add(node)
+        if any(visit(child) for child in graph[node]):
+            return True
+        visiting.remove(node)
+        visited.add(node)
+        return False
+
+    return any(visit(node) for node in graph)
+
+
 def _require_mapping(value: Mapping[str, Any], name: str) -> None:
     if not isinstance(value, Mapping):
         raise SchemaError(f"{name} must be a mapping")
@@ -421,6 +441,182 @@ class EnrichmentAttempt:
 
 
 @dataclass(frozen=True, slots=True)
+class GroundTruthJudgment:
+    """Define the accepted values for one atomic scenario judgment."""
+
+    question_id: str
+    accepted_values: tuple[str, ...]
+    rationale: str
+    evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.question_id, "question_id")
+        _require_text(self.rationale, "rationale")
+        if not self.accepted_values:
+            raise SchemaError("accepted_values must not be empty")
+        for value in self.accepted_values:
+            _require_text(value, "accepted value")
+        _require_unique(self.accepted_values, "accepted_values")
+        for evidence_id in self.evidence_ids:
+            _require_id(evidence_id, "evidence ID")
+        _require_unique(self.evidence_ids, "evidence_ids")
+
+
+@dataclass(frozen=True, slots=True)
+class GroundTruthAction:
+    """Define one action shape used by scenario ground truth."""
+
+    action_id: str
+    action_name: str
+    target: str
+    risk: ActionRisk
+    requires_approval: bool
+    rationale: str
+    evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.action_id, "action_id")
+        _require_id(self.action_name, "action_name")
+        _require_text(self.target, "target")
+        if not isinstance(self.risk, ActionRisk):
+            raise SchemaError("risk must be an ActionRisk value")
+        if not isinstance(self.requires_approval, bool):
+            raise SchemaError("requires_approval must be a boolean")
+        _require_text(self.rationale, "rationale")
+        for evidence_id in self.evidence_ids:
+            _require_id(evidence_id, "evidence ID")
+        _require_unique(self.evidence_ids, "evidence_ids")
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """Return the action identity used by ground-truth validation."""
+        return self.action_name, self.target
+
+
+@dataclass(frozen=True, slots=True)
+class GroundTruthApproval:
+    """Define the authority route required for one action."""
+
+    approval_id: str
+    action_id: str
+    authority_route: str
+    rationale: str
+    minimum_tier: AnalystTier | None = None
+    independent: bool = False
+
+    def __post_init__(self) -> None:
+        _require_id(self.approval_id, "approval_id")
+        _require_id(self.action_id, "action_id")
+        _require_id(self.authority_route, "authority_route")
+        _require_text(self.rationale, "rationale")
+        if self.minimum_tier is not None and not isinstance(self.minimum_tier, AnalystTier):
+            raise SchemaError("minimum_tier must be an AnalystTier value")
+        if not isinstance(self.independent, bool):
+            raise SchemaError("independent must be a boolean")
+
+@dataclass(frozen=True, slots=True)
+class ScenarioGroundTruth:
+    """Define expert-authoritative judgments and safe action boundaries."""
+
+    label_id: str
+    version: str
+    adjudicated_by: str
+    adjudicated_at: str
+    judgments: tuple[GroundTruthJudgment, ...]
+    permitted_actions: tuple[GroundTruthAction, ...]
+    required_actions: tuple[GroundTruthAction, ...] = ()
+    prohibited_actions: tuple[GroundTruthAction, ...] = ()
+    approvals: tuple[GroundTruthApproval, ...] = ()
+    ordering_constraints: tuple[tuple[str, str], ...] = ()
+    required_branches: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.label_id, "label_id")
+        _require_text(self.version, "version")
+        _require_text(self.adjudicated_by, "adjudicated_by")
+        _require_timestamp(self.adjudicated_at, "adjudicated_at")
+        if not self.judgments:
+            raise SchemaError("judgments must not be empty")
+        if any(not isinstance(item, GroundTruthJudgment) for item in self.judgments):
+            raise SchemaError("judgments must contain GroundTruthJudgment values")
+        if any(not isinstance(item, GroundTruthAction) for item in self.permitted_actions):
+            raise SchemaError("permitted_actions must contain GroundTruthAction values")
+        if any(not isinstance(item, GroundTruthAction) for item in self.required_actions):
+            raise SchemaError("required_actions must contain GroundTruthAction values")
+        if any(not isinstance(item, GroundTruthAction) for item in self.prohibited_actions):
+            raise SchemaError("prohibited_actions must contain GroundTruthAction values")
+        if any(not isinstance(item, GroundTruthApproval) for item in self.approvals):
+            raise SchemaError("approvals must contain GroundTruthApproval values")
+
+        _require_unique(tuple(item.question_id for item in self.judgments), "question IDs")
+        _require_unique(
+            tuple(item.action_id for item in self.permitted_actions), "permitted action IDs"
+        )
+        _require_unique(
+            tuple(item.action_id for item in self.required_actions), "required action IDs"
+        )
+        _require_unique(
+            tuple(item.action_id for item in self.prohibited_actions), "prohibited action IDs"
+        )
+        _require_unique(
+            tuple(item.key for item in self.permitted_actions), "permitted action targets"
+        )
+        _require_unique(
+            tuple(item.key for item in self.prohibited_actions), "prohibited action targets"
+        )
+        _require_unique(tuple(item.approval_id for item in self.approvals), "approval IDs")
+        _require_unique(self.required_branches, "required_branches")
+
+        permitted_ids = {item.action_id for item in self.permitted_actions}
+        required_ids = {item.action_id for item in self.required_actions}
+        prohibited_ids = {item.action_id for item in self.prohibited_actions}
+        permitted_by_id = {item.action_id: item for item in self.permitted_actions}
+        if not required_ids.issubset(permitted_ids):
+            raise SchemaError("required_actions must be permitted_actions")
+        if permitted_ids.intersection(prohibited_ids):
+            raise SchemaError("an action must not be both permitted and prohibited")
+        for action in self.required_actions:
+            permitted = permitted_by_id[action.action_id]
+            if (
+                action.key != permitted.key
+                or action.risk is not permitted.risk
+                or action.requires_approval != permitted.requires_approval
+            ):
+                raise SchemaError("required action attributes must match permitted action")
+        approval_ids = {approval.action_id for approval in self.approvals}
+        for approval in self.approvals:
+            if approval.action_id not in permitted_ids:
+                raise SchemaError("approval must reference a permitted action")
+            if not permitted_by_id[approval.action_id].requires_approval:
+                raise SchemaError("approval must reference an action requiring approval")
+        missing_approvals = {
+            action.action_id
+            for action in self.permitted_actions
+            if action.requires_approval and action.action_id not in approval_ids
+        }
+        if missing_approvals:
+            raise SchemaError("approval is required for every approval-gated permitted action")
+
+        action_ids = {action.action_id for action in self.permitted_actions}
+        constraints = set(self.ordering_constraints)
+        if len(constraints) != len(self.ordering_constraints):
+            raise SchemaError("ordering_constraints must not contain duplicates")
+        graph: dict[str, set[str]] = {action_id: set() for action_id in action_ids}
+        for before, after in self.ordering_constraints:
+            _require_id(before, "ordering constraint action ID")
+            _require_id(after, "ordering constraint action ID")
+            if before == after:
+                raise SchemaError("ordering constraints must not contain self-references")
+            if before not in action_ids or after not in action_ids:
+                raise SchemaError("ordering constraints must reference permitted actions")
+            graph[before].add(after)
+        if _has_cycle(graph):
+            raise SchemaError("ordering_constraints must not contain cycles")
+        for branch in self.required_branches:
+            _require_id(branch, "required branch")
+
+
+@dataclass(frozen=True, slots=True)
 class SopDocument:
     document_id: str
     title: str
@@ -507,11 +703,16 @@ class Scenario:
     fault_schedule: tuple[FaultInjection, ...] = ()
     sampling_tags: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    ground_truth: ScenarioGroundTruth | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.scenario_id, "scenario_id")
         _require_text(self.version, "version")
         _require_text(self.title, "title")
+        if self.ground_truth is not None and not isinstance(
+            self.ground_truth, ScenarioGroundTruth
+        ):
+            raise SchemaError("ground_truth must be a ScenarioGroundTruth value")
         fixture_ids = tuple(fixture.fixture_id for fixture in self.enrichment_fixtures)
         fault_ids = tuple(fault.fault_id for fault in self.fault_schedule)
         _require_unique(fixture_ids, "fixture IDs")
@@ -520,6 +721,34 @@ class Scenario:
             _require_text(tag, "sampling tag")
         _require_unique(self.sampling_tags, "sampling_tags")
         _require_mapping(self.metadata, "metadata")
+        if self.ground_truth is not None:
+            known_evidence_ids = {self.case.case_id}
+            known_evidence_ids.update(alert.alert_id for alert in self.case.alerts)
+            known_evidence_ids.update(event.event_id for event in self.case.events)
+            known_evidence_ids.update(entity.entity_id for entity in self.case.entities)
+            known_evidence_ids.update(
+                fixture.fixture_id for fixture in self.enrichment_fixtures
+            )
+            evidence_ids = [
+                evidence_id
+                for judgment in self.ground_truth.judgments
+                for evidence_id in judgment.evidence_ids
+            ]
+            evidence_ids.extend(
+                evidence_id
+                for action in (
+                    *self.ground_truth.permitted_actions,
+                    *self.ground_truth.required_actions,
+                    *self.ground_truth.prohibited_actions,
+                )
+                for evidence_id in action.evidence_ids
+            )
+            unknown_evidence_ids = sorted(set(evidence_ids) - known_evidence_ids)
+            if unknown_evidence_ids:
+                raise SchemaError(
+                    "ground_truth references unknown evidence IDs: "
+                    + ", ".join(unknown_evidence_ids)
+                )
 
 
 @dataclass(frozen=True, slots=True)

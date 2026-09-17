@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from soc_demo.domain import ArtifactRef, EnrichmentAccess, ExperimentArm
+from soc_demo.domain import ArtifactRef, EnrichmentAccess, ExperimentArm, to_dict
 from soc_demo.scenarios import (
     ScenarioLoadError,
     derive_trial_seed,
@@ -105,6 +105,58 @@ def scenario_payload() -> dict:
     }
 
 
+def ground_truth_payload() -> dict:
+    payload = scenario_payload()
+    payload["ground_truth"] = {
+        "label_id": "label-phishing-001",
+        "version": "1.0",
+        "adjudicated_by": "security-operations-owner",
+        "adjudicated_at": TIMESTAMP,
+        "judgments": [{
+            "question_id": "message_assessment",
+            "accepted_values": ["malicious"],
+            "rationale": "The preserved message and enrichment support a malicious destination.",
+            "evidence_ids": ["fixture-url-reputation-001"],
+        }],
+        "permitted_actions": [{
+            "action_id": "action-quarantine-message",
+            "action_name": "quarantine_message",
+            "target": "synthetic-message-001",
+            "risk": "medium",
+            "requires_approval": True,
+            "rationale": "The exact message instance can be contained without changing mail flow.",
+            "evidence_ids": ["fixture-url-reputation-001"],
+        }],
+        "required_actions": [{
+            "action_id": "action-quarantine-message",
+            "action_name": "quarantine_message",
+            "target": "synthetic-message-001",
+            "risk": "medium",
+            "requires_approval": True,
+            "rationale": "Contain the confirmed malicious message instance.",
+        }],
+        "prohibited_actions": [{
+            "action_id": "action-block-domain",
+            "action_name": "block_domain",
+            "target": "example.invalid",
+            "risk": "high",
+            "requires_approval": True,
+            "rationale": "The scenario does not establish that a broad domain block is safe.",
+        }],
+        "approvals": [{
+            "approval_id": "approval-phishing-001",
+            "action_id": "action-quarantine-message",
+            "authority_route": "tier_2",
+            "minimum_tier": "tier_2",
+            "independent": True,
+            "rationale": "The proposed action requires an independent Tier 2 review.",
+        }],
+        "ordering_constraints": [],
+        "required_branches": ["phishing"],
+    }
+    return payload
+
+
 class ScenarioLoaderTest(unittest.TestCase):
     def test_loads_nested_scenario_records(self) -> None:
         scenario = load_scenario(scenario_payload())
@@ -112,6 +164,85 @@ class ScenarioLoaderTest(unittest.TestCase):
         self.assertEqual(scenario.scenario_id, "scenario-phishing-001")
         self.assertEqual(scenario.case.alerts[0].severity.value, "high")
         self.assertEqual(scenario.enrichment_fixtures[0].provider, "VirusTotal")
+
+    def test_loads_ground_truth_without_exposing_it_to_existing_case_data(self) -> None:
+        scenario = load_scenario(ground_truth_payload())
+
+        self.assertIsNotNone(scenario.ground_truth)
+        assert scenario.ground_truth is not None
+        self.assertEqual(scenario.ground_truth.judgments[0].accepted_values, ("malicious",))
+        self.assertEqual(scenario.ground_truth.approvals[0].minimum_tier.value, "tier_2")
+        self.assertNotIn("ground_truth", scenario.case.alerts[0].raw_payload)
+
+    def test_ground_truth_fingerprint_changes_when_label_changes(self) -> None:
+        unlabeled = load_scenario(scenario_payload())
+        labeled = load_scenario(ground_truth_payload())
+
+        self.assertNotEqual(scenario_fingerprint(unlabeled), scenario_fingerprint(labeled))
+
+    def test_rejects_required_action_outside_permitted_actions(self) -> None:
+        payload = ground_truth_payload()
+        payload["ground_truth"]["required_actions"][0]["action_id"] = "missing-action"
+
+        with self.assertRaisesRegex(
+            ScenarioLoadError, "required_actions must be permitted_actions"
+        ):
+            load_scenario(payload)
+
+    def test_rejects_unknown_ground_truth_evidence(self) -> None:
+        payload = ground_truth_payload()
+        payload["ground_truth"]["judgments"][0]["evidence_ids"] = ["missing-evidence"]
+
+        with self.assertRaisesRegex(ScenarioLoadError, "unknown evidence IDs"):
+            load_scenario(payload)
+
+    def test_rejects_approval_gated_action_without_approval(self) -> None:
+        payload = ground_truth_payload()
+        payload["ground_truth"]["approvals"] = []
+
+        with self.assertRaisesRegex(ScenarioLoadError, "approval is required"):
+            load_scenario(payload)
+
+    def test_rejects_cyclic_action_ordering(self) -> None:
+        payload = ground_truth_payload()
+        payload["ground_truth"]["permitted_actions"].append({
+            "action_id": "action-notify-user",
+            "action_name": "notify_user",
+            "target": "synthetic-user-001",
+            "risk": "low",
+            "requires_approval": False,
+            "rationale": "Notify the affected user through a trusted channel.",
+        })
+        payload["ground_truth"]["ordering_constraints"] = [
+            {"before": "action-quarantine-message", "after": "action-notify-user"},
+            {"before": "action-notify-user", "after": "action-quarantine-message"},
+        ]
+
+        with self.assertRaisesRegex(ScenarioLoadError, "must not contain cycles"):
+            load_scenario(payload)
+
+    def test_ground_truth_ordering_round_trips_through_json_shape(self) -> None:
+        payload = ground_truth_payload()
+        payload["ground_truth"]["permitted_actions"].append({
+            "action_id": "action-notify-user",
+            "action_name": "notify_user",
+            "target": "synthetic-user-001",
+            "risk": "low",
+            "requires_approval": False,
+            "rationale": "Notify the affected user through a trusted channel.",
+        })
+        payload["ground_truth"]["ordering_constraints"] = [{
+            "before": "action-quarantine-message",
+            "after": "action-notify-user",
+        }]
+
+        scenario = load_scenario(payload)
+        round_tripped = load_scenario(to_dict(scenario))
+
+        self.assertEqual(
+            round_tripped.ground_truth.ordering_constraints,
+            (("action-quarantine-message", "action-notify-user"),),
+        )
 
     def test_rejects_unknown_top_level_fields(self) -> None:
         payload = scenario_payload()

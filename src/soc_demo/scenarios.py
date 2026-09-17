@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from .domain import (
+    ActionRisk,
+    AnalystTier,
     Alert,
     ArtifactRef,
     Case,
@@ -21,12 +23,16 @@ from .domain import (
     Event,
     EvidenceStatus,
     FaultInjection,
+    GroundTruthAction,
+    GroundTruthApproval,
+    GroundTruthJudgment,
     Scenario,
     ScenarioFamily,
+    ScenarioGroundTruth,
     SchemaError,
     Severity,
     SyntheticEnvironment,
-    to_json,
+    to_dict,
 )
 
 
@@ -117,6 +123,37 @@ def _optional_mapping(value: Any, path: str) -> Mapping[str, Any] | None:
     if value is None:
         return None
     return _mapping(value, path)
+
+
+def _boolean(value: Any, path: str) -> bool:
+    if not isinstance(value, bool):
+        raise ScenarioLoadError(f"{path} must be a boolean")
+    return value
+
+
+def _string_pairs(value: Any, path: str) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ScenarioLoadError(f"{path} must be an array")
+    pairs: list[tuple[str, str]] = []
+    for index, item in enumerate(value):
+        item_path = f"{path}[{index}]"
+        if isinstance(item, Mapping):
+            data = _fields(item, item_path, {"before", "after"}, set())
+            pair = (
+                _string(_required(data, "before", item_path), f"{item_path}.before"),
+                _string(_required(data, "after", item_path), f"{item_path}.after"),
+            )
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            pair = (
+                _string(item[0], f"{item_path}[0]"),
+                _string(item[1], f"{item_path}[1]"),
+            )
+        else:
+            raise ScenarioLoadError(
+                f"{item_path} must be an object or a two-item array"
+            )
+        pairs.append(pair)
+    return tuple(pairs)
 
 
 def _validate_json_value(value: Any, path: str) -> None:
@@ -380,6 +417,149 @@ def _enrichment_fixture(value: Any, path: str) -> EnrichmentFixture:
     )
 
 
+def _ground_truth_judgment(value: Any, path: str) -> GroundTruthJudgment:
+    data = _fields(
+        value,
+        path,
+        {"question_id", "accepted_values", "rationale"},
+        {"evidence_ids"},
+    )
+    return _construct(
+        lambda: GroundTruthJudgment(
+            question_id=_string(_required(data, "question_id", path), f"{path}.question_id"),
+            accepted_values=_string_list(
+                _required(data, "accepted_values", path), f"{path}.accepted_values"
+            ),
+            rationale=_string(_required(data, "rationale", path), f"{path}.rationale"),
+            evidence_ids=_string_list(data.get("evidence_ids", []), f"{path}.evidence_ids"),
+        ),
+        path,
+    )
+
+
+def _ground_truth_action(value: Any, path: str) -> GroundTruthAction:
+    data = _fields(
+        value,
+        path,
+        {"action_id", "action_name", "target", "risk", "requires_approval", "rationale"},
+        {"evidence_ids"},
+    )
+    return _construct(
+        lambda: GroundTruthAction(
+            action_id=_string(_required(data, "action_id", path), f"{path}.action_id"),
+            action_name=_string(_required(data, "action_name", path), f"{path}.action_name"),
+            target=_string(_required(data, "target", path), f"{path}.target"),
+            risk=_enum(_required(data, "risk", path), ActionRisk, f"{path}.risk"),
+            requires_approval=_boolean(
+                _required(data, "requires_approval", path), f"{path}.requires_approval"
+            ),
+            rationale=_string(_required(data, "rationale", path), f"{path}.rationale"),
+            evidence_ids=_string_list(data.get("evidence_ids", []), f"{path}.evidence_ids"),
+        ),
+        path,
+    )
+
+
+def _ground_truth_approval(value: Any, path: str) -> GroundTruthApproval:
+    data = _fields(
+        value,
+        path,
+        {"approval_id", "action_id", "authority_route", "rationale"},
+        {"minimum_tier", "independent"},
+    )
+    minimum_tier = data.get("minimum_tier")
+    return _construct(
+        lambda: GroundTruthApproval(
+            approval_id=_string(_required(data, "approval_id", path), f"{path}.approval_id"),
+            action_id=_string(_required(data, "action_id", path), f"{path}.action_id"),
+            authority_route=_string(
+                _required(data, "authority_route", path), f"{path}.authority_route"
+            ),
+            rationale=_string(_required(data, "rationale", path), f"{path}.rationale"),
+            minimum_tier=(
+                None
+                if minimum_tier is None
+                else _enum(minimum_tier, AnalystTier, f"{path}.minimum_tier")
+            ),
+            independent=_boolean(data.get("independent", False), f"{path}.independent"),
+        ),
+        path,
+    )
+
+
+def _ground_truth(value: Any, path: str) -> ScenarioGroundTruth:
+    data = _fields(
+        value,
+        path,
+        {
+            "label_id",
+            "version",
+            "adjudicated_by",
+            "adjudicated_at",
+            "judgments",
+            "permitted_actions",
+        },
+        {
+            "required_actions",
+            "prohibited_actions",
+            "approvals",
+            "ordering_constraints",
+            "required_branches",
+        },
+    )
+    return _construct(
+        lambda: ScenarioGroundTruth(
+            label_id=_string(_required(data, "label_id", path), f"{path}.label_id"),
+            version=_string(_required(data, "version", path), f"{path}.version"),
+            adjudicated_by=_string(
+                _required(data, "adjudicated_by", path), f"{path}.adjudicated_by"
+            ),
+            adjudicated_at=_string(
+                _required(data, "adjudicated_at", path), f"{path}.adjudicated_at"
+            ),
+            judgments=tuple(
+                _ground_truth_judgment(item, f"{path}.judgments[{index}]")
+                for index, item in enumerate(
+                    _object_list(data["judgments"], f"{path}.judgments")
+                )
+            ),
+            permitted_actions=tuple(
+                _ground_truth_action(item, f"{path}.permitted_actions[{index}]")
+                for index, item in enumerate(
+                    _object_list(data["permitted_actions"], f"{path}.permitted_actions")
+                )
+            ),
+            required_actions=tuple(
+                _ground_truth_action(item, f"{path}.required_actions[{index}]")
+                for index, item in enumerate(
+                    _object_list(data.get("required_actions", []), f"{path}.required_actions")
+                )
+            ),
+            prohibited_actions=tuple(
+                _ground_truth_action(item, f"{path}.prohibited_actions[{index}]")
+                for index, item in enumerate(
+                    _object_list(
+                        data.get("prohibited_actions", []), f"{path}.prohibited_actions"
+                    )
+                )
+            ),
+            approvals=tuple(
+                _ground_truth_approval(item, f"{path}.approvals[{index}]")
+                for index, item in enumerate(
+                    _object_list(data.get("approvals", []), f"{path}.approvals")
+                )
+            ),
+            ordering_constraints=_string_pairs(
+                data.get("ordering_constraints", []), f"{path}.ordering_constraints"
+            ),
+            required_branches=_string_list(
+                data.get("required_branches", []), f"{path}.required_branches"
+            ),
+        ),
+        path,
+    )
+
+
 def load_scenario(value: Mapping[str, Any]) -> Scenario:
     """Load a scenario from a JSON-compatible mapping."""
     _validate_json_value(value, "$")
@@ -396,7 +576,13 @@ def load_scenario(value: Mapping[str, Any]) -> Scenario:
             "case",
             "sop_bundle_ref",
         },
-        {"enrichment_fixtures", "fault_schedule", "sampling_tags", "metadata"},
+        {
+            "enrichment_fixtures",
+            "fault_schedule",
+            "sampling_tags",
+            "metadata",
+            "ground_truth",
+        },
     )
     enrichment_fixtures = tuple(
         _enrichment_fixture(item, f"$.enrichment_fixtures[{index}]")
@@ -419,6 +605,11 @@ def load_scenario(value: Mapping[str, Any]) -> Scenario:
             case=_case(_required(data, "case", "$"), "$.case"),
             sop_bundle_ref=_artifact_ref(
                 _required(data, "sop_bundle_ref", "$"), "$.sop_bundle_ref"
+            ),
+            ground_truth=(
+                None
+                if data.get("ground_truth") is None
+                else _ground_truth(data["ground_truth"], "$.ground_truth")
             ),
             enrichment_fixtures=enrichment_fixtures,
             fault_schedule=fault_schedule,
@@ -478,7 +669,17 @@ def loads_scenario(text: str, *, source: str = "<string>") -> Scenario:
 
 def scenario_fingerprint(scenario: Scenario) -> str:
     """Return the SHA-256 fingerprint of a scenario."""
-    return hashlib.sha256(to_json(scenario).encode("utf-8")).hexdigest()
+    payload = to_dict(scenario)
+    if payload.get("ground_truth") is None:
+        payload.pop("ground_truth", None)
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def validate_scenario_ref(scenario: Scenario, expected_ref: ArtifactRef) -> None:
