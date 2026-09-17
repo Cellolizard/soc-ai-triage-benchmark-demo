@@ -1,0 +1,447 @@
+{
+  "bundle_id": "frontier-bank-phishing-sop",
+  "version": "0.1",
+  "requirements": [
+    {
+      "requirement_id": "IR-ID-01",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-02",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-03",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-04",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-05",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-CO-01",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-CO-02",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IR-CO-03",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-CO-04",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-ER-01",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ER-02",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-ER-03",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-RC-01",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-RC-02",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IR-RC-03",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-RC-04",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-RC-05",
+      "document_path": "incident-response.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "PH-ID-01",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-ID-02",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-ID-03",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-ID-04",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-ID-05",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-ID-06",
+      "document_path": "phishing/README.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "PH-ID-07",
+      "document_path": "phishing/README.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "PH-CO-01",
+      "document_path": "phishing/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "PH-CO-02",
+      "document_path": "phishing/README.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "PH-CO-03",
+      "document_path": "phishing/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "PH-CO-04",
+      "document_path": "phishing/README.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "PH-ER-01",
+      "document_path": "phishing/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "PH-ER-02",
+      "document_path": "phishing/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "PH-ER-03",
+      "document_path": "phishing/README.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "PH-RC-01",
+      "document_path": "phishing/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "PH-RC-02",
+      "document_path": "phishing/README.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "PH-RC-03",
+      "document_path": "phishing/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "PH-RC-04",
+      "document_path": "phishing/README.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "CR-ID-01",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-ID-02",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-ID-03",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-ID-04",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-CO-01",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "CR-CO-02",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "CR-CO-03",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-CO-04",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "CR-ER-01",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "CR-ER-02",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "CR-ER-03",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "CR-RC-01",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "CR-RC-02",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "CR-RC-03",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "CR-RC-04",
+      "document_path": "phishing/credential-compromise.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "MW-ID-01",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-ID-02",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-ID-03",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-ID-04",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "MW-CO-01",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "MW-CO-02",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "MW-CO-03",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-CO-04",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "MW-ER-01",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "MW-ER-02",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "MW-ER-03",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "MW-RC-01",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-RC-02",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "MW-RC-03",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "MW-RC-04",
+      "document_path": "phishing/malware-delivery.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "BF-ID-01",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "BF-ID-02",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "BF-ID-03",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "BF-ID-04",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "BF-CO-01",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "BF-CO-02",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "BF-CO-03",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "BF-CO-04",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "BF-ER-01",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "BF-ER-02",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "BF-ER-03",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "BF-RC-01",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "BF-RC-02",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "BF-RC-03",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "BF-RC-04",
+      "document_path": "phishing/payment-fraud.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "AUTH-01",
+      "document_path": "response-authority.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "AUTH-02",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-03",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-04",
+      "document_path": "response-authority.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "AUTH-05",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-06",
+      "document_path": "response-authority.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "AUTH-07",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-08",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    }
+  ]
+}
+

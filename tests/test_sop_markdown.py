@@ -2,8 +2,11 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from soc_demo.domain import ArtifactRef
-from soc_demo.sop_markdown import load_sop_markdown_bundle
+from soc_demo.domain import ArtifactRef, RequirementKind
+from soc_demo.sop_markdown import (
+    load_sop_markdown_bundle,
+    load_sop_markdown_bundle_file,
+)
 from soc_demo.sops import SopLoadError, sop_bundle_fingerprint
 
 
@@ -57,6 +60,19 @@ class SopMarkdownTest(unittest.TestCase):
 
             with self.assertRaisesRegex(SopLoadError, "missing Markdown"):
                 load_sop_markdown_bundle(root, bundle_id="test-sop")
+
+    def test_loads_explicit_requirement_catalog(self) -> None:
+        bundle = load_sop_markdown_bundle_file(SOP_ROOT / "requirements.json")
+
+        requirements = {
+            requirement.requirement_id: requirement for requirement in bundle.requirements
+        }
+        self.assertEqual(len(requirements), 88)
+        self.assertEqual(bundle.content_hash, sop_bundle_fingerprint(bundle))
+        self.assertEqual(requirements["IR-ID-05"].kind, RequirementKind.STOP_CONDITION)
+        self.assertEqual(requirements["AUTH-03"].kind, RequirementKind.APPROVAL)
+        self.assertTrue(requirements["PH-ID-07"].statement.startswith("Select every applicable"))
+        self.assertTrue(all(requirement.statement for requirement in requirements.values()))
 
 
 if __name__ == "__main__":

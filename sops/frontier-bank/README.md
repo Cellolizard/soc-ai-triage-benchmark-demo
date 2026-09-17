@@ -71,9 +71,11 @@ the incident or release another branch's restrictions.
 ## Application boundary
 
 The runnable demo uses separate, minimal fixtures in `src/soc_demo/demo_assets`.
-It does not load or enforce this collection. These drafts have no approved expert
-labels or machine-readable policy mappings. They do not define provider prompts,
-model confidence thresholds, execution costs, or simulated analyst delays.
+It does not load or enforce this collection. The companion `requirements.json`
+file maps the labeled requirements to documents and requirement kinds; it does
+not establish approved production policy or expert scenario labels. These files
+do not define provider prompts, model confidence thresholds, execution costs, or
+simulated analyst delays.
 
 ## Reference basis
 
