@@ -19,6 +19,8 @@ from soc_demo.scenario_corpus import (
 )
 from soc_demo.scenario_execution import CorpusExperimentRunner
 from soc_demo.scenarios import scenario_fingerprint
+from soc_demo.sop_markdown import load_sop_markdown_bundle_file
+from soc_demo.sops import SopBundleCatalog
 from test_workflow import make_configuration, make_cost_model, make_spec
 
 
@@ -134,6 +136,18 @@ class ScenarioCorpusTest(unittest.TestCase):
 
         self.assertEqual(result.experiment_run.scenario_ref, entry.scenario_ref)
         self.assertEqual(result.status, "triage_complete")
+
+    def test_validates_scenario_sop_references_against_catalog(self) -> None:
+        bundle = load_sop_markdown_bundle_file(
+            Path(__file__).parents[1] / "sops" / "frontier-bank" / "requirements.json"
+        )
+        catalog = SopBundleCatalog((bundle,))
+
+        corpus = load_scenario_corpus(CORPUS_ROOT, sop_catalog=catalog)
+
+        self.assertEqual(len(corpus.entries), 8)
+        with self.assertRaisesRegex(ScenarioCorpusError, "does not exist"):
+            load_scenario_corpus(CORPUS_ROOT, sop_catalog=SopBundleCatalog())
 
     def test_rejects_duplicate_run_ids_before_running_components(self) -> None:
         entries = load_scenario_corpus(CORPUS_ROOT).select(limit=2)

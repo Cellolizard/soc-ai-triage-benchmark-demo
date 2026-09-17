@@ -38,6 +38,54 @@ class ResolvedSopBundle:
     overridden_requirement_refs: tuple[ArtifactRef, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class SopBundleCatalog:
+    """Index versioned SOP bundles by content-addressed reference."""
+
+    bundles: tuple[SopBundle, ...] = ()
+
+    def __post_init__(self) -> None:
+        try:
+            copied_bundles = tuple(self.bundles)
+        except TypeError as error:
+            raise SopLoadError("bundles must be iterable") from error
+        if any(not isinstance(bundle, SopBundle) for bundle in copied_bundles):
+            raise SopLoadError("bundles must contain SopBundle values")
+        references = tuple(sop_bundle_ref(bundle) for bundle in copied_bundles)
+        if len(references) != len(set(references)):
+            raise SopLoadError("SOP bundle references must be unique")
+        object.__setattr__(self, "bundles", copied_bundles)
+
+    @property
+    def references(self) -> tuple[ArtifactRef, ...]:
+        """Return indexed bundle references in catalog order."""
+        return tuple(sop_bundle_ref(bundle) for bundle in self.bundles)
+
+    def require(self, reference: ArtifactRef) -> SopBundle:
+        """Return the exact bundle identified by a content-addressed reference."""
+        if not isinstance(reference, ArtifactRef):
+            raise SopLoadError("SOP bundle reference must be an ArtifactRef value")
+        for bundle in self.bundles:
+            if sop_bundle_ref(bundle) == reference:
+                return bundle
+        raise SopLoadError(f"SOP bundle {reference.artifact_id} does not exist")
+
+    def resolve(self, reference: ArtifactRef) -> ResolvedSopBundle:
+        """Resolve a bundle and its parent requirements from this catalog."""
+        return resolve_sop_bundle(self.require(reference), self.as_mapping())
+
+    def as_mapping(self) -> dict[ArtifactRef, SopBundle]:
+        """Return the catalog as a reference-to-bundle mapping."""
+        return {sop_bundle_ref(bundle): bundle for bundle in self.bundles}
+
+
+def sop_bundle_ref(bundle: SopBundle) -> ArtifactRef:
+    """Return the content-addressed reference for an SOP bundle."""
+    if not isinstance(bundle, SopBundle):
+        raise TypeError("bundle must be a SopBundle value")
+    return ArtifactRef(bundle.bundle_id, bundle.version, bundle.content_hash)
+
+
 def load_sop_bundle(value: Mapping[str, Any], *, base_path: str | Path | None = None) -> SopBundle:
     """Load an SOP bundle from a manifest mapping."""
     data = _fields(
@@ -173,7 +221,7 @@ def _resolve_sop_bundle(
     catalog: Mapping[ArtifactRef, SopBundle],
     ancestry: tuple[ArtifactRef, ...],
 ) -> ResolvedSopBundle:
-    bundle_ref = ArtifactRef(bundle.bundle_id, bundle.version, bundle.content_hash)
+    bundle_ref = sop_bundle_ref(bundle)
     if bundle_ref in ancestry:
         raise SopLoadError("SOP bundle inheritance contains a cycle")
     if bundle.parent_bundle_ref is None:

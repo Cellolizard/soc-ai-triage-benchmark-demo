@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .domain import ArtifactRef, Scenario, ScenarioFamily, SchemaError
 from .scenarios import ScenarioLoadError, load_scenario_file, scenario_fingerprint
+from .sops import SopBundleCatalog, SopLoadError
 
 
 class ScenarioCorpusError(SchemaError):
@@ -135,7 +136,10 @@ class ScenarioCorpus:
 
 
 def load_scenario_corpus(
-    root: str | Path, *, require_ground_truth: bool = True
+    root: str | Path,
+    *,
+    require_ground_truth: bool = True,
+    sop_catalog: SopBundleCatalog | None = None,
 ) -> ScenarioCorpus:
     """Load all JSON scenarios below a directory in deterministic order."""
     corpus_root = Path(root)
@@ -143,6 +147,8 @@ def load_scenario_corpus(
         raise ScenarioCorpusError(f"scenario corpus directory does not exist: {corpus_root}")
     if not isinstance(require_ground_truth, bool):
         raise ScenarioCorpusError("require_ground_truth must be a boolean")
+    if sop_catalog is not None and not isinstance(sop_catalog, SopBundleCatalog):
+        raise ScenarioCorpusError("sop_catalog must be a SopBundleCatalog value")
 
     paths = tuple(
         sorted(
@@ -167,11 +173,14 @@ def load_scenario_corpus(
             )
         )
     try:
-        return ScenarioCorpus(corpus_root, tuple(entries), require_ground_truth)
+        corpus = ScenarioCorpus(corpus_root, tuple(entries), require_ground_truth)
     except ScenarioCorpusError:
         raise
     except SchemaError as error:
         raise ScenarioCorpusError(str(error), path=str(corpus_root)) from error
+    if sop_catalog is not None:
+        _validate_sop_references(corpus.entries, sop_catalog)
+    return corpus
 
 
 def scenario_reference(scenario: Scenario) -> ArtifactRef:
@@ -217,3 +226,17 @@ def _validate_ground_truth(entries: Iterable[ScenarioCorpusEntry]) -> None:
     if missing:
         paths = ", ".join(str(path) for path in missing)
         raise ScenarioCorpusError("selected scenarios require ground_truth: " + paths)
+
+
+def _validate_sop_references(
+    entries: Iterable[ScenarioCorpusEntry],
+    sop_catalog: SopBundleCatalog,
+) -> None:
+    for entry in entries:
+        try:
+            sop_catalog.require(entry.scenario.sop_bundle_ref)
+        except SopLoadError as error:
+            raise ScenarioCorpusError(
+                f"{entry.path}: {error}",
+                path=str(entry.path),
+            ) from error

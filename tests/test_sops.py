@@ -6,9 +6,11 @@ from tempfile import TemporaryDirectory
 
 from soc_demo.domain import ArtifactRef, RequirementKind, SopBundle, SopDocument, SopRequirement
 from soc_demo.sops import (
+    SopBundleCatalog,
     SopLoadError,
     load_sop_bundle_file,
     resolve_sop_bundle,
+    sop_bundle_ref,
     sop_requirement_ref,
 )
 
@@ -160,6 +162,25 @@ class SopTest(unittest.TestCase):
 
         with self.assertRaisesRegex(SopLoadError, "does not reference"):
             resolve_sop_bundle(child, {child.parent_bundle_ref: parent})
+
+    def test_catalog_resolves_exact_bundle_references(self) -> None:
+        document = SopDocument("sop-root", "Root SOP", "1.0", "hash-root", "# Root")
+        bundle = SopBundle(
+            bundle_id="bundle-1",
+            version="1.0",
+            content_hash="hash-bundle",
+            root_document_id=document.document_id,
+            documents=(document,),
+            requirements=(),
+        )
+        catalog = SopBundleCatalog((bundle,))
+        reference = sop_bundle_ref(bundle)
+
+        self.assertEqual(catalog.references, (reference,))
+        self.assertIs(catalog.require(reference), bundle)
+        self.assertEqual(catalog.resolve(reference).requirements, ())
+        with self.assertRaisesRegex(SopLoadError, "does not exist"):
+            catalog.require(ArtifactRef("missing", "1.0", "hash-missing"))
 
 
 if __name__ == "__main__":
