@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from .actions import AuditEvent
 from .domain import ExperimentRun, SchemaError
 from .failures import RunFailure
+from .reviews import ReviewBinding
 from .trace import StageSpan
 
 
@@ -62,6 +63,7 @@ class RunTrace:
     experiment_run: ExperimentRun
     stage_spans: tuple[StageSpan, ...] = ()
     cost: CostBreakdown = field(default_factory=CostBreakdown)
+    review_bindings: tuple[ReviewBinding, ...] = ()
     audit_events: tuple[AuditEvent, ...] = ()
     scenario_family: str | None = None
     severity: str | None = None
@@ -72,6 +74,15 @@ class RunTrace:
             raise MetricsError("experiment_run must be an ExperimentRun value")
         if not isinstance(self.cost, CostBreakdown):
             raise MetricsError("cost must be a CostBreakdown value")
+        for binding in self.review_bindings:
+            if not isinstance(binding, ReviewBinding):
+                raise MetricsError("review_bindings must contain ReviewBinding values")
+        binding_ids = tuple(binding.request_id for binding in self.review_bindings)
+        if len(binding_ids) != len(set(binding_ids)):
+            raise MetricsError("review_bindings must have unique request IDs")
+        review_ids = {request.request_id for request in self.experiment_run.review_requests}
+        if not set(binding_ids).issubset(review_ids):
+            raise MetricsError("review_bindings must reference known review requests")
         if self.failure is not None and not isinstance(self.failure, RunFailure):
             raise MetricsError("failure must be a RunFailure value")
         if self.scenario_family is not None:

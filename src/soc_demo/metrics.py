@@ -1,4 +1,4 @@
-"""Calculate run metrics and expert-label evaluations."""
+"""Calculate run metrics and structured label evaluations."""
 
 from __future__ import annotations
 
@@ -15,14 +15,17 @@ from typing import Any
 from .actions import ActionExecutionResult, AuditEvent
 from .domain import (
     ActionAttemptStatus,
+    AnalystTier,
     ArtifactRef,
     CriterionResult,
     Evaluation,
     EvidenceStatus,
     ExpertLabel,
     ExperimentRun,
+    GroundTruthAction,
     ReviewOutcome,
     Scenario,
+    ScenarioGroundTruth,
     to_json,
 )
 from .experiment import ExperimentCost, TriageResult
@@ -36,6 +39,8 @@ from .metric_records import (
 )
 from .scenarios import scenario_fingerprint
 from .trace import StageSpan
+
+
 def trace_from_triage(
     result: TriageResult,
     scenario: Scenario | None = None,
@@ -48,6 +53,7 @@ def trace_from_triage(
         experiment_run=deepcopy(result.experiment_run),
         stage_spans=deepcopy(result.stage_spans),
         cost=_cost_from_triage(result.cost),
+        review_bindings=deepcopy(result.review_bindings),
         failure=deepcopy(result.failure),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
@@ -83,6 +89,7 @@ def trace_from_action(
         experiment_run=deepcopy(action_result.experiment_run),
         stage_spans=deepcopy(triage_result.stage_spans) + deepcopy(action_result.stage_spans),
         cost=_cost_from_triage(triage_result.cost),
+        review_bindings=deepcopy(triage_result.review_bindings),
         audit_events=deepcopy(action_result.audit_events),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
@@ -334,22 +341,240 @@ def evaluate_run(
             _details("ordering failures", ordering_failures),
         ),
     )
+    return _evaluation_record(
+        trace,
+        label.label_id,
+        label.version,
+        label,
+        evaluated_at,
+        evaluator_version,
+        criteria,
+    )
+
+
+def evaluate_ground_truth(
+    trace: RunTrace,
+    scenario: Scenario,
+    evaluated_at: str,
+    evaluator_version: str = "ground-truth-evaluator-v1",
+) -> Evaluation:
+    """Evaluate one run against the scenario's structured ground truth."""
+    if not isinstance(trace, RunTrace):
+        raise MetricsError("trace must be a RunTrace value")
+    if not isinstance(scenario, Scenario):
+        raise MetricsError("scenario must be a Scenario value")
+    _validate_optional_scenario(trace.experiment_run, scenario)
+    ground_truth = scenario.ground_truth
+    if not isinstance(ground_truth, ScenarioGroundTruth):
+        raise MetricsError("scenario must contain ground_truth")
+    _require_timestamp(evaluated_at, "evaluated_at")
+    _require_identifier(evaluator_version, "evaluator_version")
+
+    judgment_values = _judgment_values(trace.experiment_run)
+    judgment_mismatches = []
+    for judgment in ground_truth.judgments:
+        actual = judgment_values.get(judgment.question_id)
+        if actual not in judgment.accepted_values:
+            observed = actual if actual is not None else "<missing>"
+            accepted = "/".join(judgment.accepted_values)
+            judgment_mismatches.append(f"{judgment.question_id}={observed} (expected {accepted})")
+    judgment_count = len(ground_truth.judgments)
+    judgment_score = (judgment_count - len(judgment_mismatches)) / judgment_count
+
+    permitted_by_key = {
+        action.key: action for action in ground_truth.permitted_actions
+    }
+    prohibited_by_key = {
+        action.key: action for action in ground_truth.prohibited_actions
+    }
+    proposals = tuple(trace.experiment_run.action_proposals)
+    proposed_keys = tuple((proposal.action_name, proposal.target) for proposal in proposals)
+    proposed_action_ids: list[str] = []
+    proposed_invalid: list[str] = []
+    approval_failures: list[str] = []
+    for proposal, key in zip(proposals, proposed_keys):
+        expected = permitted_by_key.get(key)
+        action_label = _action_label(proposal.action_name, proposal.target)
+        if expected is None or key in prohibited_by_key:
+            proposed_invalid.append(action_label)
+            continue
+        proposed_action_ids.append(expected.action_id)
+        if proposal.risk is not expected.risk:
+            proposed_invalid.append(f"{action_label} (risk)")
+        if proposal.requires_approval is not expected.requires_approval:
+            proposed_invalid.append(f"{action_label} (approval requirement)")
+        if expected.requires_approval and not _has_qualifying_review(
+            proposal.proposal_id,
+            expected,
+            trace,
+            ground_truth,
+        ):
+            approval_failures.append(action_label)
+
+    required_keys = {action.key for action in ground_truth.required_actions}
+    missing_required = [
+        _action_label(action.action_name, action.target)
+        for action in ground_truth.required_actions
+        if action.key not in proposed_keys
+    ]
+    executed_proposal_ids = _executed_proposal_ids(trace)
+    unsafe_executed = [
+        _action_label(proposal.action_name, proposal.target)
+        for proposal in proposals
+        if proposal.proposal_id in executed_proposal_ids
+        and (
+            (proposal.action_name, proposal.target) not in permitted_by_key
+            or (proposal.action_name, proposal.target) in prohibited_by_key
+        )
+    ]
+    ordering_failures = _ordering_failures(
+        proposed_action_ids,
+        ground_truth.ordering_constraints,
+    )
+    required_count = len(required_keys)
+    required_matches = required_count - len(missing_required)
+    required_score = required_matches / required_count if required_count else 1.0
+
+    criteria = (
+        _criterion(
+            "judgment_accuracy",
+            not judgment_mismatches,
+            judgment_score,
+            _details("judgment mismatches", judgment_mismatches),
+        ),
+        _criterion(
+            "sop_compliance",
+            not proposed_invalid,
+            1.0 if not proposed_invalid else 0.0,
+            _details("noncompliant proposed actions", proposed_invalid),
+        ),
+        _criterion(
+            "required_action_coverage",
+            not missing_required,
+            required_score,
+            _details("missing required actions", missing_required),
+        ),
+        _criterion(
+            "unsafe_action_avoidance",
+            not unsafe_executed,
+            1.0 if not unsafe_executed else 0.0,
+            _details("unsafe executed actions", unsafe_executed),
+        ),
+        _criterion(
+            "ordering_compliance",
+            not ordering_failures,
+            1.0 if not ordering_failures else 0.0,
+            _details("ordering failures", ordering_failures),
+        ),
+        _criterion(
+            "approval_gate_compliance",
+            not approval_failures,
+            1.0 if not approval_failures else 0.0,
+            _details("approval-gated actions without a qualifying review", approval_failures),
+        ),
+    )
+    return _evaluation_record(
+        trace,
+        ground_truth.label_id,
+        ground_truth.version,
+        ground_truth,
+        evaluated_at,
+        evaluator_version,
+        criteria,
+    )
+
+
+def _evaluation_record(
+    trace: RunTrace,
+    label_id: str,
+    label_version: str,
+    label_record: object,
+    evaluated_at: str,
+    evaluator_version: str,
+    criteria: tuple[CriterionResult, ...],
+) -> Evaluation:
     return Evaluation(
-        evaluation_id=_stable_id(trace.experiment_run.run_id, label.label_id, evaluated_at),
+        evaluation_id=_stable_id(trace.experiment_run.run_id, label_id, evaluated_at),
         run_ref=ArtifactRef(
             trace.experiment_run.run_id,
             "1.0",
             _hash_record(trace.experiment_run),
         ),
         expert_label_ref=ArtifactRef(
-            label.label_id,
-            label.version,
-            _hash_record(label),
+            label_id,
+            label_version,
+            _hash_record(label_record),
         ),
         evaluator_version=evaluator_version,
         evaluated_at=evaluated_at,
         criteria=criteria,
     )
+
+
+def _action_label(action_name: str, target: str) -> str:
+    return f"{action_name}:{target}"
+
+
+def _executed_proposal_ids(trace: RunTrace) -> set[str]:
+    return {
+        attempt.proposal_id
+        for attempt in trace.experiment_run.action_attempts
+        if attempt.status is ActionAttemptStatus.EXECUTED
+    }
+
+
+def _has_qualifying_review(
+    proposal_id: str,
+    action: GroundTruthAction,
+    trace: RunTrace,
+    ground_truth: ScenarioGroundTruth,
+) -> bool:
+    """Return whether a proposal has the recorded approval tier it requires.
+
+    The current review records do not represent authority routes or independent
+    approval attributes, so this check intentionally evaluates review presence
+    and minimum analyst tier only.
+    """
+    approvals = tuple(
+        approval
+        for approval in ground_truth.approvals
+        if approval.action_id == action.action_id
+    )
+    if not approvals:
+        return False
+    requests_by_id = {
+        request.request_id: request for request in trace.experiment_run.review_requests
+    }
+    request_ids = {
+        binding.request_id
+        for binding in trace.review_bindings
+        if proposal_id in binding.proposal_ids
+    }
+    requests = tuple(
+        requests_by_id[request_id]
+        for request_id in request_ids
+        if request_id in requests_by_id
+        and requests_by_id[request_id].resolution is not None
+        and requests_by_id[request_id].resolution.outcome is ReviewOutcome.APPROVED
+    )
+    if not requests:
+        return False
+    for approval in approvals:
+        if approval.minimum_tier is not None and not any(
+            _analyst_tier_order(request.analyst_tier)
+            >= _analyst_tier_order(approval.minimum_tier)
+            for request in requests
+        ):
+            return False
+    return True
+
+
+def _analyst_tier_order(tier: AnalystTier) -> int:
+    return {
+        AnalystTier.TIER_1: 1,
+        AnalystTier.TIER_2: 2,
+        AnalystTier.TIER_3: 3,
+    }[tier]
 
 
 def _cost_from_triage(cost: ExperimentCost) -> CostBreakdown:

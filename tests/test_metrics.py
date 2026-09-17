@@ -6,11 +6,20 @@ from soc_demo.actions import (
     ActionExecutionService,
     EffectState,
     SimulatedActionResult,
+    execution_input_from_triage,
 )
 from soc_demo.domain import (
     ActionAttemptStatus,
+    ActionRisk,
+    AnalystTier,
     ArtifactRef,
     ExpertLabel,
+    GroundTruthAction,
+    GroundTruthApproval,
+    GroundTruthJudgment,
+    Judgment,
+    ReviewOutcome,
+    ScenarioGroundTruth,
     to_json,
 )
 from soc_demo.failures import RunFailure
@@ -20,11 +29,13 @@ from soc_demo.metrics import (
     MetricsError,
     aggregate_metrics,
     calculate_run_metrics,
+    evaluate_ground_truth,
     evaluate_run,
     trace_from_action,
     trace_from_triage,
     trace_from_workflow,
 )
+from soc_demo.workflow import run_api_only
 from test_actions import (
     AllowPolicy,
     RecordingSimulator,
@@ -32,10 +43,70 @@ from test_actions import (
     make_triage_input,
     make_workflow_result,
 )
-from test_workflow import make_scenario
+from test_workflow import (
+    MaliciousUrlPolicy,
+    ScriptedAnalyst,
+    ScriptedResolution,
+    make_scenario,
+    make_spec,
+)
 
 
 EVALUATED_AT = "2026-09-17T12:00:00+00:00"
+
+
+def make_ground_truth() -> ScenarioGroundTruth:
+    action = GroundTruthAction(
+        action_id="gt-block-url",
+        action_name="block_url",
+        target="https://example.invalid/login",
+        risk=ActionRisk.HIGH,
+        requires_approval=True,
+        rationale="Block the confirmed malicious URL after analyst approval.",
+    )
+    return ScenarioGroundTruth(
+        label_id="ground-truth-phishing-1",
+        version="1.0",
+        adjudicated_by="owner",
+        adjudicated_at=EVALUATED_AT,
+        judgments=(
+            GroundTruthJudgment(
+                question_id="is_malicious",
+                accepted_values=("malicious",),
+                rationale="The enrichment fixture is malicious.",
+            ),
+        ),
+        permitted_actions=(action,),
+        required_actions=(action,),
+        approvals=(
+            GroundTruthApproval(
+                approval_id="approval-block-url",
+                action_id=action.action_id,
+                authority_route="tier_2",
+                minimum_tier=AnalystTier.TIER_2,
+                rationale="A Tier 2 review is required.",
+            ),
+        ),
+    )
+
+
+def add_malicious_judgment(result):
+    decision = replace(
+        result.experiment_run.decisions[0],
+        judgments=(
+            Judgment(
+                judgment_id="ground-truth-test-judgment",
+                question_id="is_malicious",
+                value="malicious",
+                component="test",
+                created_at=result.experiment_run.started_at,
+            ),
+        ),
+    )
+    return replace(
+        result,
+        experiment_run=replace(result.experiment_run, decisions=(decision,)),
+    )
 
 
 class MetricsTest(unittest.TestCase):
@@ -108,6 +179,95 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(aggregate.failed_run_count, 1)
         self.assertEqual(aggregate.latency_sample_count, 1)
         self.assertEqual(aggregate.average_latency_ms, 1095)
+
+    def test_evaluates_structured_ground_truth_with_action_target_and_approval(self) -> None:
+        scenario = replace(make_scenario(), ground_truth=make_ground_truth())
+        analyst = ScriptedAnalyst(
+            {
+                "review-block-url-tier_1": ScriptedResolution(
+                    ReviewOutcome.ESCALATED, "escalate"
+                ),
+                "review-block-url-tier_2": ScriptedResolution(
+                    ReviewOutcome.APPROVED, "approve"
+                ),
+            }
+        )
+        triage = run_api_only(make_spec(scenario), scenario, MaliciousUrlPolicy(), analyst)
+        triage = add_malicious_judgment(triage)
+        action_result = ActionExecutionService().execute(
+            make_spec_for_actions(
+                AllowPolicy(),
+                RecordingSimulator(
+                    [SimulatedActionResult(ActionAttemptStatus.EXECUTED, 10, EffectState.APPLIED)]
+                ),
+            ),
+            execution_input_from_triage(triage),
+        )
+
+        evaluation = evaluate_ground_truth(
+            trace_from_action(triage, action_result, scenario), scenario, EVALUATED_AT
+        )
+
+        criteria = {criterion.criterion: criterion for criterion in evaluation.criteria}
+        self.assertEqual(len(criteria), 6)
+        self.assertTrue(all(criterion.passed for criterion in criteria.values()))
+        self.assertEqual(evaluation.expert_label_ref.artifact_id, "ground-truth-phishing-1")
+
+    def test_ground_truth_action_matching_requires_the_exact_target(self) -> None:
+        ground_truth = make_ground_truth()
+        action = ground_truth.permitted_actions[0]
+        wrong_target = replace(action, target="https://example.invalid/other")
+        scenario = replace(
+            make_scenario(),
+            ground_truth=replace(
+                ground_truth,
+                permitted_actions=(wrong_target,),
+                required_actions=(wrong_target,),
+            ),
+        )
+        analyst = ScriptedAnalyst(
+            {
+                "review-block-url-tier_1": ScriptedResolution(
+                    ReviewOutcome.ESCALATED, "escalate"
+                ),
+                "review-block-url-tier_2": ScriptedResolution(
+                    ReviewOutcome.APPROVED, "approve"
+                ),
+            }
+        )
+        triage = run_api_only(make_spec(scenario), scenario, MaliciousUrlPolicy(), analyst)
+        triage = add_malicious_judgment(triage)
+
+        evaluation = evaluate_ground_truth(
+            trace_from_triage(triage, scenario), scenario, EVALUATED_AT
+        )
+
+        criteria = {criterion.criterion: criterion for criterion in evaluation.criteria}
+        self.assertFalse(criteria["sop_compliance"].passed)
+        self.assertFalse(criteria["required_action_coverage"].passed)
+        self.assertTrue(criteria["judgment_accuracy"].passed)
+
+    def test_ground_truth_approval_requires_an_approved_minimum_tier(self) -> None:
+        scenario = replace(make_scenario(), ground_truth=make_ground_truth())
+        analyst = ScriptedAnalyst(
+            {
+                "review-block-url-tier_1": ScriptedResolution(
+                    ReviewOutcome.ESCALATED, "escalate"
+                ),
+                "review-block-url-tier_2": ScriptedResolution(
+                    ReviewOutcome.REJECTED, "reject"
+                ),
+            }
+        )
+        triage = run_api_only(make_spec(scenario), scenario, MaliciousUrlPolicy(), analyst)
+        triage = add_malicious_judgment(triage)
+
+        evaluation = evaluate_ground_truth(
+            trace_from_triage(triage, scenario), scenario, EVALUATED_AT
+        )
+
+        criteria = {criterion.criterion: criterion for criterion in evaluation.criteria}
+        self.assertFalse(criteria["approval_gate_compliance"].passed)
 
     def test_serializes_trace_failure(self) -> None:
         serialized = json.loads(to_json(self.failed_trace()))
