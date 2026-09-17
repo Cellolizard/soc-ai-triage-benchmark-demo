@@ -30,3 +30,21 @@ different content under an existing run ID raises `RunConflictError`.
 Keep databases under an ignored directory such as `data/`. Snapshots are for
 inspection and comparison, not executable replay. Use only synthetic inputs;
 snapshot capture is not a general-purpose secret filter.
+
+## Paired comparisons
+
+`compare_runs` reads explicit `ComparisonPair` selections from a run store and
+compares each arm with a selected baseline. Each pair must contain the same
+scenario, SOP, seed, cache controls, and shared workflow settings. All pairs must
+contain the same arms, with one run per arm and no reused run IDs. Requested model
+references must match across runs that use that provider family.
+
+Reports retain run hashes, execution mode, failure counts, and measurement
+coverage. Deltas subtract the paired baseline. Unknown charges or durations
+exclude that pair from the corresponding mean; known cost subtotals remain
+visible. Execution latency includes known-duration failures and does not measure
+successful or safe disposition.
+
+Comparisons accept triage snapshots only and validate recorded controls. They do
+not establish accuracy, compare response-action execution, or verify assumptions
+absent from snapshots, such as provider pricing configuration.
