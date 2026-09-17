@@ -11,6 +11,8 @@ from typing import Any, Protocol
 
 from .errors import WorkflowError
 from .experiment import ExperimentInput
+from .failures import RunFailure
+from .provider_calls import record_provider_call
 from .trace import StageSpan
 from .typesafe import (
     TypeSafeClient,
@@ -62,11 +64,12 @@ class TypeSafeStageResult:
     """Contain the request, response, timing, and cost for one stage."""
 
     request: TypeSafeRequest
-    response: TypeSafeResponse
+    response: TypeSafeResponse | None
     stage_span: StageSpan
     cost_usd: str
     unknown_charge: bool
     completion_offset_ms: int
+    failure: RunFailure | None = None
 
 
 class TypeSafeDecisionStage:
@@ -118,26 +121,22 @@ class TypeSafeDecisionStage:
                 start_offset_ms,
             ),
         )
-        response = deepcopy(self.client.evaluate(deepcopy(request)))
-        validate_typesafe_response(response, request)
-        latency_ms = response.simulated_latency_ms
-        if latency_ms == 0 and response.actual_latency_ms is not None:
-            latency_ms = response.actual_latency_ms
-        cost, unknown_charge = self.cost_model.cost_for(response.usage)
-        stage_span = StageSpan(
-            stage_id=f"{call_id}-{response.response_id}",
-            kind="typesafe_call",
-            start_offset_ms=start_offset_ms,
-            duration_ms=latency_ms,
-            record_ids=(response.response_id,),
+        call = record_provider_call(
+            request,
+            self.client.evaluate,
+            lambda response: self.cost_model.cost_for(response.usage),
+            lambda response: validate_typesafe_response(response, request),
+            experiment_input.spec.configuration.mode,
+            start_offset_ms,
         )
         return TypeSafeStageResult(
             request=request,
-            response=response,
-            stage_span=stage_span,
-            cost_usd=_decimal_string(cost),
-            unknown_charge=unknown_charge,
-            completion_offset_ms=start_offset_ms + latency_ms,
+            response=call.response,
+            stage_span=call.stage_span,
+            cost_usd=call.cost_usd,
+            unknown_charge=call.unknown_charge,
+            completion_offset_ms=call.completion_offset_ms,
+            failure=call.failure,
         )
 
 
@@ -165,13 +164,6 @@ def _decimal(value: Decimal | int | float | str, name: str) -> Decimal:
     if not parsed.is_finite() or parsed < 0:
         raise WorkflowError(f"{name} must be a finite non-negative decimal number")
     return parsed
-
-
-def _decimal_string(value: Decimal) -> str:
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
 
 
 def _require_identifier(value: object, name: str) -> str:

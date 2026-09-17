@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from decimal import Decimal
 
-from .domain import ExperimentArm, to_dict
+from .domain import ExperimentArm, SchemaError, to_dict
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
@@ -15,6 +15,7 @@ from .experiment import (
     ReviewResolver,
     TriageResult,
 )
+from .failures import RunFailure
 from .llm_decision import (
     LLM_DECISION_RESPONSE_SCHEMA,
     LlmCostModel,
@@ -26,6 +27,7 @@ from .llm_decision import (
 )
 from .mcp import McpToolDefinition, McpToolResult, MockMcpServer
 from .models import ModelClient, ModelRequest, ModelResponse, ModelResponseStatus
+from .provider_calls import record_provider_call
 from .trace import StageSpan
 
 
@@ -95,6 +97,9 @@ class LlmOnlyDecisionComponent:
         model_cost = Decimal(0)
         unknown_model_charges = 0
         response: ModelResponse | None = None
+        tool_call_ids: set[str] = set()
+        failure = None
+        decision = None
 
         for round_number in range(self.max_tool_rounds + 1):
             call_id = (
@@ -113,53 +118,47 @@ class LlmOnlyDecisionComponent:
                 response_schema=LLM_ONLY_RESPONSE_SCHEMA,
                 tools=server.model_tools(),
             )
-            response = self.model_client.generate(request)
-            validate_model_response(response, request)
-            model_requests.append(request)
-            model_responses.append(response)
-            latency_ms = response.simulated_latency_ms
-            if latency_ms == 0 and response.actual_latency_ms is not None:
-                latency_ms = response.actual_latency_ms
-            stage_spans.append(
-                StageSpan(
-                    stage_id=f"model-{response.response_id}",
-                    kind="llm_call",
-                    start_offset_ms=elapsed_ms,
-                    duration_ms=latency_ms,
-                    record_ids=(response.response_id,),
-                )
+            call = record_provider_call(
+                request,
+                self.model_client.generate,
+                lambda response: self.cost_model.cost_for(response.usage),
+                lambda response: validate_model_response(response, request),
+                configuration.mode,
+                elapsed_ms,
             )
-            elapsed_ms += latency_ms
-            response_cost, unknown = self.cost_model.cost_for(response.usage)
-            model_cost += response_cost
-            unknown_model_charges += int(unknown)
-
-            if response.status is ModelResponseStatus.COMPLETED:
-                if response.tool_calls:
-                    raise LlmDecisionError(
-                        "completed model response must not contain tool calls"
-                    )
-                if response.normalized_output is None:
-                    raise LlmDecisionError(
-                        "completed model response must contain structured output"
-                    )
+            response = call.response
+            model_requests.append(request)
+            if response is not None:
+                model_responses.append(response)
+            stage_spans.append(call.stage_span)
+            elapsed_ms = call.completion_offset_ms
+            model_cost += Decimal(call.cost_usd)
+            unknown_model_charges += int(call.unknown_charge)
+            failure = call.failure
+            if failure is not None:
                 break
-            if response.status is not ModelResponseStatus.REQUIRES_ACTION:
-                raise LlmDecisionError(
-                    f"model response ended with unsupported status {response.status.value}"
+            try:
+                _validate_round(response, round_number, self.max_tool_rounds, tool_call_ids)
+            except SchemaError as error:
+                failure = RunFailure(
+                    call.stage_span.stage_id, "invalid_decision", type(error).__name__
                 )
-            if not response.tool_calls:
-                raise LlmDecisionError(
-                    "model response requires action but contains no tool calls"
-                )
-            if round_number == self.max_tool_rounds:
-                raise LlmDecisionError("model exceeded max_tool_rounds")
+                break
+            if response.status is ModelResponseStatus.COMPLETED:
+                break
+            tool_call_ids.update(tool_call.call_id for tool_call in response.tool_calls)
             for tool_call in response.tool_calls:
-                result = server.call(
-                    experiment_input.spec.run_id,
-                    tool_call,
-                    timestamp_at(experiment_input.spec.started_at, elapsed_ms),
-                )
+                try:
+                    result = server.call(
+                        experiment_input.spec.run_id,
+                        tool_call,
+                        timestamp_at(experiment_input.spec.started_at, elapsed_ms),
+                    )
+                except SchemaError as error:
+                    span = StageSpan(f"mcp-{tool_call.call_id}", "mcp_tool", elapsed_ms, 0)
+                    stage_spans.append(span)
+                    failure = RunFailure(span.stage_id, "tool_error", type(error).__name__)
+                    break
                 tool_results.append(result)
                 stage_spans.append(
                     StageSpan(
@@ -171,18 +170,22 @@ class LlmOnlyDecisionComponent:
                     )
                 )
                 elapsed_ms += result.enrichment_attempt.simulated_latency_ms
-        else:
-            raise LlmDecisionError("model did not produce a completed response")
+            if failure is not None:
+                break
 
-        if response is None or response.normalized_output is None:
-            raise LlmDecisionError("model did not produce a completed structured response")
-        decision = parse_decision(
-            response.normalized_output,
-            experiment_input.spec.run_id,
-            response,
-            experiment_input.scenario,
-            tuple(server.history),
-        )
+        if failure is None:
+            try:
+                decision = parse_decision(
+                    response.normalized_output,
+                    experiment_input.spec.run_id,
+                    response,
+                    experiment_input.scenario,
+                    tuple(server.history),
+                )
+            except SchemaError as error:
+                failure = RunFailure(
+                    stage_spans[-1].stage_id, "invalid_decision", type(error).__name__
+                )
         enrichment_cost = sum(
             (
                 Decimal(str(attempt.cost_usd))
@@ -195,9 +198,9 @@ class LlmOnlyDecisionComponent:
             1 for attempt in server.history if attempt.cost_usd is None
         )
         return DecisionResult(
-            decision=decision.decision,
-            action_proposals=decision.action_proposals,
-            review_specs=decision.review_specs,
+            decision=decision.decision if decision else None,
+            action_proposals=decision.action_proposals if decision else (),
+            review_specs=decision.review_specs if decision else (),
             enrichment_attempts=tuple(server.history),
             stage_spans=tuple(stage_spans),
             model_requests=tuple(model_requests),
@@ -209,6 +212,7 @@ class LlmOnlyDecisionComponent:
             ),
             completion_offset_ms=elapsed_ms,
             component_version=self.version,
+            failure=failure,
         )
 
 
@@ -237,6 +241,30 @@ def _model_input(
         value["previous_response_id"] = previous_response.response_id
     value["tool_results"] = [result.as_model_input() for result in tool_results]
     return value
+
+
+def _validate_round(
+    response: ModelResponse,
+    round_number: int,
+    max_tool_rounds: int,
+    previous_tool_ids: set[str],
+) -> None:
+    if response.status is ModelResponseStatus.COMPLETED:
+        if response.tool_calls:
+            raise LlmDecisionError("completed model response must not contain tool calls")
+        if response.normalized_output is None:
+            raise LlmDecisionError("completed model response must contain structured output")
+    elif response.status is not ModelResponseStatus.REQUIRES_ACTION:
+        raise LlmDecisionError(
+            f"model response ended with unsupported status {response.status.value}"
+        )
+    elif not response.tool_calls:
+        raise LlmDecisionError("model response requires action but contains no tool calls")
+    elif round_number == max_tool_rounds:
+        raise LlmDecisionError("model exceeded max_tool_rounds")
+    tool_ids = tuple(tool.call_id for tool in response.tool_calls)
+    if len(tool_ids) != len(set(tool_ids)) or previous_tool_ids.intersection(tool_ids):
+        raise LlmDecisionError("model reused a tool call ID")
 
 
 def _validate_input(experiment_input: ExperimentInput) -> None:

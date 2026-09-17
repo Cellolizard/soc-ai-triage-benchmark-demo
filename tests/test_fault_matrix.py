@@ -12,7 +12,6 @@ from soc_demo.domain import (
     RunMode,
     to_dict,
 )
-from soc_demo.errors import WorkflowError
 from soc_demo.metrics import calculate_run_metrics, trace_from_triage
 from soc_demo.models import ModelError, ModelUsage, NormalizedJsonOutput
 from soc_demo.scenarios import load_scenario
@@ -225,8 +224,9 @@ class FaultMatrixTest(unittest.TestCase):
                     with self.subTest(arm=arm, call_id=call_id, fault=fault):
                         harness = make_harness(arm, make_scenario())
                         harness.model.responses[call_id] = ModelError(fault)
-                        with self.assertRaisesRegex(ModelError, fault):
-                            harness.run()
+                        result = harness.run()
+                        self.assertEqual(result.status, "failed")
+                        self.assertEqual(result.failure.code, "provider_error")
                         self.assertEqual(harness.model.calls[-1].call_id, call_id)
                         expected_calls = 2 if call_id == "llm-decision-round-1" else 1
                         self.assertEqual(len(harness.model.calls), expected_calls)
@@ -241,8 +241,9 @@ class FaultMatrixTest(unittest.TestCase):
                     harness = make_harness(arm, make_scenario())
                     call_id = next(iter(harness.typesafe.responses))
                     harness.typesafe.responses[call_id] = TypeSafeError(fault)
-                    with self.assertRaisesRegex(TypeSafeError, fault):
-                        harness.run()
+                    result = harness.run()
+                    self.assertEqual(result.status, "failed")
+                    self.assertEqual(result.failure.code, "provider_error")
                     self.assertEqual(len(harness.typesafe.calls), 1)
                     self.assertEqual(len(harness.model.calls), int(arm in LLM_ARMS))
                     self.assertEqual(harness.analyst.calls, [])
@@ -264,8 +265,9 @@ class FaultMatrixTest(unittest.TestCase):
                 harness.model.responses[call_id] = replace(
                     response, normalized_output=NormalizedJsonOutput(output, json.dumps(output))
                 )
-                with self.assertRaisesRegex(WorkflowError, "does not exist"):
-                    harness.run()
+                result = harness.run()
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.failure.code, "invalid_decision")
                 self.assertEqual(harness.typesafe.calls, [])
                 self.assertEqual(harness.analyst.calls, [])
 
@@ -278,8 +280,9 @@ class FaultMatrixTest(unittest.TestCase):
                     harness.typesafe.responses[call_id],
                     answers={"requires_review": ChoiceAnswer("yes", {"yes": 1.0}, 1.0)},
                 )
-                with self.assertRaisesRegex(TypeSafeError, "wrong type"):
-                    harness.run()
+                result = harness.run()
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.failure.code, "invalid_response")
                 self.assertEqual(harness.policy.calls, [])
                 self.assertEqual(harness.analyst.calls, [])
 

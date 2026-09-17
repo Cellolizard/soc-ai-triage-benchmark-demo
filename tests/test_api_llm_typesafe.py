@@ -373,8 +373,10 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
             normalized_output=None,
             output_text=None,
         )
-        with self.assertRaisesRegex(WorkflowError, "one completed model response"):
-            self.run_arm(model_client=ScriptedModelClient({response.call_id: response}))
+        result = self.run_arm(model_client=ScriptedModelClient({response.call_id: response}))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failure.code, "invalid_decision")
+        self.assertEqual(result.experiment_run.review_requests, ())
         self.assertEqual(self.typesafe.calls, [])
         self.assertEqual(self.policy.calls, [])
 
@@ -391,8 +393,9 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
         )
         for invalid in invalid_responses:
             with self.subTest(response=invalid):
-                with self.assertRaises(TypeSafeError):
-                    self.run_arm(typesafe_client=FixedTypeSafeClient(invalid))
+                result = self.run_arm(typesafe_client=FixedTypeSafeClient(invalid))
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.experiment_run.review_requests, ())
         self.assertEqual(self.policy.calls, [])
 
     def test_final_judgments_cannot_reference_unavailable_evidence(self):
@@ -416,8 +419,10 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
                     )
                 )
 
-        with self.assertRaisesRegex(WorkflowError, "does not exist"):
-            self.run_arm(policy=InvalidPolicy())
+        result = self.run_arm(policy=InvalidPolicy())
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failure.code, "policy_error")
+        self.assertEqual(result.experiment_run.action_proposals, ())
 
     def test_missing_llm_usage_is_retained_as_unknown_cost(self):
         response = replace(make_model_response(), usage=ModelUsage())

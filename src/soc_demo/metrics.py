@@ -40,7 +40,7 @@ def trace_from_triage(
     result: TriageResult,
     scenario: Scenario | None = None,
 ) -> RunTrace:
-    """Create a metrics trace from a completed triage result."""
+    """Create a metrics trace from a completed or failed triage result."""
     if not isinstance(result, TriageResult):
         raise MetricsError("result must be a TriageResult value")
     _validate_optional_scenario(result.experiment_run, scenario)
@@ -48,6 +48,7 @@ def trace_from_triage(
         experiment_run=deepcopy(result.experiment_run),
         stage_spans=deepcopy(result.stage_spans),
         cost=_cost_from_triage(result.cost),
+        failure=deepcopy(result.failure),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
     )
@@ -69,6 +70,8 @@ def trace_from_action(
     """Combine triage and action records into one end-to-end trace."""
     if not isinstance(triage_result, TriageResult):
         raise MetricsError("triage_result must be a TriageResult value")
+    if triage_result.failure is not None:
+        raise MetricsError("action traces cannot follow failed triage")
     if not isinstance(action_result, ActionExecutionResult):
         raise MetricsError("action_result must be an ActionExecutionResult value")
     if triage_result.experiment_run.run_id != action_result.experiment_run.run_id:
@@ -155,7 +158,12 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
         ),
         human_queue_ms=human_queue_ms,
         human_handling_ms=human_handling_ms,
-        stage_metrics=_stage_metrics(trace.stage_spans),
+        stage_metrics=_stage_metrics(
+            trace.stage_spans,
+            trace.failure.stage_id
+            if trace.failure is not None and not trace.failure.duration_known
+            else None,
+        ),
         enrichment_call_count=len(enrichment_attempts),
         enrichment_cache_hit_count=sum(attempt.cache_hit for attempt in enrichment_attempts),
         enrichment_failure_count=sum(
@@ -184,11 +192,14 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
         audit_event_count=len(trace.audit_events),
         audit_event_type_counts=tuple(sorted(audit_types.items())),
         cost=trace.cost,
+        unknown_duration_count=int(
+            trace.failure is not None and not trace.failure.duration_known
+        ),
     )
 
 
 def aggregate_metrics(metrics: Sequence[RunMetrics]) -> AggregateMetrics:
-    """Aggregate per-run metrics for one experiment arm."""
+    """Aggregate all costs and counts, and only complete execution timings."""
     if not metrics:
         raise MetricsError("metrics must not be empty")
     for metric in metrics:
@@ -197,7 +208,9 @@ def aggregate_metrics(metrics: Sequence[RunMetrics]) -> AggregateMetrics:
     arms = {metric.arm for metric in metrics}
     if len(arms) != 1:
         raise MetricsError("metrics must belong to one experiment arm")
-    latencies = sorted(metric.total_latency_ms for metric in metrics)
+    latencies = sorted(
+        metric.total_latency_ms for metric in metrics if metric.unknown_duration_count == 0
+    )
     total_cost = sum(
         (Decimal(metric.cost.total_known_cost_usd) for metric in metrics),
         Decimal(0),
@@ -206,10 +219,13 @@ def aggregate_metrics(metrics: Sequence[RunMetrics]) -> AggregateMetrics:
         arm=metrics[0].arm,
         run_count=len(metrics),
         total_latency_ms=sum(latencies),
-        average_latency_ms=sum(latencies) / len(latencies),
-        p50_latency_ms=_percentile(latencies, 0.50),
-        p95_latency_ms=_percentile(latencies, 0.95),
-        p99_latency_ms=_percentile(latencies, 0.99),
+        average_latency_ms=sum(latencies) / len(latencies) if latencies else None,
+        p50_latency_ms=_percentile(latencies, 0.50) if latencies else None,
+        p95_latency_ms=_percentile(latencies, 0.95) if latencies else None,
+        p99_latency_ms=_percentile(latencies, 0.99) if latencies else None,
+        latency_sample_count=len(latencies),
+        failed_run_count=sum(metric.terminal_outcome == "failed" for metric in metrics),
+        unknown_duration_count=sum(metric.unknown_duration_count for metric in metrics),
         total_known_cost_usd=_decimal_string(total_cost),
         average_known_cost_usd=_decimal_string(total_cost / len(metrics)),
         unknown_charge_count=sum(metric.cost.unknown_charge_count for metric in metrics),
@@ -349,17 +365,24 @@ def _cost_from_triage(cost: ExperimentCost) -> CostBreakdown:
     )
 
 
-def _stage_metrics(spans: Sequence[StageSpan]) -> tuple[StageMetrics, ...]:
+def _stage_metrics(
+    spans: Sequence[StageSpan], unknown_stage_id: str | None = None
+) -> tuple[StageMetrics, ...]:
     grouped: dict[str, list[int]] = {}
+    counts: Counter[str] = Counter()
     for span in spans:
-        grouped.setdefault(span.kind, []).append(span.duration_ms)
+        durations = grouped.setdefault(span.kind, [])
+        counts[span.kind] += 1
+        if span.stage_id != unknown_stage_id:
+            durations.append(span.duration_ms)
     return tuple(
         StageMetrics(
             kind=kind,
-            count=len(durations),
+            count=counts[kind],
             total_duration_ms=sum(durations),
-            minimum_duration_ms=min(durations),
-            maximum_duration_ms=max(durations),
+            minimum_duration_ms=min(durations, default=None),
+            maximum_duration_ms=max(durations, default=None),
+            unknown_duration_count=counts[kind] - len(durations),
         )
         for kind, durations in sorted(grouped.items())
     )

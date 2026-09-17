@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from .actions import AuditEvent
 from .domain import ExperimentRun, SchemaError
+from .failures import RunFailure
 from .trace import StageSpan
 
 
@@ -64,12 +65,15 @@ class RunTrace:
     audit_events: tuple[AuditEvent, ...] = ()
     scenario_family: str | None = None
     severity: str | None = None
+    failure: RunFailure | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_run, ExperimentRun):
             raise MetricsError("experiment_run must be an ExperimentRun value")
         if not isinstance(self.cost, CostBreakdown):
             raise MetricsError("cost must be a CostBreakdown value")
+        if self.failure is not None and not isinstance(self.failure, RunFailure):
+            raise MetricsError("failure must be a RunFailure value")
         if self.scenario_family is not None:
             _require_identifier(self.scenario_family, "scenario_family")
         if self.severity is not None:
@@ -81,6 +85,11 @@ class RunTrace:
             stage_ids.append(span.stage_id)
         if len(stage_ids) != len(set(stage_ids)):
             raise MetricsError("stage_spans must have unique IDs")
+        if self.failure is not None:
+            if self.failure.stage_id not in stage_ids:
+                raise MetricsError("failure must reference a recorded stage")
+            if self.experiment_run.terminal_outcome != "failed":
+                raise MetricsError("failure requires a failed terminal outcome")
         event_ids = []
         for event in self.audit_events:
             if not isinstance(event, AuditEvent):
@@ -94,23 +103,35 @@ class RunTrace:
 
 @dataclass(frozen=True, slots=True)
 class StageMetrics:
-    """Summarizes one stage category across a run."""
+    """Counts all stages and summarizes known durations as a recorded subtotal."""
 
     kind: str
     count: int
     total_duration_ms: int
-    minimum_duration_ms: int
-    maximum_duration_ms: int
+    minimum_duration_ms: int | None
+    maximum_duration_ms: int | None
+    unknown_duration_count: int = 0
 
     def __post_init__(self) -> None:
         _require_identifier(self.kind, "stage kind")
         _require_positive_integer(self.count, "stage count")
         for name, value in (
             ("total_duration_ms", self.total_duration_ms),
-            ("minimum_duration_ms", self.minimum_duration_ms),
-            ("maximum_duration_ms", self.maximum_duration_ms),
+            ("unknown_duration_count", self.unknown_duration_count),
         ):
             _require_nonnegative_integer(value, name)
+        if self.unknown_duration_count > self.count:
+            raise MetricsError("unknown_duration_count must not exceed stage count")
+        if self.unknown_duration_count == self.count:
+            if (
+                self.total_duration_ms != 0
+                or self.minimum_duration_ms is not None
+                or self.maximum_duration_ms is not None
+            ):
+                raise MetricsError("unknown stage durations require zero total and null extrema")
+            return
+        _require_nonnegative_integer(self.minimum_duration_ms, "minimum_duration_ms")
+        _require_nonnegative_integer(self.maximum_duration_ms, "maximum_duration_ms")
         if self.minimum_duration_ms > self.maximum_duration_ms:
             raise MetricsError("minimum_duration_ms must not exceed maximum_duration_ms")
         if self.maximum_duration_ms > self.total_duration_ms:
@@ -119,7 +140,7 @@ class StageMetrics:
 
 @dataclass(frozen=True, slots=True)
 class RunMetrics:
-    """Contains normalized speed, efficiency, safety, and cost metrics."""
+    """Contains run metrics; latency is a recorded subtotal when duration is unknown."""
 
     run_id: str
     scenario_id: str
@@ -154,6 +175,7 @@ class RunMetrics:
     audit_event_count: int
     audit_event_type_counts: tuple[tuple[str, int], ...]
     cost: CostBreakdown
+    unknown_duration_count: int = 0
 
     def __post_init__(self) -> None:
         _require_identifier(self.run_id, "run_id")
@@ -163,6 +185,9 @@ class RunMetrics:
         if self.severity is not None:
             _require_identifier(self.severity, "severity")
         _require_identifier(self.arm, "arm")
+        _require_nonnegative_integer(self.unknown_duration_count, "unknown_duration_count")
+        if self.unknown_duration_count > 1:
+            raise MetricsError("unknown_duration_count must not exceed one per run")
         for name, value in (
             ("total_latency_ms", self.total_latency_ms),
             ("triage_latency_ms", self.triage_latency_ms),
@@ -218,17 +243,23 @@ class RunMetrics:
         _validate_count_pairs(self.audit_event_type_counts, "audit_event_type_counts")
         if not isinstance(self.cost, CostBreakdown):
             raise MetricsError("cost must be a CostBreakdown value")
+
+
 @dataclass(frozen=True, slots=True)
 class AggregateMetrics:
-    """Summarizes metrics across a paired set of experiment runs."""
+    """Summarizes costs and operational counts across all runs.
+
+    Latency uses complete execution timings, including known-duration failures.
+    Latency summaries are null without samples.
+    """
 
     arm: str
     run_count: int
     total_latency_ms: int
-    average_latency_ms: float
-    p50_latency_ms: int
-    p95_latency_ms: int
-    p99_latency_ms: int
+    average_latency_ms: float | None
+    p50_latency_ms: int | None
+    p95_latency_ms: int | None
+    p99_latency_ms: int | None
     total_known_cost_usd: str
     average_known_cost_usd: str
     unknown_charge_count: int
@@ -240,15 +271,23 @@ class AggregateMetrics:
     action_failure_count: int
     action_blocked_count: int
     action_skipped_count: int
+    failed_run_count: int = 0
+    unknown_duration_count: int = 0
+    latency_sample_count: int | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.arm, "arm")
         _require_positive_integer(self.run_count, "run_count")
+        _require_nonnegative_integer(self.unknown_duration_count, "unknown_duration_count")
+        if self.latency_sample_count is None:
+            object.__setattr__(
+                self, "latency_sample_count", self.run_count - self.unknown_duration_count
+            )
         for name, value in (
             ("total_latency_ms", self.total_latency_ms),
-            ("p50_latency_ms", self.p50_latency_ms),
-            ("p95_latency_ms", self.p95_latency_ms),
-            ("p99_latency_ms", self.p99_latency_ms),
+            ("failed_run_count", self.failed_run_count),
+            ("unknown_duration_count", self.unknown_duration_count),
+            ("latency_sample_count", self.latency_sample_count),
             ("unknown_charge_count", self.unknown_charge_count),
             ("enrichment_call_count", self.enrichment_call_count),
             ("enrichment_cache_hit_count", self.enrichment_cache_hit_count),
@@ -260,14 +299,29 @@ class AggregateMetrics:
             ("action_skipped_count", self.action_skipped_count),
         ):
             _require_nonnegative_integer(value, name)
-        if (
+        if self.failed_run_count > self.run_count:
+            raise MetricsError("failed_run_count must not exceed run_count")
+        if self.latency_sample_count + self.unknown_duration_count != self.run_count:
+            raise MetricsError("latency sample and unknown duration counts must sum to run_count")
+        if self.latency_sample_count == 0:
+            if self.total_latency_ms != 0 or any(value is not None for value in (
+                self.average_latency_ms, self.p50_latency_ms,
+                self.p95_latency_ms, self.p99_latency_ms,
+            )):
+                raise MetricsError("empty latency samples require zero total and null summaries")
+        else:
+            for name in ("p50_latency_ms", "p95_latency_ms", "p99_latency_ms"):
+                _require_nonnegative_integer(getattr(self, name), name)
+        if self.latency_sample_count and (
             not isinstance(self.average_latency_ms, (int, float))
             or isinstance(self.average_latency_ms, bool)
             or not math.isfinite(self.average_latency_ms)
             or self.average_latency_ms < 0
         ):
             raise MetricsError("average_latency_ms must be a finite non-negative number")
-        if not self.p50_latency_ms <= self.p95_latency_ms <= self.p99_latency_ms:
+        if self.latency_sample_count and not (
+            self.p50_latency_ms <= self.p95_latency_ms <= self.p99_latency_ms
+        ):
             raise MetricsError("latency percentiles must be ordered")
         if self.enrichment_cache_hit_count > self.enrichment_call_count:
             raise MetricsError("enrichment cache hits must not exceed enrichment calls")

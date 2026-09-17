@@ -9,7 +9,7 @@ from typing import Protocol
 
 from .api_contracts import validate_policy_evidence
 from .api_llm import ApiLlmDecisionComponent
-from .domain import ExperimentArm, TypeSafePlacement, to_dict
+from .domain import ExperimentArm, SchemaError, TypeSafePlacement, to_dict
 from .enrichment_plan import EnrichmentPlanner
 from .errors import WorkflowError
 from .experiment import (
@@ -20,6 +20,7 @@ from .experiment import (
     ReviewResolver,
     TriageResult,
 )
+from .failures import RunFailure
 from .llm_decision import LlmCostModel, decimal_string, timestamp_at
 from .models import ModelClient
 from .trace import StageSpan
@@ -83,6 +84,8 @@ class ApiLlmTypeSafeDecisionComponent:
         """Evaluate the LLM proposal and return the policy-selected result."""
         placement = _validate_input(experiment_input)
         proposed = self.llm_component.propose(experiment_input)
+        if proposed.failure is not None:
+            return replace(proposed, component_version=self.version)
         candidate = PolicyResult(
             decision=proposed.decision,
             action_proposals=proposed.action_proposals,
@@ -96,37 +99,52 @@ class ApiLlmTypeSafeDecisionComponent:
             call_id=f"typesafe-{placement.value.replace('_', '-')}",
             start_offset_ms=proposed.completion_offset_ms,
         )
-        final = self.policy.evaluate(
-            TypeSafeValidationContext(
-                candidate=candidate,
-                request=evaluation.request,
-                response=evaluation.response,
-                evaluated_at=timestamp_at(
-                    experiment_input.spec.started_at,
-                    evaluation.completion_offset_ms,
+        stage_spans = proposed.stage_spans + (evaluation.stage_span,)
+        failure = evaluation.failure
+        final = None
+        if failure is None:
+            try:
+                final = self.policy.evaluate(
+                    TypeSafeValidationContext(
+                        candidate=candidate,
+                        request=evaluation.request,
+                        response=evaluation.response,
+                        evaluated_at=timestamp_at(
+                            experiment_input.spec.started_at,
+                            evaluation.completion_offset_ms,
+                        ),
+                    )
+                )
+                validate_policy_evidence(
+                    final, experiment_input.scenario.case, proposed.enrichment_attempts
+                )
+            except SchemaError as error:
+                final = None
+                failure = RunFailure(
+                    "typesafe-policy-evaluation", "policy_error", type(error).__name__
+                )
+            record_ids = (
+                (final.decision.decision_id,) + tuple(
+                    proposal.proposal_id for proposal in final.action_proposals
+                ) if final else ()
+            )
+            stage_spans += (
+                StageSpan(
+                    stage_id="typesafe-policy-evaluation",
+                    kind="policy_evaluation",
+                    start_offset_ms=evaluation.completion_offset_ms,
+                    duration_ms=0,
+                    record_ids=record_ids,
                 ),
             )
-        )
-        validate_policy_evidence(
-            final, experiment_input.scenario.case, proposed.enrichment_attempts
-        )
-        policy_span = StageSpan(
-            stage_id="typesafe-policy-evaluation",
-            kind="policy_evaluation",
-            start_offset_ms=evaluation.completion_offset_ms,
-            duration_ms=0,
-            record_ids=(final.decision.decision_id,) + tuple(
-                proposal.proposal_id for proposal in final.action_proposals
-            ),
-        )
         return replace(
             proposed,
-            decision=final.decision,
-            action_proposals=final.action_proposals,
-            review_specs=final.review_specs,
-            stage_spans=proposed.stage_spans + (evaluation.stage_span, policy_span),
+            decision=final.decision if final else None,
+            action_proposals=final.action_proposals if final else (),
+            review_specs=final.review_specs if final else (),
+            stage_spans=stage_spans,
             typesafe_requests=(evaluation.request,),
-            typesafe_responses=(evaluation.response,),
+            typesafe_responses=(evaluation.response,) if evaluation.response else (),
             cost=replace(
                 proposed.cost,
                 typesafe_cost_usd=decimal_string(
@@ -138,6 +156,7 @@ class ApiLlmTypeSafeDecisionComponent:
             ),
             completion_offset_ms=evaluation.completion_offset_ms,
             component_version=self.version,
+            failure=failure,
         )
 
 

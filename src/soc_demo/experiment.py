@@ -24,6 +24,7 @@ from .domain import (
     Scenario,
 )
 from .errors import WorkflowError
+from .failures import RunFailure
 from .models import ModelRequest, ModelResponse
 from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
@@ -38,6 +39,7 @@ class TriageStatus(str, Enum):
     TRIAGE_COMPLETE = "triage_complete"
     PENDING_REVIEW = "pending_review"
     READY_FOR_ACTION = "ready_for_action"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +239,14 @@ class PolicyResult:
         for review in self.review_specs:
             if not set(review.proposal_ids).issubset(proposal_id_set):
                 raise WorkflowError("review references an unknown proposal")
+        required_approvals = {
+            proposal.proposal_id for proposal in self.action_proposals if proposal.requires_approval
+        }
+        reviewed_proposals = {
+            proposal_id for review in self.review_specs for proposal_id in review.proposal_ids
+        }
+        if not required_approvals.issubset(reviewed_proposals):
+            raise WorkflowError("every approval-required proposal must have a review specification")
         for rule_id in self.matched_rule_ids:
             _require_identifier(rule_id, "matched rule ID")
         if len(set(self.matched_rule_ids)) != len(self.matched_rule_ids):
@@ -329,7 +339,7 @@ class ExperimentInput:
 class DecisionResult:
     """Contain the output of one arm-specific decision component."""
 
-    decision: DecisionRecord
+    decision: DecisionRecord | None
     action_proposals: tuple[ActionProposal, ...] = ()
     review_specs: tuple[ReviewSpec, ...] = ()
     enrichment_attempts: tuple[EnrichmentAttempt, ...] = ()
@@ -341,9 +351,15 @@ class DecisionResult:
     cost: ExperimentCost = field(default_factory=ExperimentCost)
     completion_offset_ms: int = 0
     component_version: str = "unversioned-component"
+    failure: RunFailure | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.decision, DecisionRecord):
+        if self.failure is not None:
+            if not isinstance(self.failure, RunFailure):
+                raise WorkflowError("failure must be a RunFailure value")
+            if self.decision is not None or self.action_proposals or self.review_specs:
+                raise WorkflowError("failed decisions must not dispatch actions or reviews")
+        elif not isinstance(self.decision, DecisionRecord):
             raise WorkflowError("decision must be a DecisionRecord value")
         for proposal in self.action_proposals:
             if not isinstance(proposal, ActionProposal):
@@ -351,7 +367,9 @@ class DecisionResult:
         proposal_ids = tuple(proposal.proposal_id for proposal in self.action_proposals)
         if len(set(proposal_ids)) != len(proposal_ids):
             raise WorkflowError("action proposals must have unique IDs")
-        if set(proposal_ids) != set(self.decision.proposed_action_ids):
+        if self.decision is not None and set(proposal_ids) != set(
+            self.decision.proposed_action_ids
+        ):
             raise WorkflowError("decision and action proposal IDs must match")
         for review in self.review_specs:
             if not isinstance(review, ReviewSpec):
@@ -392,6 +410,8 @@ class DecisionResult:
         stage_ids = tuple(span.stage_id for span in self.stage_spans)
         if len(stage_ids) != len(set(stage_ids)):
             raise WorkflowError("stage spans must have unique IDs")
+        if self.failure is not None and self.failure.stage_id not in stage_ids:
+            raise WorkflowError("failure must reference a recorded stage")
         if any(span.end_offset_ms > self.completion_offset_ms for span in self.stage_spans):
             raise WorkflowError("completion_offset_ms must include every stage span")
 
@@ -455,7 +475,7 @@ class ScriptedAnalyst:
 
 @dataclass(frozen=True, slots=True)
 class TriageResult:
-    """Contain one completed arm-neutral triage result."""
+    """Contain one completed or failed triage result."""
 
     experiment_run: ExperimentRun
     stage_spans: tuple[StageSpan, ...]
@@ -469,12 +489,17 @@ class TriageResult:
     model_responses: tuple[ModelResponse, ...] = ()
     typesafe_requests: tuple[TypeSafeRequest, ...] = ()
     typesafe_responses: tuple[TypeSafeResponse, ...] = ()
+    failure: RunFailure | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_run, ExperimentRun):
             raise WorkflowError("experiment_run must be an ExperimentRun value")
         if self.status not in {status.value for status in TriageStatus}:
             raise WorkflowError("status is not a supported triage status")
+        if (self.status == TriageStatus.FAILED.value) != (self.failure is not None):
+            raise WorkflowError("failed status requires a failure record")
+        if self.failure is not None and not isinstance(self.failure, RunFailure):
+            raise WorkflowError("failure must be a RunFailure value")
         for version_name, version in (
             ("workflow_version", self.workflow_version),
             ("policy_version", self.policy_version),
@@ -487,6 +512,11 @@ class TriageResult:
         span_ids = tuple(span.stage_id for span in self.stage_spans)
         if len(set(span_ids)) != len(span_ids):
             raise WorkflowError("stage spans must have unique IDs")
+        if self.failure is not None:
+            if self.failure.stage_id not in span_ids:
+                raise WorkflowError("failure must reference a recorded stage")
+            if self.experiment_run.terminal_outcome != TriageStatus.FAILED.value:
+                raise WorkflowError("failed triage requires a failed experiment run")
         for binding in self.review_bindings:
             if not isinstance(binding, ReviewBinding):
                 raise WorkflowError("review_bindings must contain ReviewBinding values")
@@ -623,7 +653,7 @@ class ExperimentRunner:
         }
         if not approval_required.issubset(bindings_by_proposal):
             raise WorkflowError("every approval-required proposal must have a review binding")
-        status = _triage_status(
+        status = TriageStatus.FAILED.value if decision_result.failure else _triage_status(
             decision_result.decision,
             proposal_ids,
             approval_required,
@@ -641,7 +671,7 @@ class ExperimentRunner:
             cache_mode=experiment_input.spec.configuration.cache_mode,
             seed=experiment_input.spec.configuration.seed,
             started_at=experiment_input.spec.started_at,
-            decisions=(decision_result.decision,),
+            decisions=(decision_result.decision,) if decision_result.decision is not None else (),
             enrichment_attempts=decision_result.enrichment_attempts,
             action_proposals=decision_result.action_proposals,
             review_requests=tuple(review_requests),
@@ -667,6 +697,7 @@ class ExperimentRunner:
             workflow_version=experiment_input.spec.workflow_version,
             policy_version=experiment_input.spec.policy_version,
             analyst_version=getattr(analyst, "version", "unversioned-analyst"),
+            failure=decision_result.failure,
         )
 
 

@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from soc_demo.api_llm import LlmCostModel, LlmDecisionError, run_api_llm
+from soc_demo.api_llm import LlmCostModel, run_api_llm
 from soc_demo.domain import (
     ArtifactRef,
     CacheMode,
@@ -169,13 +169,15 @@ class ApiLlmTest(unittest.TestCase):
             }
         )
 
-        with self.assertRaisesRegex(LlmDecisionError, "one completed model response"):
-            run_api_llm(
-                make_api_llm_input(),
-                client,
-                MaliciousUrlPolicy(),
-                ScriptedAnalyst({}),
-            )
+        result = run_api_llm(
+            make_api_llm_input(),
+            client,
+            MaliciousUrlPolicy(),
+            ScriptedAnalyst({}),
+        )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failure.code, "invalid_decision")
+        self.assertEqual(result.experiment_run.review_requests, ())
 
 
 if __name__ == "__main__":

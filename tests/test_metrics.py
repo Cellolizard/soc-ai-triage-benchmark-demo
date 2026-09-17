@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import replace
 
@@ -10,7 +11,11 @@ from soc_demo.domain import (
     ActionAttemptStatus,
     ArtifactRef,
     ExpertLabel,
+    to_json,
 )
+from soc_demo.failures import RunFailure
+from soc_demo.metric_records import RunTrace, StageMetrics
+from soc_demo.trace import StageSpan
 from soc_demo.metrics import (
     MetricsError,
     aggregate_metrics,
@@ -34,6 +39,192 @@ EVALUATED_AT = "2026-09-17T12:00:00+00:00"
 
 
 class MetricsTest(unittest.TestCase):
+    def failed_trace(self, duration_known: bool = False) -> RunTrace:
+        result = make_workflow_result()
+        return RunTrace(
+            experiment_run=replace(
+                result.experiment_run,
+                terminal_outcome="failed",
+                action_proposals=(),
+                decisions=(),
+            ),
+            stage_spans=result.stage_spans + (
+                StageSpan("failed-stage", "model", 1095, 0),
+            ),
+            cost=replace(
+                trace_from_triage(result).cost,
+                analyst_cost_usd="0",
+                unknown_charge_count=1,
+            ),
+            failure=RunFailure("failed-stage", "provider_error", "RuntimeError", duration_known),
+        )
+
+    def test_unknown_failed_timings_have_no_latency_samples(self) -> None:
+        metric = calculate_run_metrics(self.failed_trace())
+        self.assertEqual(metric.total_latency_ms, 1095)
+        self.assertEqual(metric.unknown_duration_count, 1)
+
+        aggregate = aggregate_metrics((metric, metric))
+
+        self.assertEqual(aggregate.run_count, 2)
+        self.assertEqual(aggregate.failed_run_count, 2)
+        self.assertEqual(aggregate.unknown_duration_count, 2)
+        self.assertEqual(aggregate.latency_sample_count, 0)
+        self.assertEqual(aggregate.total_latency_ms, 0)
+        self.assertIsNone(aggregate.average_latency_ms)
+        self.assertIsNone(aggregate.p50_latency_ms)
+        self.assertIsNone(aggregate.p95_latency_ms)
+        self.assertIsNone(aggregate.p99_latency_ms)
+        self.assertIsNone(json.loads(to_json(aggregate))["average_latency_ms"])
+
+    def test_mixed_timings_preserve_all_costs_and_operational_counts(self) -> None:
+        partial = calculate_run_metrics(self.failed_trace())
+        complete = replace(
+            calculate_run_metrics(trace_from_triage(make_workflow_result())),
+            total_latency_ms=2000,
+            cost=replace(partial.cost, enrichment_cost_usd="0.03", unknown_charge_count=0),
+        )
+
+        aggregate = aggregate_metrics((complete, partial))
+
+        self.assertEqual(aggregate.run_count, 2)
+        self.assertEqual(aggregate.failed_run_count, 1)
+        self.assertEqual(aggregate.latency_sample_count, 1)
+        self.assertEqual(aggregate.total_latency_ms, 2000)
+        self.assertEqual(aggregate.average_latency_ms, 2000)
+        self.assertEqual(aggregate.p50_latency_ms, 2000)
+        self.assertEqual(aggregate.p95_latency_ms, 2000)
+        self.assertEqual(aggregate.p99_latency_ms, 2000)
+        self.assertEqual(aggregate.total_known_cost_usd, "0.04")
+        self.assertEqual(aggregate.average_known_cost_usd, "0.02")
+        self.assertEqual(aggregate.unknown_charge_count, 1)
+        self.assertEqual(aggregate.enrichment_call_count, 2)
+        self.assertEqual(aggregate.review_request_count, 4)
+
+    def test_known_failed_timing_counts_as_execution_latency(self) -> None:
+        metric = calculate_run_metrics(self.failed_trace(duration_known=True))
+        aggregate = aggregate_metrics((metric,))
+        self.assertEqual(metric.unknown_duration_count, 0)
+        self.assertEqual(aggregate.failed_run_count, 1)
+        self.assertEqual(aggregate.latency_sample_count, 1)
+        self.assertEqual(aggregate.average_latency_ms, 1095)
+
+    def test_serializes_trace_failure(self) -> None:
+        serialized = json.loads(to_json(self.failed_trace()))
+        self.assertEqual(serialized["failure"], {
+            "stage_id": "failed-stage",
+            "code": "provider_error",
+            "exception_type": "RuntimeError",
+            "duration_known": False,
+        })
+
+    def test_rejects_action_trace_after_failed_triage(self) -> None:
+        failed = self.failed_trace()
+        result = replace(
+            make_workflow_result(),
+            experiment_run=failed.experiment_run,
+            stage_spans=failed.stage_spans,
+            status="failed",
+            failure=failed.failure,
+        )
+        action_result = ActionExecutionService().execute(
+            make_spec_for_actions(
+                AllowPolicy(),
+                RecordingSimulator(
+                    [SimulatedActionResult(ActionAttemptStatus.EXECUTED, 10, EffectState.APPLIED)]
+                ),
+            ),
+            make_triage_input(),
+        )
+        with self.assertRaisesRegex(MetricsError, "cannot follow failed triage"):
+            trace_from_action(result, action_result)
+
+    def test_trace_failure_requires_recorded_stage_and_failed_outcome(self) -> None:
+        trace = self.failed_trace()
+        with self.assertRaisesRegex(MetricsError, "recorded stage"):
+            replace(trace, failure=replace(trace.failure, stage_id="missing-stage"))
+        with self.assertRaisesRegex(MetricsError, "failed terminal outcome"):
+            replace(
+                trace, experiment_run=replace(trace.experiment_run, terminal_outcome="completed")
+            )
+        self.assertIsNone(replace(trace, failure=None).failure)
+
+    def test_unknown_stage_has_null_duration_extrema(self) -> None:
+        metric = calculate_run_metrics(self.failed_trace())
+        stage = next(stage for stage in metric.stage_metrics if stage.kind == "model")
+        self.assertEqual(stage.count, 1)
+        self.assertEqual(stage.unknown_duration_count, 1)
+        self.assertEqual(stage.total_duration_ms, 0)
+        self.assertIsNone(stage.minimum_duration_ms)
+        self.assertIsNone(stage.maximum_duration_ms)
+        self.assertIsNone(json.loads(to_json(stage))["minimum_duration_ms"])
+
+    def test_mixed_stage_durations_exclude_only_unknown_failure(self) -> None:
+        trace = self.failed_trace()
+        trace = replace(trace, stage_spans=trace.stage_spans + (
+            StageSpan("known-model", "model", 0, 25),
+        ))
+        metric = calculate_run_metrics(trace)
+        stage = next(stage for stage in metric.stage_metrics if stage.kind == "model")
+        self.assertEqual(stage, StageMetrics("model", 2, 25, 25, 25, 1))
+
+        known = calculate_run_metrics(replace(
+            trace, failure=replace(trace.failure, duration_known=True)
+        ))
+        stage = next(stage for stage in known.stage_metrics if stage.kind == "model")
+        self.assertEqual(stage, StageMetrics("model", 2, 25, 0, 25))
+
+    def test_validates_stage_duration_counts_and_null_extrema(self) -> None:
+        stage = StageMetrics("model", 1, 0, None, None, 1)
+        for changes in (
+            {"unknown_duration_count": -1},
+            {"unknown_duration_count": True},
+            {"unknown_duration_count": 2},
+            {"unknown_duration_count": 0},
+            {"total_duration_ms": 1},
+            {"minimum_duration_ms": 0},
+            {"maximum_duration_ms": 0},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(MetricsError):
+                replace(stage, **changes)
+        known = StageMetrics("model", 1, 25, 25, 25)
+        self.assertEqual(known.unknown_duration_count, 0)
+        for name in ("minimum_duration_ms", "maximum_duration_ms"):
+            with self.subTest(name=name), self.assertRaises(MetricsError):
+                replace(known, **{name: None})
+
+    def test_propagates_triage_failure_to_serialized_trace(self) -> None:
+        failed = self.failed_trace()
+        result = replace(
+            make_workflow_result(),
+            experiment_run=failed.experiment_run,
+            stage_spans=failed.stage_spans,
+            status="failed",
+            failure=failed.failure,
+        )
+        trace = trace_from_triage(result)
+        self.assertEqual(trace.failure, failed.failure)
+        self.assertEqual(json.loads(to_json(trace))["failure"]["duration_known"], False)
+
+    def test_validates_new_metric_fields(self) -> None:
+        metric = calculate_run_metrics(self.failed_trace())
+        for value in (-1, True, 2):
+            with self.subTest(value=value), self.assertRaises(MetricsError):
+                replace(metric, unknown_duration_count=value)
+        aggregate = aggregate_metrics((metric,))
+        for changes in (
+            {"latency_sample_count": True},
+            {"latency_sample_count": 1},
+            {"failed_run_count": 2},
+            {"unknown_duration_count": -1},
+            {"average_latency_ms": 0},
+            {"p50_latency_ms": 0},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(MetricsError):
+                replace(aggregate, **changes)
+        with self.assertRaises(MetricsError):
+            replace(self.failed_trace(), failure="failed")
+
     def test_calculates_workflow_speed_cost_and_review_metrics(self) -> None:
         scenario = make_scenario()
         result = make_workflow_result()
@@ -113,6 +304,10 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(aggregate.p95_latency_ms, 1400)
         self.assertEqual(aggregate.p99_latency_ms, 1400)
         self.assertEqual(aggregate.total_known_cost_usd, "0.04")
+        self.assertEqual(aggregate.latency_sample_count, 4)
+        self.assertEqual(aggregate.failed_run_count, 0)
+        self.assertEqual(aggregate.unknown_duration_count, 0)
+        self.assertEqual(replace(aggregate, latency_sample_count=None).latency_sample_count, 4)
 
     def test_rejects_aggregation_across_arms(self) -> None:
         scenario = make_scenario()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from .domain import ExperimentArm, to_dict
+from .domain import ExperimentArm, SchemaError, to_dict
 from .enrichment_plan import (
     EnrichmentPlanner,
     run_precomputed_enrichment,
@@ -18,17 +18,17 @@ from .experiment import (
     ReviewResolver,
     TriageResult,
 )
+from .failures import RunFailure
 from .llm_decision import (
     LLM_DECISION_RESPONSE_SCHEMA,
     LlmCostModel,
     LlmDecisionError,
-    decimal_string,
     parse_decision,
     timestamp_at,
     validate_model_response,
 )
-from .models import ModelClient, ModelRequest, ModelResponse, ModelResponseStatus
-from .trace import StageSpan
+from .models import ModelClient, ModelRequest, ModelResponseStatus
+from .provider_calls import record_provider_call
 
 
 ApiEnrichmentPlanner = EnrichmentPlanner
@@ -101,56 +101,54 @@ class ApiLlmDecisionComponent:
             response_schema=LLM_DECISION_RESPONSE_SCHEMA,
             tools=(),
         )
-        response = self.model_client.generate(deepcopy(request))
-        validate_model_response(response, request)
-        if response.status is not ModelResponseStatus.COMPLETED:
-            raise LlmDecisionError("API+LLM requires one completed model response")
-        if response.tool_calls:
-            raise LlmDecisionError("API+LLM must not request MCP tools")
-        if response.normalized_output is None:
-            raise LlmDecisionError(
-                "completed API+LLM response must contain structured output"
-            )
-        latency_ms = response.simulated_latency_ms
-        if latency_ms == 0 and response.actual_latency_ms is not None:
-            latency_ms = response.actual_latency_ms
-        stage_spans = list(enrichment.stage_spans)
-        stage_spans.append(
-            StageSpan(
-                stage_id=f"model-{response.response_id}",
-                kind="llm_call",
-                start_offset_ms=enrichment.completion_offset_ms,
-                duration_ms=latency_ms,
-                record_ids=(response.response_id,),
-            )
+        call = record_provider_call(
+            request,
+            self.model_client.generate,
+            lambda response: self.cost_model.cost_for(response.usage),
+            lambda response: validate_model_response(response, request),
+            experiment_input.spec.configuration.mode,
+            enrichment.completion_offset_ms,
         )
-        decision = parse_decision(
-            response.normalized_output,
-            experiment_input.spec.run_id,
-            response,
-            experiment_input.scenario,
-            enrichment.attempts,
-        )
-        model_cost, unknown_model_charges = self.cost_model.cost_for(response.usage)
+        response = call.response
+        failure = call.failure
+        decision = None
+        if failure is None:
+            try:
+                if response.status is not ModelResponseStatus.COMPLETED:
+                    raise LlmDecisionError("API+LLM requires one completed model response")
+                if response.tool_calls:
+                    raise LlmDecisionError("API+LLM must not request MCP tools")
+                if response.normalized_output is None:
+                    raise LlmDecisionError("completed API+LLM response requires structured output")
+                decision = parse_decision(
+                    response.normalized_output,
+                    experiment_input.spec.run_id,
+                    response,
+                    experiment_input.scenario,
+                    enrichment.attempts,
+                )
+            except SchemaError as error:
+                failure = RunFailure(
+                    call.stage_span.stage_id, "invalid_decision", type(error).__name__
+                )
         return DecisionResult(
-            decision=decision.decision,
-            action_proposals=decision.action_proposals,
-            review_specs=decision.review_specs,
+            decision=decision.decision if decision else None,
+            action_proposals=decision.action_proposals if decision else (),
+            review_specs=decision.review_specs if decision else (),
             enrichment_attempts=enrichment.attempts,
-            stage_spans=tuple(stage_spans),
+            stage_spans=enrichment.stage_spans + (call.stage_span,),
             model_requests=(request,),
-            model_responses=(response,),
+            model_responses=(response,) if response else (),
             cost=ExperimentCost(
                 enrichment_cost_usd=enrichment.cost.enrichment_cost_usd,
-                llm_cost_usd=decimal_string(model_cost),
+                llm_cost_usd=call.cost_usd,
                 unknown_charge_count=(
-                    enrichment.cost.unknown_charge_count + int(unknown_model_charges)
+                    enrichment.cost.unknown_charge_count + int(call.unknown_charge)
                 ),
             ),
-            completion_offset_ms=(
-                enrichment.completion_offset_ms + latency_ms
-            ),
+            completion_offset_ms=call.completion_offset_ms,
             component_version=self.version,
+            failure=failure,
         )
 
 

@@ -12,6 +12,7 @@ from .domain import (
     Case,
     EnrichmentAttempt,
     ExperimentArm,
+    SchemaError,
     TypeSafePlacement,
     to_dict,
 )
@@ -26,6 +27,7 @@ from .experiment import (
     ReviewResolver,
     TriageResult,
 )
+from .failures import RunFailure
 from .trace import StageSpan
 from .typesafe import TypeSafeClient, TypeSafeResponse
 from .typesafe_decision import (
@@ -116,36 +118,45 @@ class ApiTypeSafeDecisionComponent:
             call_id="typesafe-primary-decision",
             start_offset_ms=enrichment.completion_offset_ms,
         )
-        policy_result = self.policy.evaluate(
-            TypeSafePolicyContext(
-                case,
-                enrichment.evidence_by_step,
-                typesafe_stage.response,
-            )
-        )
-        validate_policy_evidence(policy_result, case, enrichment.attempts)
-        policy_record_ids = (policy_result.decision.decision_id,) + tuple(
-            proposal.proposal_id for proposal in policy_result.action_proposals
-        )
         stage_spans = list(enrichment.stage_spans)
         stage_spans.append(typesafe_stage.stage_span)
-        stage_spans.append(
-            StageSpan(
-                stage_id="typesafe-policy-evaluation",
-                kind="policy_evaluation",
-                start_offset_ms=typesafe_stage.completion_offset_ms,
-                duration_ms=0,
-                record_ids=policy_record_ids,
+        failure = typesafe_stage.failure
+        policy_result = None
+        if failure is None:
+            try:
+                policy_result = self.policy.evaluate(
+                    TypeSafePolicyContext(
+                        case, enrichment.evidence_by_step, typesafe_stage.response
+                    )
+                )
+                validate_policy_evidence(policy_result, case, enrichment.attempts)
+            except SchemaError as error:
+                policy_result = None
+                failure = RunFailure(
+                    "typesafe-policy-evaluation", "policy_error", type(error).__name__
+                )
+            policy_record_ids = (
+                (policy_result.decision.decision_id,) + tuple(
+                    proposal.proposal_id for proposal in policy_result.action_proposals
+                ) if policy_result else ()
             )
-        )
+            stage_spans.append(
+                StageSpan(
+                    stage_id="typesafe-policy-evaluation",
+                    kind="policy_evaluation",
+                    start_offset_ms=typesafe_stage.completion_offset_ms,
+                    duration_ms=0,
+                    record_ids=policy_record_ids,
+                )
+            )
         return DecisionResult(
-            decision=policy_result.decision,
-            action_proposals=policy_result.action_proposals,
-            review_specs=policy_result.review_specs,
+            decision=policy_result.decision if policy_result else None,
+            action_proposals=policy_result.action_proposals if policy_result else (),
+            review_specs=policy_result.review_specs if policy_result else (),
             enrichment_attempts=enrichment.attempts,
             stage_spans=tuple(stage_spans),
             typesafe_requests=(typesafe_stage.request,),
-            typesafe_responses=(typesafe_stage.response,),
+            typesafe_responses=(typesafe_stage.response,) if typesafe_stage.response else (),
             cost=ExperimentCost(
                 enrichment_cost_usd=enrichment.cost.enrichment_cost_usd,
                 typesafe_cost_usd=typesafe_stage.cost_usd,
@@ -156,6 +167,7 @@ class ApiTypeSafeDecisionComponent:
             ),
             completion_offset_ms=typesafe_stage.completion_offset_ms,
             component_version=self.version,
+            failure=failure,
         )
 
 

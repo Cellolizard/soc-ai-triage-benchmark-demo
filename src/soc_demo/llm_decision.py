@@ -20,7 +20,7 @@ from .domain import (
     Scenario,
 )
 from .errors import WorkflowError
-from .experiment import ReviewSpec, ReviewStep
+from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .models import (
     ModelRequest,
     ModelResponse,
@@ -90,6 +90,9 @@ class ParsedDecision:
     decision: DecisionRecord
     action_proposals: tuple[ActionProposal, ...]
     review_specs: tuple[ReviewSpec, ...]
+
+    def __post_init__(self) -> None:
+        PolicyResult(self.decision, self.action_proposals, self.review_specs)
 
 
 def parse_decision(
