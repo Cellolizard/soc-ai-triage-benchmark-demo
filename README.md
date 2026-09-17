@@ -15,3 +15,18 @@ Standalone, synthetic, Google SecOps-shaped research harness for evaluating wher
 Use [`.env.example`](.env.example) as the environment-variable reference. 
 
 `SOC_DEMO_MODE=mock` is the required safe default. Provider-specific credentials and model identifiers are optional and should be configured only for an explicitly selected experiment arm.
+
+## Run storage
+
+`capture_run` creates a versioned snapshot of synthetic inputs, normalized triage
+results, optional simulated action results, and calculated metrics. Snapshots
+preserve failure records and unknown costs or durations. Raw provider response
+bodies are excluded; normalized model outputs are retained.
+
+`SqliteRunStore` saves, loads, and filters snapshots in an explicitly selected local
+database. Saving identical content under the same run ID has no effect. Saving
+different content under an existing run ID raises `RunConflictError`.
+
+Keep databases under an ignored directory such as `data/`. Snapshots are for
+inspection and comparison, not executable replay. Use only synthetic inputs;
+snapshot capture is not a general-purpose secret filter.
