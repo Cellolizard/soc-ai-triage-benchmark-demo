@@ -142,11 +142,12 @@ class ComparisonValidationTest(unittest.TestCase):
                 altered = changed(snapshot, path, value)
                 self.assert_invalid((paired((self.snapshots[0], altered)),), path.split(".")[-1])
 
-    def test_legacy_snapshots_use_component_review_timing(self):
+    def test_legacy_snapshots_use_default_optional_controls(self):
         legacy = []
         for snapshot in self.snapshots:
             document = snapshot.to_dict()
             del document["experiment_input"]["spec"]["review_timing"]
+            del document["experiment_input"]["decision_contract"]
             legacy.append(RunSnapshot(json.dumps(document)))
         validate_pairs((paired(tuple(legacy)),), self.baseline)
         validate_pairs((paired((legacy[0], self.snapshots[1])),), self.baseline)

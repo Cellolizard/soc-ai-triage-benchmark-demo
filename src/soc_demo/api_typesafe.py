@@ -220,6 +220,8 @@ def _state_for_typesafe(
     }
     if experiment_input.sop_bundle is not None:
         state["sop"] = to_dict(experiment_input.sop_bundle)
+    if experiment_input.decision_contract is not None:
+        state["decision_contract"] = experiment_input.decision_contract.as_input()
     return state
 
 

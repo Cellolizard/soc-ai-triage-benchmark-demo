@@ -88,6 +88,7 @@ def validate_pairs(
                 "spec.review_timing": spec.get("review_timing", []),
                 "experiment_input.scenario": inputs["scenario"],
                 "experiment_input.sop_bundle": inputs["sop_bundle"],
+                "experiment_input.decision_contract": inputs.get("decision_contract"),
                 "triage_result.analyst_version": document["triage_result"]["analyst_version"],
             })
             if controls is not None:

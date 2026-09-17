@@ -189,6 +189,53 @@ outcomes. Missing target fields do not produce guessed identifiers. LLM-only
 continues to choose its own mocked MCP calls; it does not run these layers.
 Record `PHISHING_INVESTIGATION_VERSION` when configuring this planner.
 
+## Decision contracts
+
+An optional `ExperimentInput.decision_contract` defines required assessment
+questions and permitted answers. `CorpusRunFactory` accepts the same field and
+includes the complete contract in configuration hashes and run IDs. Supply the
+same contract to every arm in a paired experiment. Saved snapshots retain its
+definitions; comparisons reject differing contracts. Older snapshots without a
+contract remain readable.
+
+`phishing_decision_contract()` in `soc_demo.phishing_decision` returns the
+`PHISHING_DECISION_VERSION` contract for case-level phishing assessments:
+
+| Question | Permitted answers |
+| --- | --- |
+| Message assessment | `malicious`, `legitimate`, `unwanted`, `undetermined` |
+| Credential exposure | `confirmed`, `suspected`, `not_observed`, `unknown` |
+| Application access exposure | `confirmed`, `suspected`, `not_observed`, `unknown` |
+| Payload execution | `confirmed`, `suspected`, `not_observed`, `unknown` |
+| Financial exposure | `pending`, `sent`, `rejected`, `not_observed`, `unknown` |
+| Instruction verification | `verified`, `failed`, `not_applicable`, `unknown` |
+| Privileged access exposure | `confirmed`, `suspected`, `not_observed`, `unknown` |
+
+Each decision must answer every question exactly once, including when it abstains.
+`not_observed` describes the reviewed scope, not proof of absence or eligibility
+for closure. Unresolved material evidence gaps require the uncertain answer.
+Every non-uncertain judgment needs a citation. References must identify one record
+of the declared type: case, alert, event, entity, or collected enrichment attempt.
+Fixture IDs and uncollected enrichment are not valid citations.
+
+LLM requests include the contract and a corresponding judgment schema. LLM-only
+still receives no precomputed evidence. `ContractQuestionPlanner` in
+`soc_demo.typesafe_decision` asks the same assessment questions as TypeSafe Choice
+questions. A separate decision policy must interpret those answers and construct
+the final judgments, citations, actions, and reviews; assessment questions do not
+validate an LLM proposal's compliance.
+
+The shared runner validates final decisions before simulated review. Invalid
+output records a failed run with no dispatched proposals or reviews and retains
+incurred costs and provider outputs. Malformed LLM proposals stop before TypeSafe
+evaluation. Structural validation adds no modeled decision latency.
+
+The contract validates completeness, vocabulary, and citation identity. It does
+not determine whether evidence supports an answer, interpret the full SOPs, grant
+authority, or produce a target-specific response plan. Response policies and
+expert-label evaluation remain separate. The packaged CLI demo does not select
+this contract.
+
 ## Run storage
 
 `capture_run` creates a versioned snapshot of synthetic inputs, normalized triage

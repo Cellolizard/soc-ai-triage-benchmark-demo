@@ -4,6 +4,7 @@ from dataclasses import fields
 from typing import Any
 
 from .actions import ActionExecutionResult, AuditEvent
+from .decision_contracts import DecisionContract, DecisionQuestion
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -46,6 +47,12 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     scenario = load_scenario(inputs["scenario"])
     validate_scenario_ref(scenario, run.scenario_ref)
     failure = _record(RunFailure, triage["failure"]) if triage["failure"] is not None else None
+    if inputs.get("decision_contract") is not None:
+        contract = _record(DecisionContract, inputs["decision_contract"])
+        for decision in run.decisions:
+            contract.validate(
+                decision, scenario.case, run.enrichment_attempts, run.action_proposals
+            )
     if (triage["status"] == "failed") != (failure is not None):
         raise SchemaError("failed triage requires a failure record")
     spans = _records(StageSpan, triage["stage_spans"])
@@ -75,9 +82,13 @@ def _record(record_type, value):
 
 
 def _require_fields(record_type, value):
-    if not isinstance(value, dict) or set(value) != {
-        field.name for field in fields(record_type) if field.init
-    }:
+    expected = {field.name for field in fields(record_type) if field.init}
+    optional = {"decision_contract"} if record_type is ExperimentInput else set()
+    if (
+        not isinstance(value, dict)
+        or set(value) - expected
+        or (expected - set(value)) - optional
+    ):
         raise SchemaError("saved record fields do not match the snapshot schema")
 
 
@@ -92,6 +103,7 @@ def _records(record_type, values):
 
 
 _CONVERTERS = {
+    DecisionContract: {"questions": lambda value: _records(DecisionQuestion, value)},
     ExperimentRun: {
         "scenario_ref": lambda value: _record(ArtifactRef, value),
         "sop_bundle_ref": lambda value: _record(ArtifactRef, value),

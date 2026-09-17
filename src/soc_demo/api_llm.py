@@ -22,9 +22,9 @@ from .experiment import (
 )
 from .failures import RunFailure
 from .llm_decision import (
-    LLM_DECISION_RESPONSE_SCHEMA,
     LlmCostModel,
     LlmDecisionError,
+    decision_response_schema,
     parse_decision,
     timestamp_at,
     validate_model_response,
@@ -94,6 +94,8 @@ class ApiLlmDecisionComponent:
         }
         if experiment_input.sop_bundle is not None:
             state["sop"] = to_dict(experiment_input.sop_bundle)
+        if experiment_input.decision_contract is not None:
+            state["decision_contract"] = experiment_input.decision_contract.as_input()
         request = ModelRequest(
             run_id=experiment_input.spec.run_id,
             call_id="api-llm-decision",
@@ -105,7 +107,7 @@ class ApiLlmDecisionComponent:
                 enrichment.completion_offset_ms,
             ),
             system_instruction=self.system_instruction,
-            response_schema=LLM_DECISION_RESPONSE_SCHEMA,
+            response_schema=decision_response_schema(experiment_input.decision_contract),
             tools=(),
         )
         call = record_provider_call(
@@ -133,6 +135,7 @@ class ApiLlmDecisionComponent:
                     response,
                     experiment_input.scenario,
                     enrichment.attempts,
+                    contract=experiment_input.decision_contract,
                 )
             except SchemaError as error:
                 failure = RunFailure(

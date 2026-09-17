@@ -20,6 +20,7 @@ from .llm_decision import (
     LLM_DECISION_RESPONSE_SCHEMA,
     LlmCostModel,
     LlmDecisionError,
+    decision_response_schema,
     decimal_string,
     parse_decision,
     timestamp_at,
@@ -91,6 +92,8 @@ class LlmOnlyDecisionComponent:
         base_input = {"case": to_dict(experiment_input.scenario.case)}
         if experiment_input.sop_bundle is not None:
             base_input["sop"] = to_dict(experiment_input.sop_bundle)
+        if experiment_input.decision_contract is not None:
+            base_input["decision_contract"] = experiment_input.decision_contract.as_input()
         tool_results: list[McpToolResult] = []
         model_requests: list[ModelRequest] = []
         model_responses: list[ModelResponse] = []
@@ -117,7 +120,7 @@ class LlmOnlyDecisionComponent:
                 input=_model_input(base_input, tool_results, response),
                 requested_at=timestamp_at(experiment_input.spec.started_at, elapsed_ms),
                 system_instruction=self.system_instruction,
-                response_schema=LLM_ONLY_RESPONSE_SCHEMA,
+                response_schema=decision_response_schema(experiment_input.decision_contract),
                 tools=server.model_tools(),
             )
             call = record_provider_call(
@@ -183,6 +186,7 @@ class LlmOnlyDecisionComponent:
                     response,
                     experiment_input.scenario,
                     tuple(server.history),
+                    contract=experiment_input.decision_contract,
                 )
             except SchemaError as error:
                 failure = RunFailure(

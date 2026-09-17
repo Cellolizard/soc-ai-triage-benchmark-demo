@@ -9,12 +9,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
+from .decision_contracts import DecisionContract
 from .errors import WorkflowError
 from .experiment import ExperimentInput
 from .failures import RunFailure
 from .provider_calls import record_provider_call
 from .trace import StageSpan
 from .typesafe import (
+    ChoiceQuestion,
     TypeSafeClient,
     TypeSafeError,
     TypeSafeQuestion,
@@ -30,6 +32,27 @@ class TypeSafeQuestionPlanner(Protocol):
 
     def plan(self, state: Mapping[str, Any]) -> Mapping[str, TypeSafeQuestion]:
         """Return the typed questions to evaluate against the state."""
+
+
+class ContractQuestionPlanner:
+    """Ask the contract's assessment questions as TypeSafe choices."""
+
+    def __init__(self, contract: DecisionContract) -> None:
+        if not isinstance(contract, DecisionContract):
+            raise WorkflowError("contract must be a DecisionContract value")
+        self.contract = deepcopy(contract)
+
+    def plan(self, state: Mapping[str, Any]) -> Mapping[str, TypeSafeQuestion]:
+        """Assess the supplied evidence, not a candidate's compliance or authority."""
+        if state.get("decision_contract") != self.contract.as_input():
+            raise WorkflowError("question planner must match the input decision contract")
+        return {
+            question.question_id: ChoiceQuestion(
+                instructions=f"{self.contract.instructions}\n\n{question.prompt}",
+                criteria=question.choices,
+            )
+            for question in self.contract.questions
+        }
 
 
 @dataclass(frozen=True, slots=True)

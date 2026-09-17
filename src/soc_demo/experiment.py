@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Protocol
 
+from .decision_contracts import DecisionContract, DecisionContractError
 from .domain import (
     ActionProposal,
     AnalystTier,
@@ -334,12 +336,17 @@ class ExperimentInput:
     spec: ExperimentSpec
     scenario: Scenario
     sop_bundle: ResolvedSopBundle | None = None
+    decision_contract: DecisionContract | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.spec, ExperimentSpec):
             raise WorkflowError("spec must be an ExperimentSpec value")
         if not isinstance(self.scenario, Scenario):
             raise WorkflowError("scenario must be a Scenario value")
+        if self.decision_contract is not None:
+            if not isinstance(self.decision_contract, DecisionContract):
+                raise WorkflowError("decision_contract must be a DecisionContract value")
+            object.__setattr__(self, "decision_contract", deepcopy(self.decision_contract))
         validate_scenario_ref(self.scenario, self.spec.scenario_ref)
         if self.scenario.sop_bundle_ref != self.spec.sop_bundle_ref:
             raise WorkflowError("sop_bundle_ref does not match the scenario")
@@ -581,6 +588,25 @@ class ExperimentRunner:
         decision_result = component.decide(experiment_input)
         if not isinstance(decision_result, DecisionResult):
             raise WorkflowError("component.decide must return a DecisionResult value")
+        contract = experiment_input.decision_contract
+        if contract is not None and decision_result.failure is None:
+            span = StageSpan(
+                "decision-contract-validation", "decision_validation",
+                decision_result.completion_offset_ms, 0,
+            )
+            decision_result = replace(
+                decision_result, stage_spans=decision_result.stage_spans + (span,)
+            )
+            try:
+                contract.validate(
+                    decision_result.decision, experiment_input.scenario.case,
+                    decision_result.enrichment_attempts, decision_result.action_proposals,
+                )
+            except DecisionContractError as error:
+                decision_result = replace(
+                    decision_result, decision=None, action_proposals=(), review_specs=(),
+                    failure=RunFailure(span.stage_id, "invalid_decision", type(error).__name__),
+                )
 
         review_requests: list[ReviewRequest] = []
         review_bindings: list[ReviewBinding] = []

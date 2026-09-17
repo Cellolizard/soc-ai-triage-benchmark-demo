@@ -22,6 +22,7 @@ from soc_demo.domain import (
 )
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment import DecisionResult, ReviewSpec, ReviewStep, ScriptedResolution
+from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.run_capture import capture_run
 from soc_demo.scenario_corpus import load_scenario_corpus, scenario_reference
 from soc_demo.scenario_execution import CorpusExperimentRunner
@@ -127,6 +128,7 @@ class CorpusConfigurationTest(unittest.TestCase):
                 replace(rate, annual_loaded_cost_usd="208000") for rate in cost_model.rates
             ))},
             {"analyst_responses": {entry.scenario.scenario_id: {} for entry in self.entries}},
+            {"decision_contract": phishing_decision_contract()},
         )
         for change in changes:
             with self.subTest(field=next(iter(change))):
@@ -146,6 +148,25 @@ class CorpusConfigurationTest(unittest.TestCase):
         self.assertTrue(fresh.scenario.enrichment_fixtures[0].response)
         self.assertTrue(fresh.spec.configuration.settings["corpus_execution"]["analyst_responses"])
         self.assertEqual(fresh.spec.run_id, original.spec.run_id)
+
+        contract = phishing_decision_contract()
+        contracted = replace(self.factory, decision_contract=contract)
+        first = contracted(self.entries[0])
+        contract.questions[0].choices.clear()
+        first.decision_contract.questions[0].choices.clear()
+        second = contracted(self.entries[0])
+        self.assertTrue(second.decision_contract.questions[0].choices)
+        self.assertEqual(first.spec.run_id, second.spec.run_id)
+        changed_question = replace(
+            second.decision_contract.questions[0], prompt="Assess the preserved message."
+        )
+        changed_contract = replace(
+            second.decision_contract,
+            questions=(changed_question, *second.decision_contract.questions[1:]),
+        )
+        changed_input = replace(contracted, decision_contract=changed_contract)(self.entries[0])
+        self.assertNotEqual(second.spec.configuration_ref, changed_input.spec.configuration_ref)
+        self.assertNotEqual(second.spec.run_id, changed_input.spec.run_id)
 
     def test_recorded_reviews_drive_metrics_and_remain_comparable_after_storage(self):
         catalog = SopBundleCatalog((load_sop_markdown_bundle_file(

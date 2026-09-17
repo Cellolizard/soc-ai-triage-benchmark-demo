@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .decision_contracts import DecisionContract
 from .domain import (
     ActionProposal,
     ActionRisk,
@@ -95,12 +97,22 @@ class ParsedDecision:
         PolicyResult(self.decision, self.action_proposals, self.review_specs)
 
 
+def decision_response_schema(contract: DecisionContract | None) -> dict[str, Any]:
+    """Return the model schema with any declared judgment contract applied."""
+    schema = deepcopy(LLM_DECISION_RESPONSE_SCHEMA)
+    if contract is not None:
+        schema["properties"]["judgments"] = contract.judgments_schema()
+    return schema
+
+
 def parse_decision(
     normalized_output: NormalizedJsonOutput,
     run_id: str,
     response: ModelResponse,
     scenario: Scenario,
     enrichment_attempts: tuple[EnrichmentAttempt, ...],
+    *,
+    contract: DecisionContract | None = None,
 ) -> ParsedDecision:
     """Parse and validate one model decision against available evidence."""
     if not isinstance(normalized_output, NormalizedJsonOutput):
@@ -125,6 +137,8 @@ def parse_decision(
         escalated=_require_bool(value.get("escalated"), "escalated"),
     )
     _validate_decision_evidence(scenario, decision, proposals, enrichment_attempts)
+    if contract is not None:
+        contract.validate(decision, scenario.case, enrichment_attempts, proposals)
     proposal_ids = {proposal.proposal_id for proposal in proposals}
     for review in reviews:
         if not set(review.proposal_ids).issubset(proposal_ids):

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .api_contracts import WorkflowSpec
+from .decision_contracts import DecisionContract
 from .domain import (
     AnalystTier,
     ArtifactRef,
@@ -60,6 +61,7 @@ class CorpusRunFactory:
     policy_latency_ms: int
     cache_latency_ms: int
     cache_seeds: Mapping[str, tuple[EnrichmentAttempt, ...]] = field(default_factory=dict)
+    decision_contract: DecisionContract | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -86,6 +88,10 @@ class CorpusRunFactory:
             raise WorkflowError(f"settings must not contain the reserved key {_SETTINGS_KEY}")
         if not isinstance(self.analyst_cost_model, AnalystCostModel):
             raise WorkflowError("analyst_cost_model must be an AnalystCostModel value")
+        if self.decision_contract is not None:
+            if not isinstance(self.decision_contract, DecisionContract):
+                raise WorkflowError("decision_contract must be a DecisionContract value")
+            object.__setattr__(self, "decision_contract", deepcopy(self.decision_contract))
         try:
             timings = tuple(self.review_timing)
         except TypeError as error:
@@ -179,6 +185,8 @@ class CorpusRunFactory:
         }
         if configuration.arm is ExperimentArm.API_ONLY:
             controls["policy_latency_ms"] = self.policy_latency_ms
+        if self.decision_contract is not None:
+            controls["decision_contract"] = self.decision_contract.as_input()
         configuration_ref = ArtifactRef(
             configuration.configuration_id, self.configuration_version, _fingerprint(controls)
         )
@@ -213,7 +221,9 @@ class CorpusRunFactory:
             review_timing=self.review_timing,
             **arm_fields,
         )
-        return ExperimentInput(spec, deepcopy(entry.scenario))
+        return ExperimentInput(
+            spec, deepcopy(entry.scenario), decision_contract=self.decision_contract
+        )
 
     @staticmethod
     def analyst_for(experiment_input: ExperimentInput) -> ScriptedAnalyst:
