@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .decision_contracts import validate_evidence_references
 from .domain import Case, EnrichmentAttempt, EvidenceRef, ExperimentArm, RunMode
 from .errors import WorkflowError
 from .experiment import ExperimentSpec, PolicyResult, _require_timestamp
@@ -73,6 +74,9 @@ def validate_policy_evidence(
     """Validate policy evidence references against the available records."""
     if not isinstance(result, PolicyResult):
         raise WorkflowError("policy evaluation must return a PolicyResult value")
+    attempts = tuple(attempts)
+    if any(judgment.event_findings for judgment in result.decision.judgments):
+        validate_evidence_references(result.decision, case, attempts, result.action_proposals)
     known_ids = {case.case_id}
     known_ids.update(alert.alert_id for alert in case.alerts)
     known_ids.update(event.event_id for event in case.events)

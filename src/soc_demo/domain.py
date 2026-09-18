@@ -853,6 +853,33 @@ class EvidenceRef:
 
 
 @dataclass(frozen=True, slots=True)
+class EventFinding:
+    """Record an assessment bound to one source event's complete content."""
+
+    event_id: str
+    source_namespace: str
+    content_hash: str
+    value: str
+    reason: str
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.event_id, "event_id")
+        _require_id(self.source_namespace, "source_namespace")
+        if (
+            not isinstance(self.content_hash, str) or len(self.content_hash) != 64
+            or any(character not in "0123456789abcdef" for character in self.content_hash)
+        ):
+            raise SchemaError("content_hash must be a lowercase SHA-256 digest")
+        _require_text(self.value, "value")
+        _require_text(self.reason, "reason")
+        if not isinstance(self.evidence_refs, tuple) or any(
+            not isinstance(ref, EvidenceRef) for ref in self.evidence_refs
+        ):
+            raise SchemaError("finding evidence_refs must be a tuple of EvidenceRef values")
+
+
+@dataclass(frozen=True, slots=True)
 class Judgment:
     judgment_id: str
     question_id: str
@@ -862,6 +889,7 @@ class Judgment:
     confidence: float | None = None
     probabilities: Mapping[str, float] = field(default_factory=dict)
     evidence_refs: tuple[EvidenceRef, ...] = ()
+    event_findings: tuple[EventFinding, ...] = ()
 
     def __post_init__(self) -> None:
         _require_id(self.judgment_id, "judgment_id")
@@ -877,6 +905,20 @@ class Judgment:
             _require_probability(probability, f"probability for {label}")
         if sum(self.probabilities.values()) > 1.000001:
             raise SchemaError("probabilities must not sum to more than 1")
+        if not isinstance(self.event_findings, tuple) or any(
+            not isinstance(finding, EventFinding) for finding in self.event_findings
+        ):
+            raise SchemaError("event_findings must be a tuple of EventFinding values")
+        _require_unique(
+            tuple((finding.source_namespace, finding.event_id) for finding in self.event_findings),
+            "event finding subjects",
+        )
+        # Shared chronology checks inspect the parent judgment's citations.
+        if any(
+            ref not in self.evidence_refs
+            for finding in self.event_findings for ref in finding.evidence_refs
+        ):
+            raise SchemaError("finding evidence_refs must be included in judgment evidence_refs")
 
 
 @dataclass(frozen=True, slots=True)

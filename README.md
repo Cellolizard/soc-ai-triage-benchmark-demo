@@ -249,6 +249,7 @@ the normalized case and collected enrichment, not scenario IDs or expert labels.
 | Credential submission linked to an earlier received message | Suspected credential exposure |
 | Attachment opening linked to a received message and a subsequent suspicious process on the same identified device | Suspected payload execution, not confirmed attribution |
 | An instruction linked to a payment with fresh, consistent Treasury evidence | Pending, sent, or rejected financial exposure |
+| An exact instruction with a qualified, attributable sign-off | Verified or unauthorized instruction; case confirmation also requires reviewed scope |
 
 Message and device correlations require matching source namespaces and explicit
 identifiers. Case membership alone is insufficient. Normalized event types are
@@ -264,8 +265,8 @@ regressions, unsupported state events, or missing instruction links remain
 unresolved. Multiple payments require consistent assessment categories; mixed
 states return `unknown`, not an inferred worst-case category.
 
-Version 1 has no classification rules for message intent, application-access
-exposure, instruction verification, or privileged-access exposure. Those questions
+The policy has no classification rules for message intent, application-access
+exposure, or privileged-access exposure. Those questions
 retain their uncertain answers. The policy never infers `not_observed` or
 `not_applicable` from absent evidence. Any `unknown`, `undetermined`, or
 `suspected` answer triggers an evidence-specific Tier 2 review under `PH-ID-07`.
@@ -275,7 +276,7 @@ Review disposition does not replace the recorded assessment or establish closure
 Construction requires a resolved SOP bundle containing `PH-ID-07`, an explicit
 Tier 2 `ReviewStep`, and `payment_max_age_ms`. The maximum age is an experiment
 parameter, not a bank policy threshold. Record it in configuration settings and
-pin `PHISHING_ASSESSMENT_VERSION` as the policy version. Supply
+pin the constructed policy's `version` as the policy version. Supply
 `phishing_decision_contract()` as `ExperimentInput.decision_contract` and record
 the default and investigation planner configuration as usual.
 
@@ -285,6 +286,49 @@ assessment calls must supply it explicitly. Review queue time, active handling,
 and loaded Tier 2 labor cost use the existing shared review engine and experiment
 timing controls. The policy proposes no response actions and grants no authority.
 The packaged CLI demo remains separate; corpus execution uses the Python API.
+
+### Recorded instruction verification
+
+Pass an `InstructionVerificationPolicy` from `soc_demo.instruction_verification`
+as `instruction_verification` when constructing `PhishingAssessmentPolicy`.
+Configure accepted record-source namespaces, scope-reviewer identities, and
+`InstructionAuthorityScope` entries. Each scope matches an instruction's source
+namespace, event type, and `relationship_id`; it specifies eligible signers,
+required material-term fields, an authority-source record, and validity bounds.
+Required terms must be nonempty strings in the normalized instruction payload.
+No audit source or business authority is inferred from a job title or SOC tier.
+
+Store `to_dict(verification_policy)` in the run configuration settings. The
+assessment policy version includes its configuration hash. Without this policy,
+instruction findings remain `unknown`.
+
+`RecordedAttestation` in `soc_demo.attestations` preserves the source record,
+signer, scope, exact subject, statement, timestamps, and supporting records.
+Use the claim `business_instruction_authorized` for confirmation or denial of
+organizational authorization of the instruction's exact terms. A denial of email
+authorship is a different claim. Supply the serialized record under `attestation`
+in either a `recorded_attestation` event's payload or a completed verification
+task's observation. A direct event's namespace must match the approved record
+source. Signing must occur at or after the instruction, and observation must occur
+no later than delivery.
+The policy relies on the record's identity attribution; it does not reauthenticate
+the signer or treat a phone call alone as verification.
+
+A case-level `verified` answer also requires an `instruction_scope_reviewed`
+event from an accepted audit source. Its payload contains `record` (an
+`AuditRecordRef`), `reviewer_id`, `reviewed_at`, and `instruction_subjects` (a list
+of serialized `subject_from_event` bindings). The review must cover the exact
+visible instruction set and follow those instructions. Conflicting review records
+leave scope unresolved. Missing scope evidence
+remains a review gap; the acquisition planner does not manufacture or request it.
+
+Each instruction retains an `EventFinding` under its parent judgment. A conclusive
+denial makes the case summary `failed` without resolving other instructions.
+Conflicting or withdrawn sign-offs leave the affected instruction `unknown`.
+Collection errors and timeouts are not denials. The policy never derives
+`not_applicable` from an empty instruction set. Recorded confirmation is optional
+evidence for procedures that require it, not a universal gate on technical findings.
+It does not authorize financial release or other response actions.
 
 ## Human evidence tasks
 
@@ -377,19 +421,20 @@ does not automatically refresh payment state or enrich newly visible entities.
 
 `PhishingInstructionPlanner` in `soc_demo.phishing_acquisition` requires `PH-ID-03`
 and `BF-ID-03`, an explicit requester ID, and a verification timeout. For unresolved
-instruction assessments, it selects visible `beneficiary_change_request` and
+per-instruction assessments, it selects visible `beneficiary_change_request` and
 `payment_instruction_sent` events in source/ID order. Configure private scripts
 with task type `verify_payment_instruction` and subjects from
 `subject_from_event`. Each instruction version gets one attempt. Any terminal
 task outcome suppresses automatic repetition; a different instruction or changed
-content remains eligible. Cases without these instruction events request no task.
+content remains eligible. Already resolved instruction versions are skipped even
+when the case summary remains uncertain. A case-level denial does not suppress
+acquisition for unresolved instructions. Cases without these events request no task.
 
 Acquisition turns publish no provisional decisions or reviews. After acquisition,
-the final assessment enters the shared Tier 2 review process. Instruction
-verification remains `unknown` under the current assessment rules, even if a
-scripted observation claims success. Collected observations remain in the runtime
-case and investigation trace for inspection; they do not supply an authentication
-policy. Other findings, such as credential exposure, remain independent.
+the final assessment enters the shared Tier 2 review process. Recorded instruction
+findings require the configured verification policy; a scripted success claim
+alone remains insufficient. Collected observations remain in the runtime case and
+investigation trace. Other findings, such as credential exposure, remain independent.
 
 Completed enrichment survives a later planner or policy failure. Invalid future
 observations stop execution before further planning or assessment; their receipts

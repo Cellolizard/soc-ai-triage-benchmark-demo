@@ -8,13 +8,12 @@ from .api_contracts import PolicyContext
 from .errors import WorkflowError
 from .experiment import PolicyResult
 from .human_tasks import _duration, _identifier, subject_from_event
+from .instruction_verification import INSTRUCTION_EVENTS, INSTRUCTION_VERIFICATION_TASK
 from .investigation import HumanTaskIntent, HumanTaskUpdate
 from .sops import ResolvedSopBundle
 
 
-PHISHING_ACQUISITION_VERSION = "phishing-acquisition-v1"
-INSTRUCTION_VERIFICATION_TASK = "verify_payment_instruction"
-_INSTRUCTION_EVENTS = {"beneficiary_change_request", "payment_instruction_sent"}
+PHISHING_ACQUISITION_VERSION = "phishing-acquisition-v2"
 
 
 class PhishingInstructionPlanner:
@@ -53,25 +52,29 @@ class PhishingInstructionPlanner:
                     if item.question_id == "instruction_verification"]
         if len(findings) != 1:
             raise WorkflowError("acquisition requires one instruction assessment")
-        if findings[0].value != "unknown":
-            return None
+        assessed = {(item.source_namespace, item.event_id, item.content_hash): item.value
+                    for item in findings[0].event_findings}
         now = datetime.fromisoformat(context.logical_time.replace("Z", "+00:00"))
         completed = {task.request_id for task in completed_tasks}
         for event in sorted(context.case.events, key=lambda item: (item.source_namespace,
                                                                  item.event_id)):
-            if event.event_type not in _INSTRUCTION_EVENTS:
+            if event.event_type not in INSTRUCTION_EVENTS:
                 continue
             if datetime.fromisoformat(event.occurred_at.replace("Z", "+00:00")) > now:
                 continue
             subject = subject_from_event(event)
+            if assessed.get((subject.source_namespace, subject.record_id, subject.content_hash)) in {
+                "verified", "failed",
+            }:
+                continue
             request_id = f"verify-instruction-{subject.content_hash}"
             if request_id in completed:
                 continue
             return HumanTaskIntent(
                 request_id, INSTRUCTION_VERIFICATION_TASK, subject, self.requester_id,
                 self.timeout_ms,
-                "PH-ID-03 and BF-ID-03: obtain independently authenticated evidence about "
-                "the exact instruction using established contact records, "
-                "not the suspect reply path.",
+                "PH-ID-03 and BF-ID-03: obtain an attributable sign-off for the exact "
+                "instruction from an approved system of record, using established "
+                "business authority rather than the suspect reply path.",
             )
         return None

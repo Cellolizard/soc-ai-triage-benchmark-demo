@@ -8,9 +8,15 @@ from pathlib import Path
 from fault_support import make_harness
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.comparison_validation import validate_pairs
-from soc_demo.decision_contracts import DecisionContractError
-from soc_demo.domain import DecisionRecord, EvidenceRef, ExperimentArm, Judgment, to_dict
+from soc_demo.api_contracts import validate_policy_evidence
+from soc_demo.decision_contracts import DecisionContractError, validate_evidence_references
+from soc_demo.domain import (
+    DecisionRecord, EventFinding, EvidenceRef, ExperimentArm, Judgment, SchemaError, to_dict,
+)
 from soc_demo.errors import WorkflowError
+from soc_demo.experiment import DecisionResult
+from soc_demo.human_tasks import subject_from_event
+from soc_demo.investigation_runner import _validate_citation_times
 from soc_demo.models import NormalizedJsonOutput
 from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.run_capture import capture_run
@@ -48,6 +54,98 @@ def set_judgments(harness, judgments):
 
 
 class DecisionContractTest(unittest.TestCase):
+    def test_event_findings_keep_subjects_unique_and_citations_visible(self):
+        event = make_scenario().case.events[0]
+        finding = EventFinding(
+            event.event_id, event.source_namespace, subject_from_event(event).content_hash,
+            "uncertain", "The available evidence is inconclusive.",
+        )
+        judgment = Judgment("finding", "question", "uncertain", "policy", TIMESTAMP)
+        with self.assertRaises(SchemaError):
+            replace(judgment, event_findings=(finding, finding))
+        ref = EvidenceRef("enrichment", "future-attempt")
+        with self.assertRaisesRegex(SchemaError, "included in judgment"):
+            replace(judgment, event_findings=(replace(finding, evidence_refs=(ref,)),))
+        replace(judgment, event_findings=(
+            finding, replace(finding, source_namespace="other-source"),
+        ))
+
+    def test_findings_validate_vocabulary_citations_and_complete_event_binding(self):
+        case = make_scenario().case
+        event = case.events[0]
+        contract = phishing_decision_contract()
+        judgments = uncertain_judgments(contract)
+        ref = EvidenceRef("event", event.event_id)
+        finding = EventFinding(
+            event.event_id, event.source_namespace, subject_from_event(event).content_hash,
+            "malicious", "The policy assessed this event.", (ref,),
+        )
+        judgment = replace(judgments[0], evidence_refs=(ref,), event_findings=(finding,))
+        decision = DecisionRecord("decision", "policy", TIMESTAMP,
+                                  judgments=(judgment, *judgments[1:]))
+        contract.validate(decision, case, ())
+        future_event = replace(event, occurred_at="2099-01-01T00:00:00+00:00")
+        future_finding = replace(finding, content_hash=subject_from_event(future_event).content_hash)
+        with self.assertRaisesRegex(DecisionContractError, "available before assessment"):
+            contract.validate(replace(decision, judgments=(
+                replace(judgment, event_findings=(future_finding,)), *judgments[1:],
+            )), replace(case, events=(future_event, *case.events[1:])), ())
+        for changes in (
+            {"value": "not-an-answer"}, {"evidence_refs": ()},
+            {"event_id": "missing"}, {"source_namespace": "other-source"},
+            {"content_hash": "0" * 64},
+            {"evidence_refs": (EvidenceRef("entity", event.event_id),)},
+            {"evidence_refs": (EvidenceRef("enrichment", "missing"),)},
+        ):
+            altered = replace(finding, **changes)
+            altered_judgment = replace(judgment, event_findings=(altered,),
+                                       evidence_refs=altered.evidence_refs)
+            with self.subTest(changes=changes), self.assertRaises(DecisionContractError):
+                contract.validate(replace(decision, judgments=(
+                    altered_judgment, *judgments[1:],
+                )), case, ())
+        uncertain = replace(finding, value=contract.questions[0].uncertain_value, evidence_refs=())
+        decision = replace(decision, judgments=(replace(
+            judgment, evidence_refs=(), event_findings=(uncertain,),
+        ), *judgments[1:]))
+        contract.validate(decision, case, ())
+        for changed_case in (
+            replace(case, events=(replace(event, payload={"changed": True}), *case.events[1:])),
+            replace(case, events=(*case.events, replace(event, source_namespace="other-source"))),
+        ):
+            with self.subTest(case=changed_case), self.assertRaises(DecisionContractError):
+                validate_evidence_references(decision, changed_case, ())
+
+    def test_policy_findings_bind_to_events_without_a_decision_contract(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        event = harness.experiment_input.scenario.case.events[0]
+        finding = EventFinding(event.event_id, event.source_namespace, "0" * 64,
+                               "uncertain", "The available evidence is inconclusive.")
+        judgment = Judgment("finding", "question", "uncertain", "policy", TIMESTAMP,
+                            event_findings=(finding,))
+        result = replace(harness.policy.result, decision=replace(
+            harness.policy.result.decision, judgments=(judgment,),
+        ))
+        with self.assertRaisesRegex(DecisionContractError, "bind to one available event"):
+            validate_policy_evidence(result, harness.experiment_input.scenario.case, iter(()))
+
+    def test_finding_enrichment_citations_obey_parent_judgment_chronology(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        attempt = harness.run().experiment_run.enrichment_attempts[0]
+        event = harness.experiment_input.scenario.case.events[0]
+        ref = EvidenceRef("enrichment", attempt.attempt_id)
+        finding = EventFinding(
+            event.event_id, event.source_namespace, subject_from_event(event).content_hash,
+            "malicious", "The policy assessed this event.", (ref,),
+        )
+        judgment = Judgment("finding", "question", "malicious", "policy", attempt.attempted_at,
+                            evidence_refs=(ref,), event_findings=(finding,))
+        decision = DecisionRecord("decision", "policy", TIMESTAMP, judgments=(judgment,))
+        result = DecisionResult(decision, enrichment_attempts=(attempt,))
+        validate_evidence_references(decision, harness.experiment_input.scenario.case, (attempt,))
+        with self.assertRaisesRegex(DecisionContractError, "available before the finding"):
+            _validate_citation_times(result)
+
     def test_validation_checks_completeness_answer_domains_and_typed_evidence_identity(self):
         scenario = make_scenario()
         contract = phishing_decision_contract()

@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from soc_demo.api_investigation import API_INVESTIGATION_VERSION, ApiOnlyInvestigationComponent
-from soc_demo.domain import AnalystTier, EnrichmentFixture, Event, EvidenceStatus, ReviewOutcome
+from soc_demo.attestations import AttestationResponse
+from soc_demo.domain import AnalystTier, EnrichmentFixture, Event, EvidenceStatus, ReviewOutcome, to_dict
 from soc_demo.enrichment_plan import InvestigationLayer
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment import ExperimentInput, ExperimentRunner, ReviewStep, ScriptedAnalyst
@@ -27,6 +28,7 @@ from soc_demo.scenarios import scenario_fingerprint
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
 from soc_demo.sops import SopBundleCatalog
 from test_human_tasks import at
+from test_instruction_verification import scope_review, signoff, verification_policy
 from test_workflow import make_scenario, make_spec
 
 
@@ -131,6 +133,70 @@ class ApiInvestigationTest(unittest.TestCase):
                 ReviewOutcome.ESCALATED, "continue_investigation",
             ),
         }), investigation=config)
+
+    def test_recorded_signoffs_drive_continuation_without_hiding_other_instructions(self):
+        for first_response, second_status, expected in (
+            (AttestationResponse.CONFIRMED, HumanTaskStatus.COMPLETED, "verified"),
+            (AttestationResponse.DENIED, HumanTaskStatus.COMPLETED, "failed"),
+            (AttestationResponse.DENIED, HumanTaskStatus.NO_RESPONSE, "failed"),
+        ):
+            with self.subTest(first=first_response, second=second_status):
+                inputs, config, _, planner, layers, _ = self.setup_run(future=True)
+                events = tuple(replace(event, payload={
+                    **event.payload, "relationship_id": "supplier-42", "beneficiary": "account-1",
+                    "amount": "1000", "currency": "USD",
+                }) if event.event_type == "payment_instruction_sent" else event
+                    for event in inputs.scenario.case.events)
+                instructions = tuple(event for event in events
+                                     if event.event_type == "payment_instruction_sent")
+                scenario = replace(inputs.scenario, case=replace(
+                    inputs.scenario.case, events=(*events, scope_review(instructions, 610)),
+                ))
+                policy = RecordingAssessment(
+                    self.resolved, review_step=ReviewStep(AnalystTier.TIER_2, 7, 30),
+                    payment_max_age_ms=2000, instruction_verification=verification_policy(),
+                )
+                configuration = replace(inputs.spec.configuration, settings={
+                    **inputs.spec.configuration.settings,
+                    "instruction_verification": to_dict(policy.instruction_verification),
+                })
+                inputs = replace(inputs, scenario=scenario, spec=replace(
+                    inputs.spec, policy_version=policy.version, configuration=configuration,
+                    scenario_ref=replace(inputs.spec.scenario_ref,
+                                         content_hash=scenario_fingerprint(scenario)),
+                ))
+                scripts = tuple(replace(
+                    script, subject=subject_from_event(event),
+                    outcome=HumanTaskStatus.COMPLETED if index == 0 else second_status,
+                    observation={"attestation": to_dict(signoff(
+                        event, first_response if index == 0 else AttestationResponse.CONFIRMED,
+                        record_id=f"signoff-{index}",
+                    ))} if index == 0 or second_status is HumanTaskStatus.COMPLETED else None,
+                ) for index, (script, event) in enumerate(zip(config.scripts, instructions)))
+                config = replace(config, scripts=scripts)
+                component = RecordingComponent(inputs, policy, planner, investigation_layers=layers)
+                result = self.run_component(inputs, config, component)
+                self.assertIsNone(result.failure)
+                self.assertEqual(len(result.investigation.task_results), 2)
+                self.assertEqual(len(result.experiment_run.enrichment_attempts), 3)
+                self.assertEqual(findings(policy.assessments[1])["instruction_verification"],
+                                 "failed" if first_response is AttestationResponse.DENIED
+                                 else "unknown")
+                judgment = next(item for item in result.experiment_run.decisions[0].judgments
+                                if item.question_id == "instruction_verification")
+                self.assertEqual(judgment.value, expected)
+                self.assertEqual([item.value for item in judgment.event_findings], [
+                    "failed" if first_response is AttestationResponse.DENIED else "verified",
+                    "verified" if second_status is HumanTaskStatus.COMPLETED else "unknown",
+                ])
+                reason = result.experiment_run.review_requests[0].reason
+                self.assertEqual("instruction_verification:" in reason,
+                                 second_status is not HumanTaskStatus.COMPLETED)
+                self.assertEqual(result.experiment_run.action_proposals, ())
+                self.assertIsNone(planner.plan(policy.contexts[-1], policy.assessments[-1],
+                                               component.contexts[-1].task_updates))
+                if second_status is HumanTaskStatus.COMPLETED:
+                    self.assertIsNone(planner.plan(policy.contexts[-1], policy.assessments[-1], ()))
 
     def test_phishing_reassesses_freshness_without_requerying_or_granting_authority(self):
         for max_age, financial in ((605, "pending"), (604, "unknown")):

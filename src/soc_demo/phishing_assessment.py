@@ -14,11 +14,14 @@ from .domain import (
 from .enrichment_plan import EnrichmentStep
 from .errors import WorkflowError
 from .experiment import PolicyResult, ReviewSpec, ReviewStep
+from .instruction_verification import (
+    InstructionVerificationPolicy, assess_instruction_verification,
+)
 from .phishing_decision import phishing_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
 
 
-PHISHING_ASSESSMENT_VERSION = "phishing-assessment-v1"
+PHISHING_ASSESSMENT_VERSION = "phishing-assessment-v2"
 _PAYMENT_EVENT_STATES = {
     "payment_requested": "requested", "payment_prepared": "prepared",
     "payment_approved": "approved", "payment_queued": "queued", "payment_sent": "sent",
@@ -35,7 +38,7 @@ _REVIEW_EVIDENCE = {
     "application_access_exposure": "Link grants and tokens to the user and verify authorization.",
     "payload_execution": "Correlate the artifact with device and process-lineage evidence.",
     "financial_exposure": "Link each instruction to a payment and obtain current Treasury state.",
-    "instruction_verification": "Independently authenticate the exact business instruction.",
+    "instruction_verification": "Obtain scoped recorded sign-offs and confirm reviewed scope.",
     "privileged_access_exposure": "Link exposed access to its principal, privileges, and services.",
 }
 
@@ -56,6 +59,7 @@ class PhishingAssessmentPolicy:
         *,
         review_step: ReviewStep,
         payment_max_age_ms: int,
+        instruction_verification: InstructionVerificationPolicy | None = None,
     ) -> None:
         if not isinstance(resolved_sop, ResolvedSopBundle):
             raise WorkflowError("resolved_sop must be a ResolvedSopBundle value")
@@ -70,6 +74,17 @@ class PhishingAssessmentPolicy:
         self.review_requirement = sop_requirement_ref(requirement, resolved_sop.bundle)
         self.review_step = review_step
         self.payment_max_age_ms = payment_max_age_ms
+        if instruction_verification is not None:
+            if not isinstance(instruction_verification, InstructionVerificationPolicy):
+                raise WorkflowError("instruction_verification must be an InstructionVerificationPolicy")
+            if not {"IR-GOV-02", "PH-ID-03", "BF-ID-03"}.issubset({
+                item.requirement_id for item in resolved_sop.requirements
+            }):
+                raise WorkflowError("instruction verification requires IR-GOV-02, PH-ID-03, BF-ID-03")
+            self.version = (
+                f"{PHISHING_ASSESSMENT_VERSION}:{instruction_verification.reference.content_hash}"
+            )
+        self.instruction_verification = instruction_verification
 
     def plan(self, case: Case) -> tuple[EnrichmentStep, ...]:
         """Use the shared default pass; investigation layers are configured separately."""
@@ -95,13 +110,19 @@ class PhishingAssessmentPolicy:
         findings["financial_exposure"] = _financial_exposure(
             events, attempts, now, self.payment_max_age_ms
         )
+        instructions = assess_instruction_verification(events, now, self.instruction_verification)
+        findings["instruction_verification"] = (instructions.value, instructions.evidence_refs)
         judgments = tuple(Judgment(
             f"assessment-{context.case.case_id}-{question.question_id}", question.question_id,
             findings[question.question_id][0], self.version, context.logical_time,
             evidence_refs=findings[question.question_id][1],
+            event_findings=(instructions.findings
+                            if question.question_id == "instruction_verification" else ()),
         ) for question in contract.questions)
         unresolved = tuple(item.question_id for item in judgments
-                           if item.value in {"unknown", "undetermined", "suspected"})
+                           if item.value in {"unknown", "undetermined", "suspected"}
+                           or (item.question_id == "instruction_verification"
+                               and instructions.unresolved))
         decision = DecisionRecord(
             f"assessment-{context.case.case_id}", self.version, context.logical_time,
             judgments=judgments,
@@ -111,11 +132,17 @@ class PhishingAssessmentPolicy:
         contract.validate(decision, context.case, attempts)
         reviews = ()
         if unresolved:
+            instruction_gaps = " ".join(
+                f"{item.source_namespace}/{item.event_id}: {item.reason}."
+                for item in instructions.findings if item.value == "unknown"
+            )
+            if not instructions.scope_complete:
+                instruction_gaps += " Instruction scope review remains incomplete."
             reviews = (ReviewSpec(
                 "phishing-assessment-review",
                 "Unresolved assessment: " + " ".join(
                     f"{key}: {_REVIEW_EVIDENCE[key]}" for key in unresolved
-                ),
+                ) + (" " + instruction_gaps if "instruction_verification" in unresolved else ""),
                 ("continue_investigation", "escalate"), (self.review_step,),
                 requirement_refs=(self.review_requirement,),
             ),)

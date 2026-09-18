@@ -16,7 +16,7 @@ from .approvals import (
     check_role_approvals,
     validate_approval_records,
 )
-from .decision_contracts import DecisionContract, DecisionQuestion
+from .decision_contracts import DecisionContract, DecisionQuestion, validate_evidence_references
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -27,6 +27,7 @@ from .domain import (
     CacheMode,
     DecisionRecord,
     EnrichmentAttempt,
+    EventFinding,
     EvidenceRef,
     EvidenceStatus,
     ExperimentArm,
@@ -69,6 +70,12 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             contract.validate(
                 decision, scenario.case, run.enrichment_attempts, run.action_proposals
             )
+    else:
+        for decision in run.decisions:
+            if any(judgment.event_findings for judgment in decision.judgments):
+                validate_evidence_references(
+                    decision, scenario.case, run.enrichment_attempts, run.action_proposals
+                )
     if (triage["status"] == "failed") != (failure is not None):
         raise SchemaError("failed triage requires a failure record")
     spans = _records(StageSpan, triage["stage_spans"])
@@ -103,6 +110,7 @@ def _require_fields(record_type, value):
     optional = {
         ExperimentInput: {"decision_contract"},
         TriageResult: {"investigation"},
+        Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},
     }.get(record_type, set())
@@ -185,7 +193,11 @@ _CONVERTERS = {
         "evidence_refs": lambda value: _records(EvidenceRef, value),
         "proposed_action_ids": _tuple,
     },
-    Judgment: {"evidence_refs": lambda value: _records(EvidenceRef, value)},
+    Judgment: {
+        "evidence_refs": lambda value: _records(EvidenceRef, value),
+        "event_findings": lambda value: _records(EventFinding, value),
+    },
+    EventFinding: {"evidence_refs": lambda value: _records(EvidenceRef, value)},
     EnrichmentAttempt: {"evidence_status": EvidenceStatus},
     ActionProposal: {
         "risk": ActionRisk,

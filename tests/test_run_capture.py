@@ -7,8 +7,12 @@ from unittest.mock import patch
 
 from fault_support import make_harness
 from soc_demo.actions import ActionExecutionService, EffectState, SimulatedActionResult
-from soc_demo.domain import ActionAttemptStatus, ArtifactRef, ExperimentArm, RunMode, to_dict
+from soc_demo.domain import (
+    ActionAttemptStatus, ArtifactRef, EventFinding, EvidenceRef, ExperimentArm, Judgment,
+    RunMode, to_dict,
+)
 from soc_demo.experiment import ExperimentInput
+from soc_demo.human_tasks import subject_from_event
 from soc_demo.metrics import aggregate_metrics, calculate_run_metrics, trace_from_triage
 from soc_demo.models import ModelError
 from soc_demo.run_capture import capture_run
@@ -22,10 +26,59 @@ from test_actions import (
     make_triage_input,
     make_workflow_result,
 )
-from test_workflow import make_scenario, make_spec
+from test_workflow import TIMESTAMP, make_scenario, make_spec
 
 
 class RunCaptureTest(unittest.TestCase):
+    def test_retains_event_findings_and_rejects_tampered_subjects_and_citations(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        event = harness.experiment_input.scenario.case.events[0]
+        ref = EvidenceRef("event", event.event_id)
+        finding = EventFinding(
+            event.event_id, event.source_namespace, subject_from_event(event).content_hash,
+            "malicious", "The policy assessed this event.", (ref,),
+        )
+        judgment = Judgment("finding", "question", "malicious", "policy", TIMESTAMP,
+                            evidence_refs=(ref,), event_findings=(finding,))
+        harness.policy.result = replace(harness.policy.result, decision=replace(
+            harness.policy.result.decision, judgments=(judgment,),
+        ))
+        result = harness.run()
+        self.assertIsNone(result.failure)
+        snapshot = capture_run(harness.experiment_input, result)
+        restored = RunSnapshot(snapshot.document_json)
+        saved = restored.to_dict()["triage_result"]["experiment_run"]["decisions"][0]
+        self.assertEqual(saved["judgments"][0]["event_findings"], [to_dict(finding)])
+        self.assertEqual(to_dict(result.experiment_run.decisions[0]), saved)
+        for changes in (
+            {"content_hash": "0" * 64},
+            {"evidence_refs": [{"source_type": "enrichment", "reference_id": "missing"}]},
+        ):
+            document = snapshot.to_dict()
+            saved_judgment = document["triage_result"]["experiment_run"]["decisions"][0][
+                "judgments"
+            ][0]
+            saved_judgment["event_findings"][0].update(changes)
+            if "evidence_refs" in changes:
+                saved_judgment["evidence_refs"] = changes["evidence_refs"]
+            with self.subTest(changes=changes), self.assertRaises(RunFormatError):
+                RunSnapshot(json.dumps(document))
+
+    def test_legacy_judgments_can_omit_event_findings(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        judgment = Judgment("judgment", "question", "uncertain", "policy", TIMESTAMP)
+        harness.policy.result = replace(harness.policy.result, decision=replace(
+            harness.policy.result.decision, judgments=(judgment,),
+        ))
+        snapshot = capture_run(harness.experiment_input, harness.run())
+        document = snapshot.to_dict()
+        del document["triage_result"]["experiment_run"]["decisions"][0]["judgments"][0][
+            "event_findings"
+        ]
+        restored = RunSnapshot(json.dumps(document))
+        self.assertEqual(restored.metrics, snapshot.metrics)
+        self.assertEqual(restored.to_dict(), document)
+
     def test_captures_each_arm_without_changing_results(self):
         for arm in ExperimentArm:
             with self.subTest(arm=arm):

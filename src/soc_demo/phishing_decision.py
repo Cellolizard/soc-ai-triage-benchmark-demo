@@ -3,7 +3,7 @@
 from .decision_contracts import DecisionContract, DecisionQuestion
 
 
-PHISHING_DECISION_VERSION = "phishing-decision-v1"
+PHISHING_DECISION_VERSION = "phishing-decision-v2"
 
 
 def phishing_decision_contract() -> DecisionContract:
@@ -74,12 +74,21 @@ def phishing_decision_contract() -> DecisionContract:
             ),
             DecisionQuestion(
                 "instruction_verification",
-                "Has a potentially fraudulent business instruction been independently verified?",
+                "What do attributable, scoped sign-offs establish about the business instructions?",
                 {
-                    "verified": "An independently authenticated source confirms the instruction.",
-                    "failed": "Independent verification establishes an unauthorized instruction.",
+                    "verified": (
+                        "Recorded sign-offs confirm every applicable instruction's exact terms "
+                        "and organizational authorization; reviewed scope is complete."
+                    ),
+                    "failed": (
+                        "A scoped recorded denial establishes at least one unauthorized "
+                        "instruction. Other instructions and scope can remain unresolved."
+                    ),
                     "not_applicable": "No business instruction in scope requires verification.",
-                    "unknown": "Verification is absent, incomplete, unavailable, or contradictory.",
+                    "unknown": (
+                        "No instruction is conclusively unauthorized, but sign-offs or reviewed "
+                        "scope are absent, incomplete, unavailable, withdrawn, or contradictory."
+                    ),
                 }, "unknown",
             ),
             DecisionQuestion(

@@ -8,8 +8,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .domain import ActionProposal, Case, DecisionRecord, EnrichmentAttempt, EvidenceRef, to_dict
+from .domain import (
+    ActionProposal, Case, DecisionRecord, EnrichmentAttempt, EvidenceRef, _parse_timestamp, to_dict,
+)
 from .errors import WorkflowError
+from .human_tasks import subject_from_event
 
 
 class DecisionContractError(WorkflowError):
@@ -129,6 +132,11 @@ class DecisionContract:
                 raise DecisionContractError("probability labels must be permitted answers")
             if judgment.value != question.uncertain_value and not judgment.evidence_refs:
                 raise DecisionContractError("a non-uncertain judgment requires cited evidence")
+            for finding in judgment.event_findings:
+                if finding.value not in question.choices:
+                    raise DecisionContractError("finding value is not permitted for its question")
+                if finding.value != question.uncertain_value and not finding.evidence_refs:
+                    raise DecisionContractError("a non-uncertain finding requires cited evidence")
         validate_evidence_references(decision, case, attempts, proposals)
 
 
@@ -150,6 +158,23 @@ def validate_evidence_references(
     refs = list(decision.evidence_refs)
     refs.extend(ref for judgment in decision.judgments for ref in judgment.evidence_refs)
     refs.extend(ref for proposal in proposals for ref in proposal.evidence_refs)
+    for judgment in decision.judgments:
+        for finding in judgment.event_findings:
+            subjects = tuple(
+                event for event in case.events
+                if (event.source_namespace, event.event_id)
+                == (finding.source_namespace, finding.event_id)
+            )
+            if len(subjects) != 1 or (
+                subject_from_event(subjects[0]).content_hash != finding.content_hash
+            ):
+                raise DecisionContractError("finding must bind to one available event's content")
+            if _parse_timestamp(subjects[0].occurred_at, "occurred_at") > _parse_timestamp(
+                judgment.created_at, "created_at"
+            ):
+                raise DecisionContractError("finding subject must be available before assessment")
+            refs.append(EvidenceRef("event", finding.event_id))
+            refs.extend(finding.evidence_refs)
     for ref in refs:
         if not isinstance(ref, EvidenceRef) or known[(ref.source_type, ref.reference_id)] != 1:
             raise DecisionContractError("evidence reference must identify one available record")
