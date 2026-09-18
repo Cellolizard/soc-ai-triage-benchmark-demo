@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 
 from .decision_contracts import DecisionContractError, validate_evidence_references
-from .domain import Case
+from .domain import Case, EnrichmentAccess, ExperimentArm, SchemaError
 from .errors import WorkflowError
 from .experiment import DecisionResult, ExperimentCost, ExperimentInput, _timestamp_at
 from .failures import RunFailure
@@ -22,6 +22,7 @@ from .investigation import (
     ResumableDecisionComponent,
     visible_investigation_case,
 )
+from .mcp import McpToolResult, MockMcpServer
 from .trace import StageSpan
 
 
@@ -39,17 +40,40 @@ def run_investigation(
     """Execute serial acquisition turns while retaining all completed work."""
     if not isinstance(configuration, InvestigationConfig):
         raise WorkflowError("investigation must be an InvestigationConfig value")
+    spec = experiment_input.spec
+    if configuration.mcp_tool_definitions:
+        if spec.configuration.arm is not ExperimentArm.LLM_ONLY:
+            raise WorkflowError("MCP tools require the LLM_ONLY arm")
+        access = spec.configuration.decision_access
+        if (
+            access.enrichment_access is not EnrichmentAccess.MCP_TOOLS
+            or not access.mcp_tools_enabled
+        ):
+            raise WorkflowError("MCP tools are not enabled by decision access policy")
     if not callable(getattr(component, "advance", None)):
         raise WorkflowError("resumable components must implement advance")
     configuration = deepcopy(configuration)
-    spec = experiment_input.spec
     if any(event.source_namespace == "human-task-simulator"
            for event in experiment_input.scenario.case.events):
         raise WorkflowError("human-task-simulator is reserved for collected runtime evidence")
     service = HumanTaskService(spec.run_id, spec.started_at, configuration.scripts)
+    mcp_server = None
+    if configuration.mcp_tool_definitions:
+        mcp_server = MockMcpServer(
+            definitions=configuration.mcp_tool_definitions,
+            enrichment_fixtures=experiment_input.scenario.enrichment_fixtures,
+            fault_schedule=experiment_input.scenario.fault_schedule,
+            cache_mode=spec.configuration.cache_mode,
+            cache_seed=spec.cache_seed,
+            cache_latency_ms=spec.cache_latency_ms,
+            scenario_fingerprint=spec.scenario_ref.content_hash,
+        )
     work = {name: () for name in _WORK_FIELDS}
     cost = ExperimentCost()
     task_results = []
+    mcp_tool_results: list[McpToolResult] = []
+    mcp_call_ids: set[str] = set()
+    previous_model_response_id = None
     offsets = []
     elapsed_ms = 0
     version = "unversioned-component"
@@ -88,6 +112,9 @@ def run_investigation(
             ) for task in task_results),
             work["enrichment_attempts"], experiment_input.sop_bundle,
             experiment_input.decision_contract,
+            mcp_tool_definitions=configuration.mcp_tool_definitions,
+            mcp_tool_results=tuple(mcp_tool_results),
+            previous_model_response_id=previous_model_response_id,
         )
         offsets.append(elapsed_ms)
         try:
@@ -104,6 +131,50 @@ def run_investigation(
         elapsed_ms = step.completion_offset_ms
         work = {name: work[name] + tuple(getattr(step, name)) for name in _WORK_FIELDS}
         cost = _add_costs(cost, step.cost)
+        if step.mcp_tool_calls:
+            if mcp_server is None:
+                return fail("mcp_tools_disabled", WorkflowError(), case)
+            call_ids = tuple(call.call_id for call in step.mcp_tool_calls)
+            if len(mcp_tool_results) + len(call_ids) > configuration.max_mcp_tool_calls:
+                return fail("mcp_tool_limit", WorkflowError(), case)
+            if len(set(call_ids)) != len(call_ids) or mcp_call_ids.intersection(call_ids):
+                return fail("mcp_tool_call_reused", WorkflowError(), case)
+            previous_model_response_id = step.model_responses[-1].response_id
+            for tool_call in step.mcp_tool_calls:
+                try:
+                    result = mcp_server.call(
+                        spec.run_id,
+                        tool_call,
+                        _timestamp_at(spec.started_at, elapsed_ms),
+                    )
+                except SchemaError as error:
+                    span = StageSpan(
+                        f"mcp-{tool_call.call_id}", "mcp_tool", elapsed_ms, 0,
+                        (tool_call.call_id,),
+                    )
+                    work["stage_spans"] += (span,)
+                    return fail("mcp_tool_error", error, case)
+                mcp_call_ids.add(tool_call.call_id)
+                attempt = result.enrichment_attempt
+                work["enrichment_attempts"] += (attempt,)
+                work["stage_spans"] += (StageSpan(
+                    f"mcp-{tool_call.call_id}", "mcp_tool", elapsed_ms,
+                    attempt.simulated_latency_ms, (attempt.attempt_id,),
+                ),)
+                amount = "0" if attempt.cost_usd is None else _decimal_string(
+                    Decimal(str(attempt.cost_usd))
+                )
+                cost = _add_costs(cost, ExperimentCost(
+                    enrichment_cost_usd=amount,
+                    unknown_charge_count=int(attempt.cost_usd is None),
+                ))
+                elapsed_ms += attempt.simulated_latency_ms
+                if _source_time(attempt.observed_at) > _source_time(
+                    _timestamp_at(spec.started_at, elapsed_ms)
+                ):
+                    return fail("mcp_future_observation", WorkflowError(), case)
+                mcp_tool_results.append(result)
+            continue
         if step.human_task is None:
             result = replace(step, **work, cost=cost)
             if result.failure is None:
@@ -228,3 +299,10 @@ def _add_costs(left: ExperimentCost, right: ExperimentCost) -> ExperimentCost:
     return ExperimentCost(
         **values, unknown_charge_count=left.unknown_charge_count + right.unknown_charge_count,
     )
+
+
+def _decimal_string(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"

@@ -39,6 +39,12 @@ def capture_run(
             raise RunFormatError("investigation_config is required for investigation snapshots")
         if investigation_config.reference != triage_result.investigation.configuration_ref:
             raise RunFormatError("investigation_config does not match the recorded investigation")
+        if investigation_config.mcp_tool_definitions or any(
+            request.tools for request in triage_result.model_requests
+        ):
+            raise RunFormatError(
+                "MCP investigation snapshots require a compatible snapshot schema"
+            )
     elif investigation_config is not None:
         raise RunFormatError("investigation_config requires an investigation trace")
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):

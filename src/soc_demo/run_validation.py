@@ -50,6 +50,7 @@ from .investigation import InvestigationConfig, InvestigationTrace
 from .investigation_validation import restore_investigation_case
 from .metric_records import CostBreakdown, RunMetrics, RunTrace
 from .metrics import calculate_run_metrics
+from .mcp import McpToolDefinition
 from .scenarios import load_scenario, validate_scenario_ref
 from .trace import StageSpan
 
@@ -127,6 +128,7 @@ def _require_fields(record_type, value):
     optional = {
         ExperimentInput: {"decision_contract"},
         TriageResult: {"investigation"},
+        InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
         Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},
@@ -175,7 +177,10 @@ def _validate_role_approvals(action, run):
 
 
 _CONVERTERS = {
-    InvestigationConfig: {"scripts": lambda value: _records(HumanTaskScript, value)},
+    InvestigationConfig: {
+        "scripts": lambda value: _records(HumanTaskScript, value),
+        "mcp_tool_definitions": lambda value: _records(McpToolDefinition, value),
+    },
     InvestigationTrace: {
         "configuration_ref": lambda value: _record(ArtifactRef, value),
         "task_results": lambda value: _records(HumanTaskResult, value),

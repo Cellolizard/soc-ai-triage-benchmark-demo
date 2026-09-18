@@ -106,6 +106,17 @@ class InvestigationSnapshotTest(unittest.TestCase):
         with self.assertRaises(RunFormatError):
             RunSnapshot(json.dumps(document))
 
+    def test_legacy_schema_two_configurations_may_omit_mcp_defaults(self):
+        snapshot, _ = bec_snapshot()
+        document = snapshot.to_dict()
+        document["investigation_config"].pop("max_mcp_tool_calls")
+        document["investigation_config"].pop("mcp_tool_definitions")
+
+        restored = RunSnapshot(json.dumps(document))
+
+        self.assertEqual(restored.schema_version, 2)
+        self.assertNotIn("max_mcp_tool_calls", restored.to_dict()["investigation_config"])
+
     def test_saved_tasks_must_reconcile_with_scripts_and_the_shared_timeline(self):
         snapshot, _ = bec_snapshot()
         changes = (

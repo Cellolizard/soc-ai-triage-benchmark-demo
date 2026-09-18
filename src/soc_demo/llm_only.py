@@ -25,6 +25,7 @@ from .llm_decision import (
     parse_decision,
     timestamp_at,
     validate_model_response,
+    validate_tool_round,
 )
 from .mcp import McpToolDefinition, McpToolResult, MockMcpServer
 from .models import ModelClient, ModelRequest, ModelResponse, ModelResponseStatus
@@ -143,7 +144,9 @@ class LlmOnlyDecisionComponent:
             if failure is not None:
                 break
             try:
-                _validate_round(response, round_number, self.max_tool_rounds, tool_call_ids)
+                validate_tool_round(
+                    response, round_number, self.max_tool_rounds, tool_call_ids,
+                )
             except SchemaError as error:
                 failure = RunFailure(
                     call.stage_span.stage_id, "invalid_decision", type(error).__name__
@@ -247,30 +250,6 @@ def _model_input(
         value["previous_response_id"] = previous_response.response_id
     value["tool_results"] = [result.as_model_input() for result in tool_results]
     return value
-
-
-def _validate_round(
-    response: ModelResponse,
-    round_number: int,
-    max_tool_rounds: int,
-    previous_tool_ids: set[str],
-) -> None:
-    if response.status is ModelResponseStatus.COMPLETED:
-        if response.tool_calls:
-            raise LlmDecisionError("completed model response must not contain tool calls")
-        if response.normalized_output is None:
-            raise LlmDecisionError("completed model response must contain structured output")
-    elif response.status is not ModelResponseStatus.REQUIRES_ACTION:
-        raise LlmDecisionError(
-            f"model response ended with unsupported status {response.status.value}"
-        )
-    elif not response.tool_calls:
-        raise LlmDecisionError("model response requires action but contains no tool calls")
-    elif round_number == max_tool_rounds:
-        raise LlmDecisionError("model exceeded max_tool_rounds")
-    tool_ids = tuple(tool.call_id for tool in response.tool_calls)
-    if len(tool_ids) != len(set(tool_ids)) or previous_tool_ids.intersection(tool_ids):
-        raise LlmDecisionError("model reused a tool call ID")
 
 
 def _validate_input(experiment_input: ExperimentInput) -> None:

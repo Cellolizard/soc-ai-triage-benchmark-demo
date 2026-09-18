@@ -21,6 +21,7 @@ from .human_tasks import (
     _identifier,
     _text,
 )
+from .mcp import McpToolDefinition, McpToolResult
 from .sops import ResolvedSopBundle
 
 if TYPE_CHECKING:
@@ -49,13 +50,19 @@ class HumanTaskIntent:
 
 @dataclass(frozen=True, slots=True)
 class InvestigationConfig:
-    """Pin private task scripts and explicit acquisition limits for a run."""
+    """Pin mock evidence sources, task scripts, and acquisition limits for a run.
+
+    Human-task scripts remain private to the runner. MCP tool definitions are the
+    only tool capabilities made available to a resumable decision component.
+    """
 
     configuration_id: str
     version: str
     max_human_tasks: int
     max_task_timeout_ms: int
     scripts: tuple[HumanTaskScript, ...] = field(repr=False)
+    max_mcp_tool_calls: int = 0
+    mcp_tool_definitions: tuple[McpToolDefinition, ...] = ()
 
     def __post_init__(self) -> None:
         _identifier(self.configuration_id, "configuration_id")
@@ -69,11 +76,42 @@ class InvestigationConfig:
         if any(not isinstance(script, HumanTaskScript) for script in scripts):
             raise HumanTaskError("scripts must contain HumanTaskScript values")
         object.__setattr__(self, "scripts", deepcopy(scripts))
+        _duration(self.max_mcp_tool_calls, "max_mcp_tool_calls")
+        try:
+            tool_definitions = tuple(self.mcp_tool_definitions)
+        except TypeError as error:
+            raise HumanTaskError("mcp_tool_definitions must be iterable") from error
+        if any(not isinstance(item, McpToolDefinition) for item in tool_definitions):
+            raise HumanTaskError(
+                "mcp_tool_definitions must contain McpToolDefinition values"
+            )
+        names = tuple(item.name for item in tool_definitions)
+        if len(names) != len(set(names)):
+            raise HumanTaskError("MCP tool names must be unique")
+        if bool(tool_definitions) != bool(self.max_mcp_tool_calls):
+            raise HumanTaskError(
+                "MCP tool definitions and a positive call limit must be configured together"
+            )
+        object.__setattr__(self, "mcp_tool_definitions", deepcopy(tool_definitions))
 
     @property
     def reference(self) -> ArtifactRef:
-        """Bind timing, labor, observations, and limits to the configuration."""
-        return ArtifactRef(self.configuration_id, self.version, _fingerprint(self))
+        """Bind acquisition settings to a content reference.
+
+        Returns:
+            ArtifactRef: The configuration identity and content hash.
+        """
+        values = {
+            "configuration_id": self.configuration_id,
+            "version": self.version,
+            "max_human_tasks": self.max_human_tasks,
+            "max_task_timeout_ms": self.max_task_timeout_ms,
+            "scripts": self.scripts,
+        }
+        if self.mcp_tool_definitions:
+            values["max_mcp_tool_calls"] = self.max_mcp_tool_calls
+            values["mcp_tool_definitions"] = self.mcp_tool_definitions
+        return ArtifactRef(self.configuration_id, self.version, _fingerprint(values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,10 +127,25 @@ class HumanTaskUpdate:
 
 @dataclass(frozen=True, slots=True)
 class InvestigationContext:
-    """Supply the evidence available at the beginning of a decision turn.
+    """Supply the evidence and tools available at the beginning of a turn.
 
-    The case includes released human observations. Enrichment attempts contain
-    only work reported in earlier turns. No scenario, script, or service is exposed.
+    Attributes:
+        run_id: Identifier of the experiment run.
+        started_at: Start time used for run-relative timestamps.
+        logical_time: Timestamp at the start of this turn.
+        offset_ms: Milliseconds elapsed before this turn starts.
+        turn_index: Zero-based index of this decision turn.
+        case: The source case projected to the current logical time.
+        task_updates: Outcomes of earlier human tasks without private script data.
+        enrichment_attempts: Enrichment released in earlier turns.
+        sop_bundle: Resolved SOP material available to the decision component.
+        decision_contract: Optional contract for normalized decisions.
+        mcp_tool_definitions: Tool capabilities configured for this run.
+        mcp_tool_results: Completed MCP results from earlier turns.
+        previous_model_response_id: Response ID associated with those tool calls.
+
+    The context does not expose the source scenario, task scripts, fixtures, or
+    enrichment service. The case includes only evidence available at this turn.
     """
 
     run_id: str
@@ -105,6 +158,9 @@ class InvestigationContext:
     enrichment_attempts: tuple[EnrichmentAttempt, ...]
     sop_bundle: ResolvedSopBundle | None
     decision_contract: DecisionContract | None
+    mcp_tool_definitions: tuple[McpToolDefinition, ...] = ()
+    mcp_tool_results: tuple[McpToolResult, ...] = ()
+    previous_model_response_id: str | None = None
 
 
 class ResumableDecisionComponent(Protocol):

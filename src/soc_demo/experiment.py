@@ -33,7 +33,7 @@ from .investigation import (
     InvestigationTrace,
     ResumableDecisionComponent,
 )
-from .models import ModelRequest, ModelResponse
+from .models import ModelRequest, ModelResponse, ModelResponseStatus, ToolCall
 from .reviews import ReviewBinding
 from .scenarios import validate_scenario_ref
 from .sops import ResolvedSopBundle
@@ -368,7 +368,11 @@ class ExperimentInput:
 
 @dataclass(frozen=True, slots=True)
 class DecisionResult:
-    """Contain one decision turn's result, failure, or request for human evidence."""
+    """Contain one turn's result, failure, or pending evidence request.
+
+    MCP requests must match the latest model response and cannot be combined with
+    a decision, action proposal, review, human task, or failure.
+    """
 
     decision: DecisionRecord | None
     action_proposals: tuple[ActionProposal, ...] = ()
@@ -384,9 +388,34 @@ class DecisionResult:
     component_version: str = "unversioned-component"
     failure: RunFailure | None = None
     human_task: HumanTaskIntent | None = field(default=None, kw_only=True)
+    mcp_tool_calls: tuple[ToolCall, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
-        if self.human_task is not None:
+        if self.mcp_tool_calls:
+            if any(not isinstance(call, ToolCall) for call in self.mcp_tool_calls):
+                raise WorkflowError("mcp_tool_calls must contain ToolCall values")
+            if self.human_task is not None:
+                raise WorkflowError("a decision turn cannot request two evidence sources")
+            if (
+                self.decision is not None or self.action_proposals or self.review_specs
+                or self.failure is not None
+            ):
+                raise WorkflowError(
+                    "pending MCP calls cannot include decisions, actions, reviews, or failures"
+                )
+            latest_response = self.model_responses[-1] if self.model_responses else None
+            if (
+                not isinstance(latest_response, ModelResponse)
+                or latest_response.status is not ModelResponseStatus.REQUIRES_ACTION
+                or latest_response.tool_calls != self.mcp_tool_calls
+            ):
+                raise WorkflowError(
+                    "pending MCP calls must match the latest model response"
+                )
+            tool_call_ids = tuple(call.call_id for call in self.mcp_tool_calls)
+            if len(set(tool_call_ids)) != len(tool_call_ids):
+                raise WorkflowError("MCP tool call IDs must be unique")
+        elif self.human_task is not None:
             if not isinstance(self.human_task, HumanTaskIntent):
                 raise WorkflowError("human_task must be a HumanTaskIntent value")
             if (

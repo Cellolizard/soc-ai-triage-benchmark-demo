@@ -27,6 +27,8 @@ def restore_investigation_case(
     _identifier(investigation.component_version, "component_version")
     if investigation.configuration_ref != configuration.reference:
         raise SchemaError("saved investigation configuration does not match its reference")
+    if configuration.mcp_tool_definitions:
+        raise SchemaError("MCP investigation snapshots are not supported by this schema")
     if any(event.source_namespace == "human-task-simulator" for event in original.events):
         raise SchemaError("source scenarios cannot contain collected runtime evidence")
 

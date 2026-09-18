@@ -15,6 +15,7 @@ from .domain import (
     ActionRisk,
     AnalystTier,
     ArtifactRef,
+    Case,
     DecisionRecord,
     EnrichmentAttempt,
     EvidenceRef,
@@ -26,6 +27,7 @@ from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .models import (
     ModelRequest,
     ModelResponse,
+    ModelResponseStatus,
     ModelUsage,
     NormalizedJsonOutput,
 )
@@ -109,12 +111,27 @@ def parse_decision(
     normalized_output: NormalizedJsonOutput,
     run_id: str,
     response: ModelResponse,
-    scenario: Scenario,
+    scenario: Scenario | Case,
     enrichment_attempts: tuple[EnrichmentAttempt, ...],
     *,
     contract: DecisionContract | None = None,
 ) -> ParsedDecision:
-    """Parse and validate one model decision against available evidence."""
+    """Parse and validate one model decision against available evidence.
+
+    Args:
+        normalized_output: Structured model output matching the response schema.
+        run_id: Identifier used to create decision and proposal records.
+        response: Model response that produced the normalized output.
+        scenario: Source scenario or turn-visible case used for evidence validation.
+        enrichment_attempts: Enrichment evidence available to the decision.
+        contract: Optional decision contract to validate with the response.
+
+    Returns:
+        ParsedDecision: The validated decision, proposals, and review requests.
+
+    Raises:
+        LlmDecisionError: The output references unavailable evidence or is malformed.
+    """
     if not isinstance(normalized_output, NormalizedJsonOutput):
         raise LlmDecisionError("normalized_output must be a NormalizedJsonOutput value")
     if not isinstance(response, ModelResponse):
@@ -136,9 +153,15 @@ def parse_decision(
         abstained=_require_bool(value.get("abstained"), "abstained"),
         escalated=_require_bool(value.get("escalated"), "escalated"),
     )
-    _validate_decision_evidence(scenario, decision, proposals, enrichment_attempts)
+    if isinstance(scenario, Scenario):
+        case = scenario.case
+    elif isinstance(scenario, Case):
+        case = scenario
+    else:
+        raise LlmDecisionError("scenario must be a Scenario or available Case value")
+    _validate_decision_evidence(case, decision, proposals, enrichment_attempts)
     if contract is not None:
-        contract.validate(decision, scenario.case, enrichment_attempts, proposals)
+        contract.validate(decision, case, enrichment_attempts, proposals)
     proposal_ids = {proposal.proposal_id for proposal in proposals}
     for review in reviews:
         if not set(review.proposal_ids).issubset(proposal_ids):
@@ -156,6 +179,41 @@ def validate_model_response(response: ModelResponse, request: ModelRequest) -> N
         raise LlmDecisionError(
             "model response provider or model does not match the request"
         )
+
+
+def validate_tool_round(
+    response: ModelResponse,
+    round_number: int,
+    max_tool_rounds: int,
+    previous_tool_ids: set[str],
+) -> None:
+    """Validate a model response before accepting its decision or tool calls.
+
+    Args:
+        response: The normalized model response for the current request.
+        round_number: The zero-based model turn number.
+        max_tool_rounds: The maximum number of tool-call rounds allowed.
+        previous_tool_ids: Tool call IDs returned by earlier model turns.
+
+    Raises:
+        LlmDecisionError: The response is incomplete or violates the tool protocol.
+    """
+    if response.status is ModelResponseStatus.COMPLETED:
+        if response.tool_calls:
+            raise LlmDecisionError("completed model response must not contain tool calls")
+        if response.normalized_output is None:
+            raise LlmDecisionError("completed model response must contain structured output")
+    elif response.status is not ModelResponseStatus.REQUIRES_ACTION:
+        raise LlmDecisionError(
+            f"model response ended with unsupported status {response.status.value}"
+        )
+    elif not response.tool_calls:
+        raise LlmDecisionError("model response requires action but contains no tool calls")
+    elif round_number == max_tool_rounds:
+        raise LlmDecisionError("model exceeded max_tool_rounds")
+    tool_ids = tuple(tool.call_id for tool in response.tool_calls)
+    if len(tool_ids) != len(set(tool_ids)) or previous_tool_ids.intersection(tool_ids):
+        raise LlmDecisionError("model reused a tool call ID")
 
 
 def timestamp_at(value: str, offset_ms: int) -> str:
@@ -334,15 +392,15 @@ def _parse_artifact_refs(value: Any, name: str) -> tuple[ArtifactRef, ...]:
 
 
 def _validate_decision_evidence(
-    scenario: Scenario,
+    case: Case,
     decision: DecisionRecord,
     proposals: tuple[ActionProposal, ...],
     enrichment_attempts: tuple[EnrichmentAttempt, ...],
 ) -> None:
-    known_ids = {scenario.case.case_id}
-    known_ids.update(alert.alert_id for alert in scenario.case.alerts)
-    known_ids.update(event.event_id for event in scenario.case.events)
-    known_ids.update(entity.entity_id for entity in scenario.case.entities)
+    known_ids = {case.case_id}
+    known_ids.update(alert.alert_id for alert in case.alerts)
+    known_ids.update(event.event_id for event in case.events)
+    known_ids.update(entity.entity_id for entity in case.entities)
     known_ids.update(attempt.attempt_id for attempt in enrichment_attempts)
     refs = list(decision.evidence_refs)
     refs.extend(
