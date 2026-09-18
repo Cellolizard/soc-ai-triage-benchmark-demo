@@ -1,4 +1,4 @@
-"""Define shared judgment vocabularies and validate cited evidence."""
+"""Define shared judgment vocabularies and validate supplied evidence references."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ class DecisionContract:
                         },
                     },
                 },
-                "required": ["question_id", "value", "evidence_refs"],
+                "required": ["question_id", "value"],
                 "additionalProperties": False,
             },
         }
@@ -114,9 +114,9 @@ class DecisionContract:
     ) -> None:
         """Validate completeness, answer vocabulary, and evidence identity.
 
-        Non-uncertain judgments require a citation. A valid citation identifies
-        a record, but does not prove that the record supports the conclusion.
-        This check does not evaluate truth, SOP compliance, or action authority.
+        Supplied evidence references must identify available records. They are
+        optional and do not prove that the records support the conclusion. This
+        check does not evaluate truth, SOP compliance, or action authority.
         """
         if not isinstance(decision, DecisionRecord) or not isinstance(case, Case):
             raise DecisionContractError("validation requires a decision and case")
@@ -130,13 +130,9 @@ class DecisionContract:
                 raise DecisionContractError("judgment value is not permitted for its question")
             if set(judgment.probabilities) - set(question.choices):
                 raise DecisionContractError("probability labels must be permitted answers")
-            if judgment.value != question.uncertain_value and not judgment.evidence_refs:
-                raise DecisionContractError("a non-uncertain judgment requires cited evidence")
             for finding in judgment.event_findings:
                 if finding.value not in question.choices:
                     raise DecisionContractError("finding value is not permitted for its question")
-                if finding.value != question.uncertain_value and not finding.evidence_refs:
-                    raise DecisionContractError("a non-uncertain finding requires cited evidence")
         validate_evidence_references(decision, case, attempts, proposals)
 
 

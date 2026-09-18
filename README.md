@@ -284,15 +284,16 @@ contract remain readable.
 Each decision must answer every question exactly once, including when it abstains.
 `not_observed` describes the reviewed scope, not proof of absence or eligibility
 for closure. Unresolved material evidence gaps require the uncertain answer.
-Every non-uncertain judgment needs a citation. References must identify one record
-of the declared type: case, alert, event, entity, or collected enrichment attempt.
-Fixture IDs and uncollected enrichment are not valid citations.
+Judgments can include references to case, alert, event, entity, or collected
+enrichment records. Supplied references must identify an available record. The
+saved experiment retains its evidence and decision-maker activity; a reference
+does not establish that the record supports the judgment.
 
 LLM requests include the contract and a corresponding judgment schema. LLM-only
 still receives no precomputed evidence. `ContractQuestionPlanner` in
 `soc_demo.typesafe_decision` asks the same assessment questions as TypeSafe Choice
 questions. A separate decision policy must interpret those answers and construct
-the final judgments, citations, actions, and reviews; assessment questions do not
+the final judgments, action proposals, and reviews; assessment questions do not
 validate an LLM proposal's compliance.
 
 The shared runner validates final decisions before simulated review. Invalid
@@ -300,11 +301,11 @@ output records a failed run with no dispatched proposals or reviews and retains
 incurred costs and provider outputs. Malformed LLM proposals stop before TypeSafe
 evaluation. Structural validation adds no modeled decision latency.
 
-The contract validates completeness, vocabulary, and citation identity. It does
-not determine whether evidence supports an answer, interpret the full SOPs, grant
-authority, or produce a target-specific response plan. Response policies and
-expert-label evaluation remain separate. The packaged CLI demo does not select
-this contract.
+The contract validates completeness, vocabulary, and any supplied evidence
+references. It does not determine whether evidence supports an answer, interpret
+the full SOPs, grant authority, or produce a target-specific response plan.
+Response policies and expert-label evaluation remain separate. The packaged CLI
+demo does not select this contract.
 
 ## Deterministic phishing assessment
 
@@ -450,9 +451,9 @@ enrichment, completed task outcomes, and the SOP and decision contract. It exclu
 the scenario, response scripts, labor rates, and ground truth. Future alerts and
 events are withheld; entities referenced only by future alerts are withheld too.
 Unreferenced, undated entities are initial context. Fixture authors must keep
-future observations out of otherwise visible payloads. Final citations must
-identify delivered evidence, even when a hidden event occurs during the final
-turn. Collected events remain separate from the original, hash-bound scenario.
+future observations out of otherwise visible payloads. Each saved model request
+retains its turn-visible evidence. Collected events remain separate from the
+original, hash-bound scenario.
 
 The runner accumulates turn telemetry, task labor, and elapsed time before running
 the existing review process. Human-task queue and handling phases contribute to
@@ -588,8 +589,8 @@ missing or mismatched configuration. One-pass runs continue to use format versio
 1; existing snapshots remain readable without migration.
 
 Loading reconciles human-task records with the pinned scripts, verifies their
-stages against the run timeline, and reconstructs the evidence delivered to the
-final decision turn. It rejects citations to undelivered events, omitted incurred
+stages against the run timeline, and reconstructs the evidence delivered to each
+decision turn. It rejects supplied references to undelivered events, omitted incurred
 labor, and missing unknown-charge counts for unpriced human work. It does not
 invoke decision components or providers. Components can record additional labor,
 so the task and review charges establish a minimum, not an exact overall total.
