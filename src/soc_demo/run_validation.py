@@ -84,6 +84,13 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             schema_version=document["schema_version"],
             model_requests=triage["model_requests"],
             model_responses=triage["model_responses"],
+            typesafe_requests=triage["typesafe_requests"],
+            typesafe_responses=triage["typesafe_responses"],
+            expected_sop_bundle=inputs["sop_bundle"],
+            expected_decision_contract=(
+                _record(DecisionContract, inputs["decision_contract"]).as_input()
+                if inputs.get("decision_contract") is not None else None
+            ),
             failure=triage["failure"],
         )
     if inputs.get("decision_contract") is not None:

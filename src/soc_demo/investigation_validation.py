@@ -3,7 +3,7 @@
 from datetime import timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 
-from .domain import Case, ExperimentArm, ExperimentRun, SchemaError
+from .domain import Case, ExperimentArm, ExperimentRun, SchemaError, to_dict
 from .experiment import AnalystCostModel
 from .human_task_service import HumanTaskService
 from .human_tasks import _duration, _identifier, _timestamp, subject_from_event
@@ -26,6 +26,10 @@ def restore_investigation_case(
     schema_version: int,
     model_requests: list[dict],
     model_responses: list[dict],
+    typesafe_requests: list[dict],
+    typesafe_responses: list[dict],
+    expected_sop_bundle: dict | None,
+    expected_decision_contract: dict | None,
     failure: dict | None,
 ) -> Case:
     """Validate saved acquisition records without executing decision components."""
@@ -139,6 +143,22 @@ def restore_investigation_case(
             (_at(run.started_at, offset), end) for offset, end in zip(offsets, turn_ends)
         )
     available_at = _validate_enrichment(run, enrichment_turns)
+    _validate_typesafe_investigation_records(
+        typesafe_requests,
+        typesafe_responses,
+        original,
+        collected,
+        run,
+        investigation,
+        tasks,
+        offsets,
+        spans,
+        cost,
+        failure,
+        available_at,
+        expected_sop_bundle,
+        expected_decision_contract,
+    )
     for record in records:
         created_at = _timestamp(record.created_at)
         if not _timestamp(final_time) <= created_at <= _timestamp(decision_end):
@@ -148,6 +168,200 @@ def restore_investigation_case(
                 if available_at[reference.reference_id] > created_at:
                     raise SchemaError("saved finding cites enrichment before collection")
     return case
+
+
+def _validate_typesafe_investigation_records(
+    requests,
+    responses,
+    original,
+    collected,
+    run,
+    investigation,
+    tasks,
+    offsets,
+    spans,
+    cost,
+    failure,
+    available_at,
+    expected_sop_bundle,
+    expected_decision_contract,
+):
+    """Reconcile TypeSafe calls with their visible state and timeline."""
+    prefix = "api-typesafe-investigation-v1:"
+    if not investigation.component_version.startswith(prefix):
+        return
+    if run.arm is not ExperimentArm.API_TYPESAFE:
+        raise SchemaError("resumable TypeSafe assessment requires the API_TYPESAFE arm")
+    type_safe_spans = tuple(span for span in spans if span.kind == "typesafe_call")
+    if len(type_safe_spans) != len(requests):
+        raise SchemaError("saved TypeSafe calls must match their recorded stages")
+
+    decision_end = min(
+        (request.requested_at for request in run.review_requests),
+        key=_timestamp,
+        default=run.ended_at,
+    )
+    turn_ends = tuple(task.request.requested_at for task in tasks) + (decision_end,)
+    bounds = tuple(zip(offsets, turn_ends))
+    requests_by_id = {}
+    request_turns = {}
+    for request in requests:
+        call_id = request.get("call_id")
+        if not isinstance(call_id, str) or not call_id.startswith(
+            "typesafe-assessment-turn-"
+        ):
+            raise SchemaError("saved TypeSafe request has an unsupported call ID")
+        try:
+            turn_index = int(call_id.removeprefix("typesafe-assessment-turn-"))
+        except ValueError as error:
+            raise SchemaError("saved TypeSafe request has an invalid turn ID") from error
+        if (
+            turn_index < 0
+            or str(turn_index) != call_id.removeprefix("typesafe-assessment-turn-")
+            or turn_index >= len(bounds)
+        ):
+            raise SchemaError("saved TypeSafe request references an unknown turn")
+        if call_id in requests_by_id:
+            raise SchemaError("saved TypeSafe request IDs must be unique")
+        if request.get("run_id") != run.run_id:
+            raise SchemaError("saved TypeSafe request belongs to a different run")
+        requested_at = request.get("requested_at")
+        request_offset = _offset(run.started_at, requested_at)
+        turn_start, turn_end = bounds[turn_index]
+        if not turn_start <= request_offset <= _offset(run.started_at, turn_end):
+            raise SchemaError("saved TypeSafe request is outside its decision turn")
+        state = request.get("state")
+        if not isinstance(state, dict) or not isinstance(state.get("enrichment"), dict):
+            raise SchemaError("saved TypeSafe request requires structured case evidence")
+        expected_state_keys = {"case", "enrichment"}
+        if expected_sop_bundle is not None:
+            expected_state_keys.add("sop")
+        if expected_decision_contract is not None:
+            expected_state_keys.add("decision_contract")
+        if set(state) != expected_state_keys:
+            raise SchemaError("saved TypeSafe request changed its configured context")
+        task_events = tuple(
+            event for event in collected
+            if _timestamp(event.occurred_at) <= _timestamp(requested_at)
+        )
+        visible_case = visible_investigation_case(
+            original,
+            requested_at,
+            task_events,
+        )
+        if state.get("case") != to_dict(visible_case):
+            raise SchemaError("saved TypeSafe request contains evidence outside its turn")
+        if (
+            expected_sop_bundle is not None
+            and state.get("sop") != expected_sop_bundle
+        ) or (
+            expected_decision_contract is not None
+            and state.get("decision_contract") != expected_decision_contract
+        ):
+            raise SchemaError("saved TypeSafe request changed its SOP or decision contract")
+        request_time = _timestamp(requested_at)
+        request_attempt_ids = set()
+        known_attempts = {attempt.attempt_id: attempt for attempt in run.enrichment_attempts}
+        for attempt_value in state["enrichment"].values():
+            if not isinstance(attempt_value, dict):
+                raise SchemaError("saved TypeSafe enrichment evidence must be an object")
+            attempt_id = attempt_value.get("attempt_id")
+            attempt = known_attempts.get(attempt_id)
+            if (
+                attempt is None
+                or attempt_value != to_dict(attempt)
+                or attempt_id not in available_at
+                or available_at[attempt_id] > request_time
+            ):
+                raise SchemaError("saved TypeSafe request contains unavailable enrichment")
+            request_attempt_ids.add(attempt_id)
+        expected_attempt_ids = {
+            attempt_id for attempt_id, completed_at in available_at.items()
+            if completed_at <= request_time
+        }
+        if request_attempt_ids != expected_attempt_ids:
+            raise SchemaError("saved TypeSafe request omits completed enrichment")
+        questions = request.get("questions")
+        if not isinstance(questions, dict) or not questions:
+            raise SchemaError("saved TypeSafe request requires questions")
+        requests_by_id[call_id] = request
+        request_turns[call_id] = (turn_index, request_offset, _offset(run.started_at, turn_end))
+
+    responses_by_call = {}
+    response_ids = set()
+    for response in responses:
+        call_id = response.get("call_id")
+        request = requests_by_id.get(call_id)
+        response_id = response.get("response_id")
+        if (
+            request is None
+            or not isinstance(response_id, str)
+            or not response_id
+            or response_id in response_ids
+            or call_id in responses_by_call
+            or response.get("model") != request.get("model")
+        ):
+            raise SchemaError("saved TypeSafe response does not match a unique request")
+        answers = response.get("answers")
+        questions = request["questions"]
+        failed_response = (
+            failure is not None
+            and failure.get("code") == "invalid_response"
+            and failure.get("stage_id") == f"{call_id}-{response_id}"
+        )
+        if not isinstance(answers, dict) or (
+            set(answers) != set(questions) and not failed_response
+        ):
+            raise SchemaError("saved TypeSafe answers do not match their questions")
+        turn_index, request_offset, turn_end_offset = request_turns[call_id]
+        response_offset = _offset(run.started_at, response.get("received_at"))
+        duration = response.get("simulated_latency_ms", 0)
+        if duration == 0:
+            duration = response.get("actual_latency_ms") or 0
+        stage_id = f"{call_id}-{response_id}"
+        stage = next((span for span in spans if span.stage_id == stage_id), None)
+        if (
+            stage is None
+            or stage.kind != "typesafe_call"
+            or stage.record_ids != (response_id,)
+            or stage.start_offset_ms != request_offset
+            or stage.duration_ms != duration
+            or response_offset < request_offset
+            or response_offset > stage.end_offset_ms
+            or stage.end_offset_ms > turn_end_offset
+        ):
+            raise SchemaError("saved TypeSafe response is outside its decision turn")
+        responses_by_call[call_id] = response
+        response_ids.add(response_id)
+
+    for call_id in requests_by_id:
+        if call_id in responses_by_call:
+            continue
+        matching_stages = tuple(
+            span for span in spans
+            if span.kind == "typesafe_call" and span.stage_id.startswith(f"{call_id}-")
+        )
+        if len(matching_stages) != 1 or failure is None:
+            raise SchemaError("saved TypeSafe request is missing its response")
+        stage = matching_stages[0]
+        if failure.get("stage_id") != stage.stage_id:
+            raise SchemaError("failed TypeSafe call does not match the run failure")
+        _, request_offset, turn_end_offset = request_turns[call_id]
+        if stage.start_offset_ms != request_offset or stage.end_offset_ms > turn_end_offset:
+            raise SchemaError("failed TypeSafe call is outside its decision turn")
+        if stage.stage_id == f"{call_id}-failed":
+            if stage.record_ids != (call_id,) or failure.get("code") not in {
+                "provider_error", "invalid_response",
+            }:
+                raise SchemaError("failed TypeSafe call record is inconsistent")
+            if cost.unknown_charge_count < 1:
+                raise SchemaError("failed TypeSafe call omits an unknown charge")
+        elif (
+            failure.get("code") != "invalid_response"
+            or stage.record_ids != (stage.stage_id.removeprefix(f"{call_id}-"),)
+            or failure.get("exception_type") != "TypeSafeResponseTimeError"
+        ):
+            raise SchemaError("invalid TypeSafe response is not accounted for")
 
 
 def _validate_turns(investigation, offsets, model_requests, run):

@@ -14,7 +14,6 @@ from .domain import (
     ExperimentArm,
     SchemaError,
     TypeSafePlacement,
-    to_dict,
 )
 from .enrichment_plan import (
     EnrichmentPlanner,
@@ -39,6 +38,7 @@ from .typesafe_decision import (
     TypeSafeCostModel,
     TypeSafeDecisionStage,
     TypeSafeQuestionPlanner,
+    build_typesafe_state,
 )
 
 
@@ -120,7 +120,12 @@ class ApiTypeSafeDecisionComponent:
             self.enrichment_planner.plan(case),
             investigation_layers=self.investigation_layers,
         )
-        state = _state_for_typesafe(experiment_input, case, enrichment.evidence_by_step)
+        state = build_typesafe_state(
+            case,
+            enrichment.evidence_by_step,
+            sop_bundle=experiment_input.sop_bundle,
+            decision_contract=experiment_input.decision_contract,
+        )
         typesafe_stage = self.stage.evaluate(
             experiment_input,
             state,
@@ -204,25 +209,6 @@ def run_api_typesafe(
         ),
         analyst,
     )
-
-
-def _state_for_typesafe(
-    experiment_input: ExperimentInput,
-    case: Case,
-    evidence_by_step: Mapping[str, EnrichmentAttempt],
-) -> dict[str, Any]:
-    state: dict[str, Any] = {
-        "case": to_dict(case),
-        "enrichment": {
-            step_id: to_dict(attempt)
-            for step_id, attempt in evidence_by_step.items()
-        },
-    }
-    if experiment_input.sop_bundle is not None:
-        state["sop"] = to_dict(experiment_input.sop_bundle)
-    if experiment_input.decision_contract is not None:
-        state["decision_contract"] = experiment_input.decision_contract.as_input()
-    return state
 
 
 def _validate_input(experiment_input: ExperimentInput) -> None:

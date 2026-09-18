@@ -462,10 +462,19 @@ An exception or invalid turn preserves earlier records and marks the unreported
 turn's duration and charge as unknown.
 
 This Python API is opt-in. The `bec-replay` command enables it for one configured
-case. Existing one-pass adapters, MCP tools, the `demo` command, and the dashboard
-do not initiate these investigations. To capture an investigation, supply its
-configuration as described in [Run storage](#run-storage). Acquisition does not
-classify payment instructions or establish independent contact authentication.
+case. API+TypeSafe also has an opt-in resumable component for its primary-decision
+placement. The `demo` command and dashboard do not start these investigations.
+To capture an investigation, supply its configuration as described in
+[Run storage](#run-storage). Acquisition does not classify payment instructions
+or establish independent contact authentication.
+
+`ApiTypeSafeInvestigationComponent` in `soc_demo.api_typesafe_investigation`
+runs the configured API enrichment pass once, then evaluates the visible case
+and collected evidence with TypeSafe. A human-evidence planner can request
+bounded work; after collection, a new TypeSafe request receives the updated
+evidence. A deterministic policy composes each TypeSafe response into a decision.
+Proposed actions still enter the shared review process. TypeSafe answers do not
+authorize actions or request tools.
 
 ### Deterministic phishing acquisition
 

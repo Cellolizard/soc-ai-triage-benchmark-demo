@@ -10,10 +10,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from .decision_contracts import DecisionContract
+from .domain import Case, EnrichmentAttempt, SchemaError, to_dict
 from .errors import WorkflowError
 from .experiment import ExperimentInput
 from .failures import RunFailure
 from .provider_calls import record_provider_call
+from .sops import ResolvedSopBundle
 from .trace import StageSpan
 from .typesafe import (
     ChoiceQuestion,
@@ -53,6 +55,42 @@ class ContractQuestionPlanner:
             )
             for question in self.contract.questions
         }
+
+
+def build_typesafe_state(
+    case: Case,
+    evidence_by_step: Mapping[str, EnrichmentAttempt],
+    *,
+    sop_bundle: ResolvedSopBundle | None = None,
+    decision_contract: DecisionContract | None = None,
+) -> dict[str, Any]:
+    """Build the state shared by TypeSafe requests for a visible case."""
+    if not isinstance(case, Case):
+        raise WorkflowError("case must be a Case value")
+    if not isinstance(evidence_by_step, Mapping):
+        raise WorkflowError("evidence_by_step must be a mapping")
+    if any(
+        not isinstance(step_id, str) or not step_id.strip()
+        or not isinstance(attempt, EnrichmentAttempt)
+        for step_id, attempt in evidence_by_step.items()
+    ):
+        raise WorkflowError("evidence_by_step must map step IDs to enrichment attempts")
+    if sop_bundle is not None and not isinstance(sop_bundle, ResolvedSopBundle):
+        raise WorkflowError("sop_bundle must be a ResolvedSopBundle value")
+    if decision_contract is not None and not isinstance(decision_contract, DecisionContract):
+        raise WorkflowError("decision_contract must be a DecisionContract value")
+    state: dict[str, Any] = {
+        "case": to_dict(case),
+        "enrichment": {
+            step_id: to_dict(attempt)
+            for step_id, attempt in evidence_by_step.items()
+        },
+    }
+    if sop_bundle is not None:
+        state["sop"] = to_dict(sop_bundle)
+    if decision_contract is not None:
+        state["decision_contract"] = decision_contract.as_input()
+    return state
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,9 +182,18 @@ class TypeSafeDecisionStage:
                 start_offset_ms,
             ),
         )
+
+        def invoke(provider_request: TypeSafeRequest) -> TypeSafeResponse:
+            try:
+                return self.client.evaluate(provider_request)
+            except (SchemaError, OSError):
+                raise
+            except Exception as error:
+                raise TypeSafeError("TypeSafe client evaluation failed") from error
+
         call = record_provider_call(
             request,
-            self.client.evaluate,
+            invoke,
             lambda response: self.cost_model.cost_for(response.usage),
             lambda response: validate_typesafe_response(response, request),
             experiment_input.spec.configuration.mode,
