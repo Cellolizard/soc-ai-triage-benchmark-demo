@@ -79,6 +79,20 @@ class RunCaptureTest(unittest.TestCase):
         self.assertEqual(restored.metrics, snapshot.metrics)
         self.assertEqual(restored.to_dict(), document)
 
+    def test_legacy_runs_can_omit_action_gate_and_target_scope_fields(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        snapshot = capture_run(harness.experiment_input, harness.run())
+        document = snapshot.to_dict()
+        run = document["triage_result"]["experiment_run"]
+        run.pop("action_gate_decisions")
+        for proposal in run["action_proposals"]:
+            proposal.pop("target_scope")
+
+        restored = RunSnapshot(json.dumps(document))
+
+        self.assertEqual(restored.metrics, snapshot.metrics)
+        self.assertEqual(restored.to_dict(), document)
+
     def test_captures_each_arm_without_changing_results(self):
         for arm in ExperimentArm:
             with self.subTest(arm=arm):

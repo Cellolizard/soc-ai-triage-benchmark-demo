@@ -104,14 +104,22 @@ class LookupCatalogTest(unittest.TestCase):
         domain = enrichment_step("lookup_domain_reputation", "a.example.invalid")
         supplier = enrichment_step("lookup_supplier_context", "a.example.invalid")
         mailbox = enrichment_step("lookup_mailbox_profile", "user-1")
+        message_scope = enrichment_step("lookup_message_containment_scope", "message-1")
         self.assertEqual(first, repeated)
         self.assertNotEqual(first.step_id, second.step_id)
         self.assertNotEqual(domain.step_id, supplier.step_id)
         self.assertEqual((mailbox.provider, mailbox.operation, mailbox.target), (
             "Frontier Messaging Directory", "mailbox_profile_lookup", "user-1",
         ))
+        self.assertEqual((message_scope.provider, message_scope.operation, message_scope.target), (
+            "Frontier Messaging Directory", "message_containment_scope_lookup", "message-1",
+        ))
         self.assertIn(
             ("Frontier Messaging Directory", "mailbox_profile_lookup"),
+            {(tool.provider, tool.operation) for tool in mcp_tools()},
+        )
+        self.assertIn(
+            ("Frontier Messaging Directory", "message_containment_scope_lookup"),
             {(tool.provider, tool.operation) for tool in mcp_tools()},
         )
         tools = mcp_tools()

@@ -1,5 +1,6 @@
 """Reconcile saved metrics with their source run records."""
 
+from collections import Counter
 from dataclasses import fields
 from typing import Any
 
@@ -20,8 +21,13 @@ from .decision_contracts import DecisionContract, DecisionQuestion, validate_evi
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
+    ActionGateCondition,
+    ActionGateConditionStatus,
+    ActionGateDecision,
+    ActionGateOutcome,
     ActionProposal,
     ActionRisk,
+    ActionTargetScope,
     AnalystTier,
     ArtifactRef,
     CacheMode,
@@ -93,6 +99,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             ),
             failure=triage["failure"],
         )
+    _validate_action_gate_evidence(run, case)
     if inputs.get("decision_contract") is not None:
         contract = _record(DecisionContract, inputs["decision_contract"])
         for decision in run.decisions:
@@ -145,6 +152,8 @@ def _require_fields(record_type, value):
         Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},
+        ExperimentRun: {"action_gate_decisions"},
+        ActionProposal: {"target_scope"},
     }.get(record_type, set())
     if (
         not isinstance(value, dict)
@@ -187,6 +196,28 @@ def _validate_role_approvals(action, run):
         )
         if not check.allowed:
             raise SchemaError("recorded action invocation lacks required role approvals")
+
+
+def _validate_action_gate_evidence(run, case):
+    known = Counter([("case", case.case_id)])
+    for source_type, records, attribute in (
+        ("alert", case.alerts, "alert_id"),
+        ("event", case.events, "event_id"),
+        ("entity", case.entities, "entity_id"),
+        ("enrichment", run.enrichment_attempts, "attempt_id"),
+    ):
+        known.update((source_type, getattr(record, attribute)) for record in records)
+    for gate in run.action_gate_decisions:
+        refs = list(gate.proposal.evidence_refs)
+        refs.extend(
+            reference for condition in gate.conditions
+            for reference in condition.evidence_refs
+        )
+        if any(
+            known[(reference.source_type, reference.reference_id)] != 1
+            for reference in refs
+        ):
+            raise SchemaError("action gate evidence must identify one available source record")
 
 
 _CONVERTERS = {
@@ -252,6 +283,7 @@ _CONVERTERS = {
         "enrichment_attempts": lambda value: _records(EnrichmentAttempt, value),
         "action_proposals": lambda value: _records(ActionProposal, value),
         "action_attempts": lambda value: _records(ActionAttempt, value),
+        "action_gate_decisions": lambda value: _records(ActionGateDecision, value),
         "review_requests": lambda value: _records(ReviewRequest, value),
     },
     DecisionRecord: {
@@ -268,6 +300,21 @@ _CONVERTERS = {
     ActionProposal: {
         "risk": ActionRisk,
         "evidence_refs": lambda value: _records(EvidenceRef, value),
+        "target_scope": lambda value: (
+            _record(ActionTargetScope, value) if value is not None else None
+        ),
+    },
+    ActionGateCondition: {
+        "status": ActionGateConditionStatus,
+        "evidence_refs": lambda value: _records(EvidenceRef, value),
+    },
+    ActionGateDecision: {
+        "proposal": lambda value: _record(ActionProposal, value),
+        "outcome": ActionGateOutcome,
+        "conditions": lambda value: _records(ActionGateCondition, value),
+        "requirement_ref": lambda value: (
+            _record(ArtifactRef, value) if value is not None else None
+        ),
     },
     ActionAttempt: {"status": ActionAttemptStatus},
     ReviewRequest: {

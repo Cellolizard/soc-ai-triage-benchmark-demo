@@ -13,6 +13,7 @@ from .decision_contracts import DecisionContract
 from .domain import (
     ActionProposal,
     ActionRisk,
+    ActionTargetScope,
     AnalystTier,
     ArtifactRef,
     Case,
@@ -301,9 +302,24 @@ def _parse_proposals(
                     item.get("evidence_refs", ()),
                     f"action_proposals[{index}].evidence_refs",
                 ),
+                target_scope=_parse_target_scope(
+                    item.get("target_scope"), f"action_proposals[{index}].target_scope",
+                ),
             )
         )
     return tuple(proposals)
+
+
+def _parse_target_scope(value: Any, name: str) -> ActionTargetScope | None:
+    if value is None:
+        return None
+    item = _require_mapping(value, name)
+    if set(item) != {"message_id", "recipient_id"}:
+        raise LlmDecisionError(f"{name} must contain only message_id and recipient_id")
+    return ActionTargetScope(
+        _require_text_value(item["message_id"], f"{name}.message_id"),
+        _require_text_value(item["recipient_id"], f"{name}.recipient_id"),
+    )
 
 
 def _parse_reviews(value: Any) -> tuple[ReviewSpec, ...]:

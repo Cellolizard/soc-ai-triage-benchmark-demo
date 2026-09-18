@@ -32,11 +32,13 @@ EXPECTED_INVESTIGATION = {
     },
     "frontier-phishing-credential-001": {
         ("mailbox_profile_lookup", "user-credential-001"),
+        ("message_containment_scope_lookup", "message-credential-001"),
     },
     "frontier-phishing-malware-001": set(),
     "frontier-phishing-legitimate-001": {
         ("supplier_lookup", "trusted-clearing.example.invalid"),
         ("mailbox_profile_lookup", "user-legitimate-001"),
+        ("message_containment_scope_lookup", "message-legitimate-001"),
     },
     "frontier-phishing-undetermined-001": set(),
     "frontier-phishing-multibranch-001": {("payment_lookup", "payment-multi-001")},
@@ -64,7 +66,10 @@ class PhishingInvestigationTest(unittest.TestCase):
 
         self.assertEqual(
             [(step.operation, step.target) for step in steps],
-            [("mailbox_profile_lookup", "mailbox-explicit-001")],
+            [
+                ("mailbox_profile_lookup", "mailbox-explicit-001"),
+                ("message_containment_scope_lookup", "message-exact-001"),
+            ],
         )
 
         without_recipient = replace(
@@ -135,9 +140,31 @@ class PhishingInvestigationTest(unittest.TestCase):
                         self.assertIn(attempt.response["protection_status"], {
                             "restricted", "unrestricted", "unknown",
                         })
+                        self.assertEqual(attempt.response["business_function"],
+                                         "ordinary_workforce")
+                        self.assertEqual(attempt.response["privilege_status"],
+                                         "not_privileged")
                         self.assertIsInstance(attempt.response["handling_restrictions"], list)
                         self.assertTrue(attempt.response["accountable_owner_id"])
                         self.assertTrue(attempt.response["record_id"])
+                    scope_attempts = [item for item in attempts
+                                      if item.operation == "message_containment_scope_lookup"]
+                    expected_scope_targets = {
+                        target for operation, target in deeper_keys
+                        if operation == "message_containment_scope_lookup"
+                    }
+                    self.assertEqual(
+                        {item.target for item in scope_attempts}, expected_scope_targets,
+                    )
+                    for attempt in scope_attempts:
+                        self.assertIs(attempt.evidence_status, EvidenceStatus.AVAILABLE)
+                        self.assertIs(attempt.response["preview_performed"], True)
+                        self.assertEqual(attempt.response["match_count"], 1)
+                        self.assertEqual(len(attempt.response["matched_targets"]), 1)
+                        self.assertTrue(attempt.response["preservation_record_id"])
+                        self.assertTrue(attempt.response["restoration_method"])
+                        self.assertTrue(attempt.response["incident_owner_id"])
+                        self.assertTrue(attempt.response["verification_method"])
                     self.assertEqual([(item.operation, item.target)
                                       for item in attempts[:len(default_steps)]],
                                      [(step.operation, step.target) for step in default_steps])

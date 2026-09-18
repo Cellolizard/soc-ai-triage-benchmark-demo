@@ -53,6 +53,12 @@ _LOOKUPS = (
         "The exact recipient or mailbox identifier observed in the message event.",
     ),
     _Lookup(
+        "lookup_message_containment_scope", "Frontier Messaging Directory",
+        "message_containment_scope_lookup",
+        "Preview exact message-recipient matches and check preservation and restoration records.",
+        "The exact message ID to preview in the messaging system.",
+    ),
+    _Lookup(
         "lookup_supplier_context", "Frontier Procurement Directory", "supplier_lookup",
         "Look up a supplier's business relationship and verification records.",
         "The supplier domain name to investigate.",

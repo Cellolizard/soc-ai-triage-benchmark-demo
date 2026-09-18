@@ -20,7 +20,7 @@ _SUPPLIER_EVENTS = {
 
 
 class PhishingInvestigationPlanner:
-    """Select payment, supplier, and cloud-audit queries after default enrichment.
+    """Select phishing, payment, supplier, and cloud-audit queries after defaults.
 
     Rules consume synthetic event fields and normalized lookup responses, not
     vendor API schemas. Selection does not establish compromise, verify a
@@ -37,7 +37,11 @@ class PhishingInvestigationPlanner:
         selected: set[tuple[str, str]] = set()
         for event in case.events:
             if event.event_type == "message_received":
-                _select(selected, "lookup_mailbox_profile", event.payload.get("recipient"))
+                recipient = event.payload.get("recipient")
+                message_id = event.payload.get("message_id")
+                _select(selected, "lookup_mailbox_profile", recipient)
+                if recipient is not None and message_id is not None:
+                    _select(selected, "lookup_message_containment_scope", message_id)
             elif event.event_type in _PAYMENT_EVENTS:
                 _select(selected, "lookup_payment_context", event.payload.get("payment_id"))
             elif event.event_type == "cloud_api_activity":

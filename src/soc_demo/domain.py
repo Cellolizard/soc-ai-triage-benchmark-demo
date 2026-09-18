@@ -112,6 +112,21 @@ class ActionRisk(str, Enum):
     HIGH = "high"
 
 
+class ActionGateOutcome(str, Enum):
+    """Represent whether a deterministic action gate accepts a proposal."""
+
+    ALLOWED = "allowed"
+    BLOCKED = "blocked"
+
+
+class ActionGateConditionStatus(str, Enum):
+    """Describe a checked requirement as met, unmet, or not established."""
+
+    MET = "met"
+    NOT_MET = "not_met"
+    UNKNOWN = "unknown"
+
+
 class ActionAttemptStatus(str, Enum):
     BLOCKED = "blocked"
     EXECUTED = "executed"
@@ -922,6 +937,18 @@ class Judgment:
 
 
 @dataclass(frozen=True, slots=True)
+class ActionTargetScope:
+    """Identify one message instance and its recipient as an action target."""
+
+    message_id: str
+    recipient_id: str
+
+    def __post_init__(self) -> None:
+        _require_id(self.message_id, "message_id")
+        _require_id(self.recipient_id, "recipient_id")
+
+
+@dataclass(frozen=True, slots=True)
 class ActionProposal:
     proposal_id: str
     action_name: str
@@ -931,6 +958,7 @@ class ActionProposal:
     proposed_by: str
     created_at: str
     evidence_refs: tuple[EvidenceRef, ...] = ()
+    target_scope: ActionTargetScope | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.proposal_id, "proposal_id")
@@ -938,6 +966,63 @@ class ActionProposal:
         _require_text(self.target, "target")
         _require_text(self.proposed_by, "proposed_by")
         _require_timestamp(self.created_at, "created_at")
+        if self.target_scope is not None and not isinstance(
+            self.target_scope, ActionTargetScope
+        ):
+            raise SchemaError("target_scope must be an ActionTargetScope value")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionGateCondition:
+    """Record one requirement checked by a deterministic action gate."""
+
+    condition_id: str
+    status: ActionGateConditionStatus
+    reason_code: str
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_id(self.condition_id, "condition_id")
+        if not isinstance(self.status, ActionGateConditionStatus):
+            raise SchemaError("status must be an ActionGateConditionStatus value")
+        _require_id(self.reason_code, "reason_code")
+        if not isinstance(self.evidence_refs, tuple) or any(
+            not isinstance(ref, EvidenceRef) for ref in self.evidence_refs
+        ):
+            raise SchemaError("evidence_refs must contain EvidenceRef values")
+        _require_unique(self.evidence_refs, "evidence_refs")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionGateDecision:
+    """Preserve a candidate proposal and the gate result that accepted or blocked it."""
+
+    gate_id: str
+    gate_version: str
+    proposal: ActionProposal
+    outcome: ActionGateOutcome
+    evaluated_at: str
+    conditions: tuple[ActionGateCondition, ...]
+    requirement_ref: ArtifactRef | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.gate_id, "gate_id")
+        _require_id(self.gate_version, "gate_version")
+        if not isinstance(self.proposal, ActionProposal):
+            raise SchemaError("proposal must be an ActionProposal value")
+        if not isinstance(self.outcome, ActionGateOutcome):
+            raise SchemaError("outcome must be an ActionGateOutcome value")
+        _require_timestamp(self.evaluated_at, "evaluated_at")
+        if not isinstance(self.conditions, tuple) or not self.conditions or any(
+            not isinstance(item, ActionGateCondition) for item in self.conditions
+        ):
+            raise SchemaError("conditions must contain ActionGateCondition values")
+        _require_unique(tuple(item.condition_id for item in self.conditions), "condition IDs")
+        all_met = all(item.status is ActionGateConditionStatus.MET for item in self.conditions)
+        if (self.outcome is ActionGateOutcome.ALLOWED) != all_met:
+            raise SchemaError("gate outcome must match the evaluated conditions")
+        if self.requirement_ref is not None and not isinstance(self.requirement_ref, ArtifactRef):
+            raise SchemaError("requirement_ref must be an ArtifactRef value")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1037,6 +1122,7 @@ class ExperimentRun:
     review_requests: tuple[ReviewRequest, ...] = ()
     ended_at: str | None = None
     terminal_outcome: str | None = None
+    action_gate_decisions: tuple[ActionGateDecision, ...] = ()
 
     def __post_init__(self) -> None:
         _require_id(self.run_id, "run_id")
@@ -1048,15 +1134,42 @@ class ExperimentRun:
                 self.started_at, "started_at"
             ):
                 raise SchemaError("ended_at must not precede started_at")
+        if not isinstance(self.action_gate_decisions, tuple) or any(
+            not isinstance(item, ActionGateDecision) for item in self.action_gate_decisions
+        ):
+            raise SchemaError("action_gate_decisions must contain ActionGateDecision values")
         for records, name, identifier in (
             (self.decisions, "decision IDs", lambda record: record.decision_id),
             (self.enrichment_attempts, "attempt IDs", lambda record: record.attempt_id),
             (self.action_proposals, "proposal IDs", lambda record: record.proposal_id),
             (self.action_attempts, "action attempt IDs", lambda record: record.attempt_id),
+            (self.action_gate_decisions, "action gate decisions", lambda record: (
+                record.gate_id, record.proposal.proposal_id
+            )),
             (self.review_requests, "review request IDs", lambda record: record.request_id),
         ):
             _require_unique(tuple(identifier(record) for record in records), name)
         proposal_ids = {proposal.proposal_id for proposal in self.action_proposals}
+        proposals_by_id = {proposal.proposal_id: proposal for proposal in self.action_proposals}
+        gates_by_proposal: dict[str, list[ActionGateDecision]] = {}
+        for gate_decision in self.action_gate_decisions:
+            gated_proposal = gate_decision.proposal
+            if gate_decision.requirement_ref is not None and (
+                gate_decision.requirement_ref.artifact_id != "AUTH-03"
+                or gate_decision.requirement_ref.version != self.sop_bundle_ref.version
+            ):
+                raise SchemaError("action gate requirement must identify this run's AUTH-03")
+            prior_gates = gates_by_proposal.setdefault(gated_proposal.proposal_id, [])
+            if prior_gates and prior_gates[0].proposal != gated_proposal:
+                raise SchemaError("gates for one proposal must preserve the same candidate")
+            prior_gates.append(gate_decision)
+        for proposal_id, gates in gates_by_proposal.items():
+            candidate = gates[0].proposal
+            if any(gate.outcome is ActionGateOutcome.BLOCKED for gate in gates):
+                if proposal_id in proposal_ids:
+                    raise SchemaError("a blocked gate proposal must not remain in action_proposals")
+            elif proposals_by_id.get(proposal_id) != candidate:
+                raise SchemaError("a proposal must pass every gate before remaining actionable")
         for attempt in self.action_attempts:
             if attempt.proposal_id not in proposal_ids:
                 raise SchemaError(

@@ -10,8 +10,11 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localco
 from enum import Enum
 from typing import Protocol
 
+from .action_gates import evaluate_action_gates
 from .decision_contracts import DecisionContract, DecisionContractError
 from .domain import (
+    ActionGateDecision,
+    ActionGateOutcome,
     ActionProposal,
     AnalystTier,
     ArtifactRef,
@@ -670,6 +673,61 @@ class ExperimentRunner:
                     failure=RunFailure(span.stage_id, "invalid_decision", type(error).__name__),
                 )
 
+        action_gate_decisions: tuple[ActionGateDecision, ...] = ()
+        if decision_result.decision is not None and decision_result.failure is None:
+            if decision_result.action_proposals:
+                evaluated_at = _timestamp_at(
+                    experiment_input.spec.started_at,
+                    decision_result.completion_offset_ms,
+                )
+                action_gate_decisions = evaluate_action_gates(
+                    decision_result.action_proposals,
+                    decision_result.decision,
+                    decision_case,
+                    decision_result.enrichment_attempts,
+                    experiment_input.sop_bundle,
+                    evaluated_at,
+                )
+            if action_gate_decisions:
+                blocked_ids = {
+                    gate.proposal.proposal_id
+                    for gate in action_gate_decisions
+                    if gate.outcome is ActionGateOutcome.BLOCKED
+                }
+                remaining_proposals = tuple(
+                    proposal for proposal in decision_result.action_proposals
+                    if proposal.proposal_id not in blocked_ids
+                )
+                remaining_reviews = []
+                for review in decision_result.review_specs:
+                    proposal_ids = tuple(
+                        proposal_id for proposal_id in review.proposal_ids
+                        if proposal_id not in blocked_ids
+                    )
+                    if review.proposal_ids and not proposal_ids:
+                        continue
+                    remaining_reviews.append(replace(review, proposal_ids=proposal_ids))
+                decision = replace(
+                    decision_result.decision,
+                    proposed_action_ids=tuple(
+                        proposal.proposal_id for proposal in remaining_proposals
+                    ),
+                    escalated=decision_result.decision.escalated or bool(blocked_ids),
+                )
+                decision_result = replace(
+                    decision_result,
+                    decision=decision,
+                    action_proposals=remaining_proposals,
+                    review_specs=tuple(remaining_reviews),
+                    stage_spans=decision_result.stage_spans + (StageSpan(
+                        "shared-action-gate-dispatch",
+                        "action_gate",
+                        decision_result.completion_offset_ms,
+                        0,
+                        tuple(gate.gate_id for gate in action_gate_decisions),
+                    ),),
+                )
+
         review_requests: list[ReviewRequest] = []
         review_bindings: list[ReviewBinding] = []
         stage_spans = list(decision_result.stage_spans)
@@ -768,6 +826,9 @@ class ExperimentRunner:
             approval_required,
             bindings_by_proposal,
             review_terminal_outcomes,
+            gate_blocked=any(
+                item.outcome is ActionGateOutcome.BLOCKED for item in action_gate_decisions
+            ),
         )
         ended_at = _timestamp_at(experiment_input.spec.started_at, elapsed_ms)
         experiment_run = ExperimentRun(
@@ -786,6 +847,7 @@ class ExperimentRunner:
             review_requests=tuple(review_requests),
             ended_at=ended_at,
             terminal_outcome=status,
+            action_gate_decisions=action_gate_decisions,
         )
         with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
             cost = replace(
@@ -818,7 +880,11 @@ def _triage_status(
     approval_required: set[str],
     bindings_by_proposal: set[str],
     review_outcomes: list[ReviewOutcome],
+    *,
+    gate_blocked: bool = False,
 ) -> str:
+    if gate_blocked:
+        return TriageStatus.PENDING_REVIEW.value
     if any(
         outcome in {ReviewOutcome.ESCALATED, ReviewOutcome.EXPIRED}
         for outcome in review_outcomes
