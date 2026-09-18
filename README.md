@@ -296,6 +296,13 @@ questions. A separate decision policy must interpret those answers and construct
 the final judgments, action proposals, and reviews; assessment questions do not
 validate an LLM proposal's compliance.
 
+`PhishingTypeSafeAssessmentPolicy` in `soc_demo.phishing_typesafe` applies the
+phishing SOP's `PH-ID-07` route to unresolved and suspected findings. It requests
+an explicit Tier 2 review with the corresponding evidence request. It does not
+propose response actions or use model confidence thresholds. A conclusive
+assessment from this policy does not establish incident closure or authorize
+actions.
+
 The shared runner validates final decisions before simulated review. Invalid
 output records a failed run with no dispatched proposals or reviews and retains
 incurred costs and provider outputs. Malformed LLM proposals stop before TypeSafe

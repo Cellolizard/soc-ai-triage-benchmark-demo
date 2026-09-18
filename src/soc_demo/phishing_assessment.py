@@ -32,7 +32,7 @@ _PAYMENT_STATES = {
     "requested": "pending", "prepared": "pending", "approved": "pending", "queued": "pending",
     "sent": "sent", "settled": "sent", "rejected": "rejected",
 }
-_REVIEW_EVIDENCE = {
+PHISHING_REVIEW_EVIDENCE = {
     "message_assessment": "Preserve and assess message content and independent business context.",
     "credential_exposure": "Identify the access material, its destination, and affected user.",
     "application_access_exposure": "Link grants and tokens to the user and verify authorization.",
@@ -141,7 +141,7 @@ class PhishingAssessmentPolicy:
             reviews = (ReviewSpec(
                 "phishing-assessment-review",
                 "Unresolved assessment: " + " ".join(
-                    f"{key}: {_REVIEW_EVIDENCE[key]}" for key in unresolved
+                    f"{key}: {PHISHING_REVIEW_EVIDENCE[key]}" for key in unresolved
                 ) + (" " + instruction_gaps if "instruction_verification" in unresolved else ""),
                 ("continue_investigation", "escalate"), (self.review_step,),
                 requirement_refs=(self.review_requirement,),
