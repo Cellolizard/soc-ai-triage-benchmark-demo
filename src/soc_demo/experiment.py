@@ -19,6 +19,7 @@ from .domain import (
     AnalystTier,
     ArtifactRef,
     CacheMode,
+    Case,
     DecisionRecord,
     EnrichmentAttempt,
     ExperimentRun,
@@ -495,6 +496,65 @@ class DecisionComponent(Protocol):
         """Return a normalized decision for the supplied experiment input."""
 
 
+@dataclass(frozen=True, slots=True)
+class DecisionPostprocessingResult:
+    """Contain a transformed decision and its action and review records."""
+
+    decision: DecisionRecord
+    action_proposals: tuple[ActionProposal, ...]
+    review_specs: tuple[ReviewSpec, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.decision, DecisionRecord):
+            raise WorkflowError("decision must be a DecisionRecord value")
+        if not isinstance(self.action_proposals, tuple):
+            raise WorkflowError("action_proposals must be a tuple")
+        if any(not isinstance(item, ActionProposal) for item in self.action_proposals):
+            raise WorkflowError("action_proposals must contain ActionProposal values")
+        proposal_ids = tuple(item.proposal_id for item in self.action_proposals)
+        if len(set(proposal_ids)) != len(proposal_ids):
+            raise WorkflowError("action proposals must have unique IDs")
+        if set(proposal_ids) != set(self.decision.proposed_action_ids):
+            raise WorkflowError("decision and action proposal IDs must match")
+        if not isinstance(self.review_specs, tuple):
+            raise WorkflowError("review_specs must be a tuple")
+        if any(not isinstance(item, ReviewSpec) for item in self.review_specs):
+            raise WorkflowError("review_specs must contain ReviewSpec values")
+        review_ids = tuple(item.review_id for item in self.review_specs)
+        if len(set(review_ids)) != len(review_ids):
+            raise WorkflowError("review specifications must have unique IDs")
+        for review in self.review_specs:
+            if not set(review.proposal_ids).issubset(set(proposal_ids)):
+                raise WorkflowError("review references an unknown proposal")
+
+
+class DecisionPostProcessor(Protocol):
+    """Define a deterministic transformation after an experiment-arm decision."""
+
+    version: str
+
+    def process(
+        self,
+        decision: DecisionRecord,
+        action_proposals: tuple[ActionProposal, ...],
+        review_specs: tuple[ReviewSpec, ...],
+        case: Case,
+        enrichment_attempts: tuple[EnrichmentAttempt, ...],
+    ) -> DecisionPostprocessingResult:
+        """Transform an arm result before shared validation and action gates.
+
+        Args:
+            decision: Decision record returned by the experiment arm.
+            action_proposals: Proposals returned by the experiment arm.
+            review_specs: Reviews associated with those proposals.
+            case: Evidence context used for the decision.
+            enrichment_attempts: Evidence acquired during the experiment.
+
+        Returns:
+            The transformed decision, proposals, and review specifications.
+        """
+
+
 class ReviewResolver(Protocol):
     """Define the human-review simulation boundary."""
 
@@ -624,6 +684,21 @@ class TriageResult:
 class ExperimentRunner:
     """Run decisions, optional evidence acquisition, and shared human review."""
 
+    decision_postprocessors: tuple[DecisionPostProcessor, ...] = ()
+
+    def __post_init__(self) -> None:
+        try:
+            postprocessors = tuple(self.decision_postprocessors)
+        except TypeError as error:
+            raise WorkflowError("decision_postprocessors must be iterable") from error
+        for item in postprocessors:
+            version = getattr(item, "version", None)
+            if not isinstance(version, str) or not version.strip():
+                raise WorkflowError("each decision postprocessor must declare a version")
+            if not callable(getattr(item, "process", None)):
+                raise WorkflowError("each decision postprocessor must implement process")
+        self.decision_postprocessors = postprocessors
+
     def run(
         self,
         experiment_input: ExperimentInput,
@@ -637,6 +712,18 @@ class ExperimentRunner:
             raise WorkflowError("experiment_input must be an ExperimentInput value")
         if not callable(getattr(analyst, "resolve", None)):
             raise WorkflowError("analyst must implement resolve")
+        declared_postprocessors = experiment_input.spec.configuration.settings.get(
+            "decision_postprocessors", (),
+        )
+        expected_postprocessors = tuple(
+            item.version for item in self.decision_postprocessors
+        )
+        if not isinstance(declared_postprocessors, (tuple, list)) or tuple(
+            declared_postprocessors
+        ) != expected_postprocessors:
+            raise WorkflowError(
+                "configuration decision_postprocessors must match the configured postprocessors"
+            )
         investigation_trace = None
         decision_case = experiment_input.scenario.case
         if investigation is not None:
@@ -653,6 +740,37 @@ class ExperimentRunner:
             raise WorkflowError("component.decide must return a DecisionResult value")
         if decision_result.human_task is not None:
             raise WorkflowError("human tasks require a configured resumable investigation")
+        if decision_result.decision is not None and decision_result.failure is None:
+            for index, postprocessor in enumerate(self.decision_postprocessors, start=1):
+                transformed = postprocessor.process(
+                    decision_result.decision,
+                    decision_result.action_proposals,
+                    decision_result.review_specs,
+                    decision_case,
+                    decision_result.enrichment_attempts,
+                )
+                if not isinstance(transformed, DecisionPostprocessingResult):
+                    raise WorkflowError(
+                        "decision postprocessors must return DecisionPostprocessingResult"
+                    )
+                processor_version = postprocessor.version
+                _require_identifier(processor_version, "decision postprocessor version")
+                decision_result = replace(
+                    decision_result,
+                    decision=transformed.decision,
+                    action_proposals=transformed.action_proposals,
+                    review_specs=transformed.review_specs,
+                    stage_spans=decision_result.stage_spans + (StageSpan(
+                        f"decision-postprocess-{index}-{processor_version}",
+                        "decision_postprocessing",
+                        decision_result.completion_offset_ms,
+                        0,
+                        (
+                            transformed.decision.decision_id,
+                            *(item.proposal_id for item in transformed.action_proposals),
+                        ),
+                    ),),
+                )
         contract = experiment_input.decision_contract
         if contract is not None and decision_result.failure is None:
             span = StageSpan(

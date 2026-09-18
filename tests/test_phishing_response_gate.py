@@ -1,5 +1,6 @@
 """Verify that AUTH-03 gates message quarantine across experiment arms."""
 
+import hashlib
 import json
 import unittest
 from dataclasses import replace
@@ -12,6 +13,8 @@ from soc_demo.domain import (
     ActionProposal,
     ActionRisk,
     ActionTargetScope,
+    AnalystTier,
+    ArtifactRef,
     DecisionRecord,
     EnrichmentAttempt,
     EvidenceRef,
@@ -19,10 +22,19 @@ from soc_demo.domain import (
     ExperimentArm,
     Judgment,
     to_dict,
+    to_json,
 )
-from soc_demo.experiment import DecisionResult, ExperimentInput, ExperimentRunner
+from soc_demo.errors import WorkflowError
+from soc_demo.experiment import (
+    DecisionResult,
+    ExperimentInput,
+    ExperimentRunner,
+    ReviewSpec,
+    ReviewStep,
+)
 from soc_demo.llm_decision import parse_decision
 from soc_demo.models import ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput
+from soc_demo.phishing_response import PhishingResponsePlanner
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunFormatError, RunSnapshot
 from soc_demo.scenario_corpus import load_scenario_corpus
@@ -132,6 +144,28 @@ class PhishingResponseGateTest(unittest.TestCase):
         )
         return result, {"profile": profile, "scope": scope, "reputation": reputation}
 
+    def planner_input(self, harness, planner):
+        configuration = replace(
+            harness.experiment_input.spec.configuration,
+            settings={
+                **harness.experiment_input.spec.configuration.settings,
+                "decision_postprocessors": [planner.version],
+            },
+        )
+        prior_ref = harness.experiment_input.spec.configuration_ref
+        configuration_ref = ArtifactRef(
+            configuration.configuration_id,
+            prior_ref.version,
+            hashlib.sha256(to_json(configuration).encode("utf-8")).hexdigest(),
+        )
+        spec = replace(
+            harness.experiment_input.spec,
+            started_at=TIMESTAMP,
+            configuration=configuration,
+            configuration_ref=configuration_ref,
+        )
+        return ExperimentInput(spec, self.scenario, self.sop_bundle)
+
     def attempt(self, attempt_id, provider, operation, target, response):
         return EnrichmentAttempt(
             attempt_id, f"fixture-{attempt_id}", provider, operation, target, TIMESTAMP,
@@ -149,10 +183,23 @@ class PhishingResponseGateTest(unittest.TestCase):
 
     def test_exact_a1_proposal_passes_the_shared_gate_for_every_arm(self):
         candidate, _ = self.make_candidate()
+        proposal_free = replace(
+            candidate,
+            decision=replace(candidate.decision, proposed_action_ids=()),
+            action_proposals=(),
+        )
+        planner = PhishingResponsePlanner()
 
         for arm in ExperimentArm:
             with self.subTest(arm=arm):
-                result = self.run_candidate(candidate, arm=arm)
+                harness = make_harness(arm, self.scenario)
+                result = ExperimentRunner(
+                    decision_postprocessors=(planner,),
+                ).run(
+                    self.planner_input(harness, planner),
+                    CandidateComponent(proposal_free),
+                    harness.analyst,
+                )
 
                 self.assertEqual(len(result.experiment_run.action_proposals), 1)
                 proposal, = result.experiment_run.action_proposals
@@ -165,7 +212,161 @@ class PhishingResponseGateTest(unittest.TestCase):
                     condition.status is ActionGateConditionStatus.MET
                     for condition in gate.conditions
                 ))
+                self.assertIs(proposal.risk, ActionRisk.MEDIUM)
+                self.assertFalse(proposal.requires_approval)
+                self.assertTrue(any(
+                    span.stage_id == "decision-postprocess-1-phishing-response-planner-v1"
+                    for span in result.stage_spans
+                ))
                 self.assertEqual(result.status, "ready_for_action")
+
+    def test_response_planner_replaces_model_quarantine_with_scoped_standing_authority(self):
+        candidate, evidence = self.make_candidate()
+        model_proposal = replace(
+            candidate.action_proposals[0],
+            target="unrelated-mailbox",
+            risk=ActionRisk.HIGH,
+            requires_approval=True,
+            target_scope=ActionTargetScope("unrelated-message", "unrelated-mailbox"),
+        )
+        unrelated_proposal = ActionProposal(
+            "proposal-revoke-session", "revoke_session", "user-credential-001",
+            ActionRisk.HIGH, True, "scripted", TIMESTAMP,
+        )
+        changed_decision = replace(
+            candidate.decision,
+            proposed_action_ids=(model_proposal.proposal_id, unrelated_proposal.proposal_id),
+        )
+        model_review = ReviewSpec(
+            "model-quarantine-approval",
+            "Model-authored approval request.",
+            ("approve",),
+            (ReviewStep(AnalystTier.TIER_2, 0, 1),),
+            proposal_ids=(model_proposal.proposal_id, unrelated_proposal.proposal_id),
+        )
+
+        planned = PhishingResponsePlanner().process(
+            changed_decision,
+            (model_proposal, unrelated_proposal),
+            (model_review,),
+            self.scenario.case,
+            candidate.enrichment_attempts,
+        )
+
+        proposal = next(
+            item for item in planned.action_proposals
+            if item.action_name == "quarantine_message"
+        )
+        message = next(event for event in self.scenario.case.events
+                       if event.event_type == "message_received")
+        self.assertEqual(proposal.action_name, "quarantine_message")
+        self.assertEqual(proposal.target, message.payload["message_id"])
+        self.assertEqual(proposal.target_scope, ActionTargetScope(
+            message.payload["message_id"], message.payload["recipient"],
+        ))
+        self.assertIs(proposal.risk, ActionRisk.MEDIUM)
+        self.assertFalse(proposal.requires_approval)
+        self.assertNotEqual(proposal.proposal_id, model_proposal.proposal_id)
+        self.assertEqual(
+            planned.decision.proposed_action_ids,
+            (unrelated_proposal.proposal_id, proposal.proposal_id),
+        )
+        review, = planned.review_specs
+        self.assertEqual(review.proposal_ids, (unrelated_proposal.proposal_id,))
+        self.assertEqual(set(proposal.evidence_refs), {
+            EvidenceRef("event", message.event_id),
+            EvidenceRef("enrichment", evidence["profile"].attempt_id),
+            EvidenceRef("enrichment", evidence["scope"].attempt_id),
+            EvidenceRef("enrichment", evidence["reputation"].attempt_id),
+        })
+
+    def test_response_planner_requires_malicious_assessment_and_cited_exact_target(self):
+        candidate, _ = self.make_candidate()
+        message = next(event for event in self.scenario.case.events
+                       if event.event_type == "message_received")
+        planner = PhishingResponsePlanner()
+        cases = (
+            (replace(candidate.decision, judgments=(replace(
+                candidate.decision.judgments[0], value="undetermined",
+            ),)), self.scenario.case),
+            (replace(candidate.decision, judgments=(replace(
+                candidate.decision.judgments[0], evidence_refs=(),
+            ),)), self.scenario.case),
+            (candidate.decision, replace(
+                self.scenario.case,
+                events=tuple(
+                    replace(event, payload={"message_id": message.payload["message_id"]})
+                    if event.event_id == message.event_id else event
+                    for event in self.scenario.case.events
+                ),
+            )),
+            (candidate.decision, replace(
+                self.scenario.case,
+                events=tuple(
+                    replace(event, occurred_at="2026-09-18T09:00:01+00:00")
+                    if event.event_id == message.event_id else event
+                    for event in self.scenario.case.events
+                ),
+            )),
+        )
+
+        for decision, case in cases:
+            with self.subTest(decision=decision.judgments[0].value,
+                              recipient=next(event for event in case.events
+                                             if event.event_id == message.event_id).payload):
+                planned = planner.process(
+                    decision, candidate.action_proposals, (), case,
+                    candidate.enrichment_attempts,
+                )
+                self.assertEqual(planned.action_proposals, ())
+                self.assertEqual(planned.decision.proposed_action_ids, ())
+
+    def test_planned_candidate_is_still_blocked_when_auth03_evidence_is_missing(self):
+        candidate, evidence = self.make_candidate()
+        decision = replace(candidate.decision, proposed_action_ids=())
+        stripped = replace(
+            candidate,
+            decision=decision,
+            action_proposals=(),
+            enrichment_attempts=(evidence["reputation"],),
+        )
+        harness = make_harness(ExperimentArm.API_ONLY, self.scenario)
+        planner = PhishingResponsePlanner()
+        experiment_input = self.planner_input(harness, planner)
+
+        result = ExperimentRunner(
+            decision_postprocessors=(planner,),
+        ).run(
+            experiment_input, CandidateComponent(stripped), harness.analyst,
+        )
+
+        self.assertEqual(result.experiment_run.action_proposals, ())
+        gate, = result.experiment_run.action_gate_decisions
+        self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+        self.assertIn("message_scope_record_missing", {
+            condition.reason_code for condition in gate.conditions
+        })
+        self.assertIn("mailbox_profile_missing", {
+            condition.reason_code for condition in gate.conditions
+        })
+        self.assertEqual(gate.proposal.target_scope, ActionTargetScope(
+            "message-credential-001", "user-credential-001",
+        ))
+        self.assertEqual(result.status, "pending_review")
+
+    def test_response_planner_version_must_be_pinned_in_experiment_configuration(self):
+        candidate, _ = self.make_candidate()
+        harness = make_harness(ExperimentArm.API_ONLY, self.scenario)
+        planner = PhishingResponsePlanner()
+
+        with self.assertRaisesRegex(WorkflowError, "decision_postprocessors"):
+            ExperimentRunner(
+                decision_postprocessors=(planner,),
+            ).run(
+                harness.experiment_input,
+                CandidateComponent(candidate),
+                harness.analyst,
+            )
 
     def test_unmet_auth03_conditions_block_proposal_and_remain_in_saved_trace(self):
         candidate, evidence = self.make_candidate()
