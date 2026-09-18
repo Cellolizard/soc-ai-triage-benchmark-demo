@@ -36,7 +36,9 @@ class PhishingInvestigationPlanner:
         case = context.case
         selected: set[tuple[str, str]] = set()
         for event in case.events:
-            if event.event_type in _PAYMENT_EVENTS:
+            if event.event_type == "message_received":
+                _select(selected, "lookup_mailbox_profile", event.payload.get("recipient"))
+            elif event.event_type in _PAYMENT_EVENTS:
                 _select(selected, "lookup_payment_context", event.payload.get("payment_id"))
             elif event.event_type == "cloud_api_activity":
                 _select(selected, "lookup_cloud_activity", event.payload.get("principal"))

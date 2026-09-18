@@ -48,6 +48,11 @@ _LOOKUPS = (
         "Look up identity context for a workforce user.", "The workforce user ID to investigate.",
     ),
     _Lookup(
+        "lookup_mailbox_profile", "Frontier Messaging Directory", "mailbox_profile_lookup",
+        "Look up mailbox type, VIP status, handling restrictions, and accountable owner.",
+        "The exact recipient or mailbox identifier observed in the message event.",
+    ),
+    _Lookup(
         "lookup_supplier_context", "Frontier Procurement Directory", "supplier_lookup",
         "Look up a supplier's business relationship and verification records.",
         "The supplier domain name to investigate.",

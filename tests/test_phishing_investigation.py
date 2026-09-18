@@ -30,9 +30,14 @@ EXPECTED_INVESTIGATION = {
     "frontier-phishing-bec-sent-001": {
         ("payment_lookup", "payment-bec-sent-001"), ("supplier_lookup", "example.invalid"),
     },
-    "frontier-phishing-credential-001": set(),
+    "frontier-phishing-credential-001": {
+        ("mailbox_profile_lookup", "user-credential-001"),
+    },
     "frontier-phishing-malware-001": set(),
-    "frontier-phishing-legitimate-001": {("supplier_lookup", "trusted-clearing.example.invalid")},
+    "frontier-phishing-legitimate-001": {
+        ("supplier_lookup", "trusted-clearing.example.invalid"),
+        ("mailbox_profile_lookup", "user-legitimate-001"),
+    },
     "frontier-phishing-undetermined-001": set(),
     "frontier-phishing-multibranch-001": {("payment_lookup", "payment-multi-001")},
     "frontier-phishing-cloud-privileged-001": {("audit_log_lookup", "user-cloud-001")},
@@ -40,6 +45,37 @@ EXPECTED_INVESTIGATION = {
 
 
 class PhishingInvestigationTest(unittest.TestCase):
+    def test_mailbox_profile_lookup_uses_only_an_explicit_message_recipient(self):
+        scenario = load_scenario_corpus(CORPUS_ROOT).select(
+            scenario_ids=("frontier-phishing-credential-001",)
+        )[0].scenario
+        message = next(event for event in scenario.case.events
+                       if event.event_type == "message_received")
+        case = replace(
+            scenario.case,
+            events=(replace(
+                message, payload={"message_id": "message-exact-001",
+                                  "recipient": "mailbox-explicit-001"},
+            ),),
+            alerts=tuple(replace(alert, event_ids=()) for alert in scenario.case.alerts),
+        )
+
+        steps = PhishingInvestigationPlanner().plan(InvestigationContext(case, {}))
+
+        self.assertEqual(
+            [(step.operation, step.target) for step in steps],
+            [("mailbox_profile_lookup", "mailbox-explicit-001")],
+        )
+
+        without_recipient = replace(
+            case,
+            events=(replace(message, payload={"message_id": "message-exact-001"}),),
+        )
+        self.assertEqual(
+            PhishingInvestigationPlanner().plan(InvestigationContext(without_recipient, {})),
+            (),
+        )
+
     def test_corpus_investigation_preserves_defaults_and_precedes_each_api_decision(self):
         defaults = DefaultEnrichmentPlanner()
         layers = (InvestigationLayer("phishing", PhishingInvestigationPlanner(), 12),)
@@ -80,6 +116,28 @@ class PhishingInvestigationTest(unittest.TestCase):
 
                     self.assertIsNone(result.failure)
                     attempts = result.experiment_run.enrichment_attempts
+                    mailbox_attempts = [item for item in attempts
+                                        if item.operation == "mailbox_profile_lookup"]
+                    self.assertEqual(
+                        {(item.operation, item.target) for item in mailbox_attempts},
+                        {item for item in deeper_keys
+                         if item[0] == "mailbox_profile_lookup"},
+                    )
+                    for attempt in mailbox_attempts:
+                        self.assertIs(attempt.evidence_status, EvidenceStatus.AVAILABLE)
+                        self.assertEqual(attempt.response["mailbox_id"], attempt.target)
+                        self.assertIn(attempt.response["mailbox_type"], {
+                            "user", "shared", "group", "resource", "service", "unknown",
+                        })
+                        self.assertIn(attempt.response["vip_status"], {
+                            "vip", "not_vip", "unknown",
+                        })
+                        self.assertIn(attempt.response["protection_status"], {
+                            "restricted", "unrestricted", "unknown",
+                        })
+                        self.assertIsInstance(attempt.response["handling_restrictions"], list)
+                        self.assertTrue(attempt.response["accountable_owner_id"])
+                        self.assertTrue(attempt.response["record_id"])
                     self.assertEqual([(item.operation, item.target)
                                       for item in attempts[:len(default_steps)]],
                                      [(step.operation, step.target) for step in default_steps])
