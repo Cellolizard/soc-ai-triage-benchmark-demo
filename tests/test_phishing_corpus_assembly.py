@@ -1,0 +1,202 @@
+"""Verify the phishing corpus uses one contract across all five arm boundaries."""
+
+import json
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+from soc_demo.corpus_configuration import CorpusRunFactory
+from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, to_dict
+from soc_demo.experiment import ReviewStep, ScriptedResolution
+from soc_demo.errors import WorkflowError
+from soc_demo.llm_decision import LlmCostModel, timestamp_at
+from soc_demo.models import (
+    ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput, ToolCall,
+)
+from soc_demo.phishing_corpus import PhishingCorpusAssembly
+from soc_demo.phishing_decision import phishing_decision_contract
+from soc_demo.scenario_corpus import load_scenario_corpus
+from soc_demo.sop_markdown import load_sop_markdown_bundle_file
+from soc_demo.sops import SopBundleCatalog
+from soc_demo.typesafe import ChoiceAnswer, TypeSafeResponse, TypeSafeUsage
+from soc_demo.typesafe_decision import TypeSafeCostModel
+from test_workflow import make_cost_model
+from fault_support import make_harness
+
+
+ROOT = Path(__file__).parents[1]
+LLM_ARMS = {ExperimentArm.LLM_ONLY, ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}
+TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
+
+
+class ConservativeModel:
+    version = "scripted-uncertain-v1"
+
+    def __init__(self):
+        self.calls = []
+
+    def generate(self, request):
+        self.calls.append(request)
+        if request.call_id == "llm-decision":
+            entity = next(item for item in request.input["case"]["entities"]
+                          if item["entity_type"] == "user")
+            tool = next(tool for tool in request.tools if tool.name == "lookup_identity_context")
+            return ModelResponse(
+                call_id=request.call_id, response_id="tool-selection", provider=request.provider,
+                model=request.model, status=ModelResponseStatus.REQUIRES_ACTION,
+                output_text=None, normalized_output=None,
+                tool_calls=(ToolCall("identity-call", tool.name,
+                                     {"target": entity["normalized_value"]}),),
+                usage=ModelUsage(10, 2), received_at=timestamp_at(request.requested_at, 5),
+                simulated_latency_ms=5,
+            )
+        contract = phishing_decision_contract()
+        values = {question.question_id: question.uncertain_value for question in contract.questions}
+        output = {
+            "judgments": [{"question_id": key, "value": value} for key, value in values.items()],
+            "evidence_refs": [], "action_proposals": [], "reviews": [],
+            "abstained": True, "escalated": True,
+        }
+        output_text = json.dumps(output)
+        return ModelResponse(
+            call_id=request.call_id, response_id="uncertain-decision", provider=request.provider,
+            model=request.model, status=ModelResponseStatus.COMPLETED, output_text=output_text,
+            normalized_output=NormalizedJsonOutput(output, output_text), tool_calls=(),
+            usage=ModelUsage(100, 20), received_at=timestamp_at(request.requested_at, 5),
+            simulated_latency_ms=5,
+        )
+
+
+class ConservativeTypeSafe:
+    version = "scripted-uncertain-v1"
+
+    def __init__(self):
+        self.calls = []
+
+    def evaluate(self, request):
+        self.calls.append(request)
+        if request.call_id == "typesafe-primary-decision":
+            answers = {
+                question.question_id: ChoiceAnswer(
+                    question.uncertain_value,
+                    {choice: float(choice == question.uncertain_value)
+                     for choice in question.choices}, 1,
+                ) for question in phishing_decision_contract().questions
+            }
+        else:
+            answers = {"sop_adherence": ChoiceAnswer(
+                "unknown", {"supported": 0, "unsupported": 0, "unknown": 1}, 1,
+            )}
+        return TypeSafeResponse(
+            call_id=request.call_id, response_id="uncertain-typesafe", model=request.model,
+            answers=answers, usage=TypeSafeUsage(50, 10),
+            received_at=timestamp_at(request.requested_at, 5), simulated_latency_ms=5,
+        )
+
+
+class PhishingCorpusAssemblyTest(unittest.TestCase):
+    def test_all_cases_run_through_five_arms_without_ground_truth_in_provider_context(self):
+        catalog = SopBundleCatalog((load_sop_markdown_bundle_file(
+            ROOT / "sops/frontier-bank/requirements.json"
+        ),))
+        entries = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries
+        models = []
+        typesafes = []
+
+        def model_for(_):
+            client = ConservativeModel()
+            models.append(client)
+            return client
+
+        def typesafe_for(_):
+            client = ConservativeTypeSafe()
+            typesafes.append(client)
+            return client
+
+        assembly = PhishingCorpusAssembly(
+            catalog=catalog, model_client_for=model_for, typesafe_client_for=typesafe_for,
+            review_step=ReviewStep(AnalystTier.TIER_2, 100, 144_000),
+            payment_max_age_ms=3_600_000, max_mcp_tool_calls=1,
+            llm_cost_model=LlmCostModel("1", "2"),
+            typesafe_cost_model=TypeSafeCostModel("1", "2"),
+        )
+        factories = {}
+        for arm in ExperimentArm:
+            config = make_harness(arm, entries[0].scenario).experiment_input.spec.configuration
+            factories[arm] = CorpusRunFactory(
+                run_group="phishing-integration", configuration=config,
+                configuration_version="1", trial_index=0,
+                workflow_version="phishing-workflow-v1", policy_version="phishing-policy-v1",
+                analyst_cost_model=make_cost_model(),
+                review_timing=tuple(ReviewStep(tier, 100, 144_000) for tier in AnalystTier),
+                analyst_version="scripted-review-v1",
+                analyst_responses={entry.scenario.scenario_id: {
+                    "phishing-assessment-review-tier_2": ScriptedResolution(
+                        ReviewOutcome.ESCALATED, "continue_investigation"
+                    ),
+                    "phishing-sop-check-review-tier_2": ScriptedResolution(
+                        ReviewOutcome.ESCALATED, "continue_investigation"
+                    ),
+                } for entry in entries},
+                policy_latency_ms=10, cache_latency_ms=5,
+                decision_contract=phishing_decision_contract(),
+            )
+
+        runs = assembly.run(entries, factories)
+
+        self.assertEqual(len(runs), len(entries) * len(ExperimentArm))
+        self.assertEqual({run.entry.scenario.scenario_id for run in runs},
+                         {entry.scenario.scenario_id for entry in entries})
+        self.assertTrue(all(run.triage_result.failure is None for run in runs))
+        for run in runs:
+            arm = run.experiment_input.spec.configuration.arm
+            record = run.triage_result.experiment_run
+            self.assertEqual(len(record.decisions[0].judgments), 7)
+            self.assertEqual(bool(run.triage_result.model_requests), arm in LLM_ARMS)
+            self.assertEqual(bool(run.triage_result.typesafe_requests), arm in TYPESAFE_ARMS)
+            self.assertEqual(bool(run.triage_result.investigation.mcp_tool_executions)
+                             if run.triage_result.investigation else False,
+                             arm is ExperimentArm.LLM_ONLY)
+            self.assertTrue(record.enrichment_attempts)
+            self.assertEqual(Decimal(run.triage_result.cost.llm_cost_usd) > 0,
+                             arm in LLM_ARMS)
+            self.assertEqual(Decimal(run.triage_result.cost.typesafe_cost_usd) > 0,
+                             arm in TYPESAFE_ARMS)
+            if arm is ExperimentArm.LLM_ONLY:
+                self.assertEqual(len(record.enrichment_attempts), 1)
+                self.assertNotIn("enrichment", run.triage_result.model_requests[0].input)
+                self.assertTrue(run.triage_result.model_requests[0].tools)
+                self.assertEqual(len(run.triage_result.model_requests), 2)
+                self.assertEqual(len(run.triage_result.model_requests[1].input["tool_results"]), 1)
+            elif arm in LLM_ARMS:
+                self.assertIn("enrichment", run.triage_result.model_requests[0].input)
+                self.assertEqual(run.triage_result.model_requests[0].tools, ())
+            if (arm is not ExperimentArm.LLM_ONLY
+                    and run.entry.scenario.scenario_id == "frontier-phishing-credential-001"):
+                self.assertIn("mailbox_profile_lookup",
+                              {attempt.operation for attempt in record.enrichment_attempts})
+            if arm is ExperimentArm.API_LLM_TYPESAFE:
+                self.assertEqual(len(record.review_requests), 1)
+                self.assertEqual(record.review_requests[0].analyst_tier, AnalystTier.TIER_2)
+                self.assertTrue(record.decisions[0].abstained)
+            self.assertNotIn("ground_truth", json.dumps(to_dict(record)))
+        for client in (*models, *typesafes):
+            for request in client.calls:
+                self.assertNotIn("ground_truth", json.dumps(to_dict(request)))
+                self.assertIn("decision_contract", json.dumps(to_dict(request)))
+        for name, changed_factory in (
+            ("run_group", replace(factories[ExperimentArm.API_LLM], run_group="different")),
+            ("seed", replace(
+                factories[ExperimentArm.API_LLM],
+                configuration=replace(factories[ExperimentArm.API_LLM].configuration, seed=8),
+            )),
+        ):
+            with self.subTest(control=name), self.assertRaisesRegex(
+                WorkflowError, "shared trial controls"
+            ):
+                assembly.run(entries, {**factories, ExperimentArm.API_LLM: changed_factory})
+
+
+if __name__ == "__main__":
+    unittest.main()
