@@ -25,6 +25,7 @@ def render_investigation(document: dict[str, Any], *, snapshot_hash: str) -> Non
         st.info("No final findings were recorded.")
 
     _render_model_activity(triage, investigation, snapshot_hash)
+    _render_typesafe_activity(triage, snapshot_hash)
 
     findings = [
         {"Question": judgment["question_id"], "Source": item["source_namespace"],
@@ -69,6 +70,99 @@ def render_investigation(document: dict[str, Any], *, snapshot_hash: str) -> Non
     with st.expander("Acquisition configuration"):
         st.caption("Private synthetic scripts are experiment inputs, not collected evidence.")
         st.json(document["investigation_config"], expanded=False)
+
+
+def _render_typesafe_activity(triage: dict[str, Any], snapshot_hash: str) -> None:
+    """Display recorded TypeSafe calls and their typed answers by turn."""
+    requests = triage.get("typesafe_requests", [])
+    if not requests:
+        return
+    responses_by_call = {
+        response["call_id"]: response for response in triage.get("typesafe_responses", [])
+    }
+    spans = tuple(
+        span for span in triage.get("stage_spans", []) if span["kind"] == "typesafe_call"
+    )
+    failure = triage.get("failure")
+    rows = []
+    for index, request in enumerate(requests):
+        call_id = request["call_id"]
+        response = responses_by_call.get(call_id)
+        stage = next(
+            (span for span in spans if span["stage_id"].startswith(f"{call_id}-")),
+            None,
+        )
+        failed_stage = failure is not None and stage is not None and (
+            failure["stage_id"] == stage["stage_id"]
+        )
+        latency = (
+            str(stage["duration_ms"])
+            if stage is not None and not (failed_stage and not failure["duration_known"])
+            else "Unavailable"
+        )
+        questions = request.get("questions", {})
+        answers = response.get("answers", {}) if response is not None else {}
+        usage = response.get("usage", {}) if response is not None else {}
+        call_number = _typesafe_turn_number(call_id, index)
+        rows.append({
+            "Turn": call_number,
+            "Model": request["model"],
+            "Questions": len(questions),
+            "Recorded answers": f"{len(answers)} / {len(questions)}",
+            "Answer summary": _answer_summary(answers),
+            "Tokens (input/output)": (
+                f"{usage['input_tokens']} / {usage['output_tokens']}"
+                if response is not None else "Unavailable"
+            ),
+            "Latency (ms)": latency,
+            "Status": "Complete" if response is not None else "No valid response",
+        })
+
+    st.subheader("TypeSafe activity")
+    st.caption(
+        "Typed answers are assessment outputs, not action authority. Missing responses and "
+        "unknown latency remain unavailable."
+    )
+    st.dataframe(rows, hide_index=True, width="stretch", key=f"typesafe_turns_{snapshot_hash}")
+    with st.expander("TypeSafe turn details"):
+        selected = st.selectbox(
+            "TypeSafe turn",
+            range(len(requests)),
+            format_func=lambda index: (
+                f"Turn {_typesafe_turn_number(requests[index]['call_id'], index)}: "
+                f"{requests[index]['call_id']}"
+            ),
+            key=f"typesafe_turn_{snapshot_hash}",
+        )
+        request = requests[selected]
+        call_id = request["call_id"]
+        stage = next(
+            (span for span in spans if span["stage_id"].startswith(f"{call_id}-")),
+            None,
+        )
+        st.json({
+            "request": request,
+            "response": responses_by_call.get(call_id),
+            "stage": stage,
+        }, expanded=False)
+
+
+def _answer_summary(answers: dict[str, Any]) -> str:
+    """Return compact primitive values for the TypeSafe activity table."""
+    values = []
+    for question_id, answer in answers.items():
+        answer_value = next(
+            (answer[key] for key in ("noul", "choice", "score") if key in answer),
+            "Unavailable",
+        )
+        values.append(f"{question_id}={answer_value}")
+    return "; ".join(values) if values else "Unavailable"
+
+
+def _typesafe_turn_number(call_id: str, fallback_index: int) -> int:
+    """Return the one-based investigation turn encoded by an assessment call ID."""
+    suffix = call_id.rpartition("-")[2]
+    return int(suffix) + 1 if suffix.isdigit() else fallback_index + 1
 
 
 def _duration(task: dict[str, Any], kind: str) -> int:

@@ -18,6 +18,7 @@ from soc_demo.domain import ExperimentArm
 from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
 from soc_demo.run_capture import capture_run
 from soc_demo.sqlite_runs import SqliteRunStore
+from test_api_typesafe_investigation import run_investigation as run_typesafe_investigation
 from test_sqlite_runs import make_snapshot
 
 
@@ -239,6 +240,43 @@ class DashboardTest(unittest.TestCase):
         app.selectbox(key="inspect_run").set_value(f"{DEMO_VERSION}-api_only").run()
         self.assertFalse(any(
             "Requested tools" in item.value.columns for item in app.dataframe
+        ))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_resumable_typesafe_turns_show_answers_and_unknown_failures(self):
+        experiment_input, _, configuration, result = run_typesafe_investigation(
+            include_second=False,
+            client_exception=True,
+        )
+        snapshot = capture_run(
+            experiment_input,
+            result,
+            investigation_config=configuration,
+        )
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+        before = self.path.read_bytes()
+
+        app = self.app()
+        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+
+        self.assertFalse(app.exception)
+        table = table_with(app, "Answer summary").set_index("Turn")
+        self.assertEqual(table.loc[1, "Answer summary"], "is_malicious=0.1")
+        self.assertEqual(table.loc[1, "Recorded answers"], "1 / 1")
+        self.assertEqual(table.loc[1, "Latency (ms)"], "15")
+        self.assertEqual(table.loc[1, "Status"], "Complete")
+        self.assertEqual(table.loc[2, "Answer summary"], "Unavailable")
+        self.assertEqual(table.loc[2, "Recorded answers"], "0 / 1")
+        self.assertEqual(table.loc[2, "Latency (ms)"], "Unavailable")
+        self.assertEqual(table.loc[2, "Status"], "No valid response")
+
+        app.selectbox(key=f"typesafe_turn_{snapshot.content_hash}").set_value(1).run()
+        details = tuple(json.loads(item.value) for item in app.json)
+        self.assertTrue(any(
+            isinstance(document.get("request"), dict)
+            and document["request"].get("call_id") == "typesafe-assessment-turn-1"
+            for document in details
         ))
         self.assertEqual(self.path.read_bytes(), before)
 

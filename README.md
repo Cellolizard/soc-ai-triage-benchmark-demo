@@ -147,6 +147,9 @@ configuration, not collected evidence. Unknown costs remain unavailable.
 LLM-only investigation details show each model turn, requested tools, completed or
 failed calls, and whether a result was released to a later turn. Select a turn to
 inspect its saved model request and response, tool arguments, and normalized result.
+Resumable API+TypeSafe investigations show typed assessments, token usage, recorded
+latency, and request/response details. Missing responses and unknown durations remain
+unavailable.
 
 For a comparison, select one run per architecture from the current page and choose
 a baseline. Each selection forms one paired observation, subject to the same
