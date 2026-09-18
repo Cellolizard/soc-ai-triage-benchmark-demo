@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from .decision_contracts import DecisionContract
-from .domain import Case, EnrichmentAttempt, SchemaError, to_dict
+from .domain import Case, EnrichmentAttempt, Judgment, SchemaError, to_dict
 from .errors import WorkflowError
 from .experiment import ExperimentInput
 from .failures import RunFailure
@@ -18,6 +18,7 @@ from .provider_calls import record_provider_call
 from .sops import ResolvedSopBundle
 from .trace import StageSpan
 from .typesafe import (
+    ChoiceAnswer,
     ChoiceQuestion,
     TypeSafeClient,
     TypeSafeError,
@@ -55,6 +56,61 @@ class ContractQuestionPlanner:
             )
             for question in self.contract.questions
         }
+
+
+def judgments_from_typesafe_response(
+    contract: DecisionContract,
+    response: TypeSafeResponse,
+) -> tuple[Judgment, ...]:
+    """Convert a complete TypeSafe Choice response into shared judgments.
+
+    Args:
+        contract: Assessment contract used to define the questions and choices.
+        response: Validated TypeSafe response for those questions.
+
+    Returns:
+        The judgments in contract question order, with TypeSafe confidence and
+        probability values preserved.
+
+    Raises:
+        WorkflowError: The response does not contain one valid Choice answer per
+            contract question.
+    """
+    if not isinstance(contract, DecisionContract):
+        raise WorkflowError("contract must be a DecisionContract value")
+    if not isinstance(response, TypeSafeResponse):
+        raise WorkflowError("response must be a TypeSafeResponse value")
+    questions = {question.question_id: question for question in contract.questions}
+    if set(response.answers) != set(questions):
+        raise WorkflowError(
+            "TypeSafe response must answer every contract question exactly once"
+        )
+
+    judgments = []
+    for question in contract.questions:
+        answer = response.answers[question.question_id]
+        if not isinstance(answer, ChoiceAnswer):
+            raise WorkflowError(
+                f"TypeSafe answer for {question.question_id} must be a Choice answer"
+            )
+        if answer.choice not in question.choices:
+            raise WorkflowError(
+                f"TypeSafe answer for {question.question_id} is not a permitted contract answer"
+            )
+        if set(answer.probabilities) != set(question.choices):
+            raise WorkflowError(
+                f"TypeSafe probabilities for {question.question_id} must match contract choices"
+            )
+        judgments.append(Judgment(
+            judgment_id=f"judgment-{response.call_id}-{question.question_id}",
+            question_id=question.question_id,
+            value=answer.choice,
+            component=f"typesafe:{response.model}",
+            created_at=response.received_at,
+            confidence=answer.confidence,
+            probabilities=answer.probabilities,
+        ))
+    return tuple(judgments)
 
 
 def build_typesafe_state(
