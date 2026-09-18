@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 
 from .decision_contracts import DecisionContractError, validate_evidence_references
-from .domain import Case, Event
+from .domain import Case
 from .errors import WorkflowError
 from .experiment import DecisionResult, ExperimentCost, ExperimentInput, _timestamp_at
 from .failures import RunFailure
@@ -20,6 +20,7 @@ from .investigation import (
     InvestigationContext,
     InvestigationTrace,
     ResumableDecisionComponent,
+    visible_investigation_case,
 )
 from .trace import StageSpan
 
@@ -75,7 +76,7 @@ def run_investigation(
 
     while True:
         logical_time = _timestamp_at(spec.started_at, elapsed_ms)
-        case = _visible_case(
+        case = visible_investigation_case(
             experiment_input.scenario.case, logical_time,
             tuple(task.evidence_event for task in task_results if task.evidence_event is not None),
         )
@@ -141,30 +142,6 @@ def run_investigation(
             analyst_cost_usd=task.labor_cost_usd or "0",
             unknown_charge_count=task.unknown_charge_count,
         ))
-
-
-def _visible_case(original: Case, as_of: str, collected: tuple[Event, ...]) -> Case:
-    cutoff = _source_time(as_of)
-    if _source_time(original.opened_at) > cutoff:
-        raise WorkflowError("investigation cannot begin before the case opens")
-    events = tuple(event for event in original.events if _source_time(event.occurred_at) <= cutoff)
-    event_keys = {(event.source_namespace, event.event_id) for event in events}
-    alerts = tuple(replace(
-        alert, event_ids=tuple(event_id for event_id in alert.event_ids
-                               if (alert.source_namespace, event_id) in event_keys),
-    ) for alert in original.alerts if _source_time(alert.created_at) <= cutoff)
-    if not alerts:
-        raise WorkflowError("investigation requires an alert available at its start")
-    if any((event.source_namespace, event.event_id) in event_keys for event in collected):
-        raise WorkflowError("collected evidence conflicts with an existing event")
-    visible_entity_keys = {(alert.source_namespace, entity_id)
-                           for alert in alerts for entity_id in alert.entity_ids}
-    all_alert_entity_keys = {(alert.source_namespace, entity_id)
-                            for alert in original.alerts for entity_id in alert.entity_ids}
-    entities = tuple(entity for entity in original.entities
-                     if (entity.source_namespace, entity.entity_id) in visible_entity_keys
-                     or (entity.source_namespace, entity.entity_id) not in all_alert_entity_keys)
-    return deepcopy(replace(original, alerts=alerts, events=events + collected, entities=entities))
 
 
 def _validate_turn(step, offset_ms, started_at, run_id, work) -> None:

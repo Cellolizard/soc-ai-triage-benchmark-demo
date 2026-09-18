@@ -90,6 +90,9 @@ def validate_pairs(
                 "experiment_input.sop_bundle": inputs["sop_bundle"],
                 "experiment_input.decision_contract": inputs.get("decision_contract"),
                 "triage_result.analyst_version": document["triage_result"]["analyst_version"],
+                "investigation_config": document.get("investigation_config"),
+                "investigation_version": (document["triage_result"].get("investigation")
+                                          or {}).get("version"),
             })
             if controls is not None:
                 for label, value in current_controls.items():

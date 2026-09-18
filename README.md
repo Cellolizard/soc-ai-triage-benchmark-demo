@@ -433,10 +433,9 @@ turn's duration and charge as unknown.
 
 This Python API is opt-in. The `bec-replay` command enables it for one configured
 case. Existing one-pass adapters, MCP tools, the `demo` command, and the dashboard
-do not initiate these investigations. Snapshot capture and loading
-reject non-null investigation traces until reconstruction is supported; existing
-snapshots remain compatible. Acquisition does not classify payment instructions
-or establish independent contact authentication.
+do not initiate these investigations. To capture an investigation, supply its
+configuration as described in [Run storage](#run-storage). Acquisition does not
+classify payment instructions or establish independent contact authentication.
 
 ### Deterministic phishing acquisition
 
@@ -480,7 +479,7 @@ and charges can remain in a failed run but cannot support a decision. Serial
 acquisition cannot run alongside response actions: a policy that proposes an
 action while requesting human evidence fails rather than deferring that action.
 This adapter does not implement concurrent urgent financial referrals, payment
-intervention, MCP acquisition, or saved investigation snapshots.
+intervention, or MCP acquisition.
 
 ## Role-based action approvals
 
@@ -534,6 +533,30 @@ results, optional simulated action results, and calculated metrics. Snapshots
 preserve failure records and unknown costs or durations. Raw provider response
 bodies are excluded; normalized model outputs are retained.
 
+For a resumable investigation, pass the same `InvestigationConfig` used for
+execution:
+
+```python
+snapshot = capture_run(inputs, result, investigation_config=config)
+```
+
+Investigation snapshots use format version 2 and retain the acquisition limits,
+synthetic response scripts, task results, and turn offsets. Capture rejects a
+missing or mismatched configuration. One-pass runs continue to use format version
+1; existing snapshots remain readable without migration.
+
+Loading reconciles human-task records with the pinned scripts, verifies their
+stages against the run timeline, and reconstructs the evidence delivered to the
+final decision turn. It rejects citations to undelivered events, omitted incurred
+labor, and missing unknown-charge counts for unpriced human work. It does not
+invoke decision components or providers. Components can record additional labor,
+so the task and review charges establish a minimum, not an exact overall total.
+
+These checks establish internal consistency, not source authenticity or correctness
+of a decision. Private synthetic scripts remain part of the saved experiment
+record; they are not decision-component inputs. The `bec-replay` CLI still prints
+an unsaved report.
+
 `SqliteRunStore` saves, loads, and filters snapshots in an explicitly selected local
 database. Saving identical content under the same run ID has no effect. Saving
 different content under an existing run ID raises `RunConflictError`.
@@ -552,6 +575,8 @@ compares each arm with a selected baseline. Each pair must contain the same
 scenario, SOP, seed, cache controls, and shared workflow settings. All pairs must
 contain the same arms, with one run per arm and no reused run IDs. Requested model
 references must match across runs that use that provider family.
+Paired investigations must also use the same acquisition configuration and runner
+version. A one-pass run cannot be paired with a resumable investigation.
 
 Reports retain run hashes, execution mode, failure counts, and measurement
 coverage. Deltas subtract the paired baseline. Unknown charges or durations

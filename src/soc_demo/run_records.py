@@ -70,7 +70,7 @@ class RunSnapshot:
     @property
     def schema_version(self) -> int:
         """Return the snapshot schema version."""
-        return 1
+        return self.to_dict()["schema_version"]
 
     @property
     def content_hash(self) -> str:
@@ -131,15 +131,23 @@ class RunStore(Protocol):
 
 
 def _validate_document(document: Any) -> None:
-    if not isinstance(document, dict) or set(document) != {
-        "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
-    }:
-        raise RunFormatError("snapshot fields do not match the supported schema")
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+    if not isinstance(document, dict):
+        raise RunFormatError("snapshot must be a JSON object")
+    version = document.get("schema_version")
+    if type(version) is not int or version not in {1, 2}:
         raise RunFormatError("snapshot schema version is not supported")
+    expected = {
+        "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
+    }
+    if version == 2:
+        expected.add("investigation_config")
+    if set(document) != expected:
+        raise RunFormatError("snapshot fields do not match the supported schema")
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
     triage = document["triage_result"]
+    if (triage.get("investigation") is not None) != (version == 2):
+        raise RunFormatError("investigation traces require snapshot schema version 2")
     triage_run = triage["experiment_run"]
     action = document["action_result"]
     run = action["experiment_run"] if action is not None else triage_run

@@ -27,6 +27,7 @@ from .domain import (
     CacheMode,
     DecisionRecord,
     EnrichmentAttempt,
+    Event,
     EventFinding,
     EvidenceRef,
     EvidenceStatus,
@@ -39,8 +40,14 @@ from .domain import (
     RunMode,
     SchemaError,
 )
-from .experiment import ExperimentInput, TriageResult
+from .experiment import AnalystCostModel, AnalystRate, ExperimentInput, TriageResult
 from .failures import RunFailure
+from .human_tasks import (
+    HumanLaborRate, HumanTaskPhase, HumanTaskPhaseKind, HumanTaskRequest, HumanTaskResult,
+    HumanTaskScript, HumanTaskStatus, HumanTaskSubject,
+)
+from .investigation import InvestigationConfig, InvestigationTrace
+from .investigation_validation import restore_investigation_case
 from .metric_records import CostBreakdown, RunMetrics, RunTrace
 from .metrics import calculate_run_metrics
 from .scenarios import load_scenario, validate_scenario_ref
@@ -54,8 +61,6 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     action = document["action_result"]
     _require_fields(ExperimentInput, inputs)
     _require_fields(TriageResult, triage)
-    if triage.get("investigation") is not None:
-        raise SchemaError("investigation snapshots are not supported")
     if action is not None:
         _require_fields(ActionExecutionResult, action)
     run = _record(ExperimentRun, (action or triage)["experiment_run"])
@@ -64,27 +69,39 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     scenario = load_scenario(inputs["scenario"])
     validate_scenario_ref(scenario, run.scenario_ref)
     failure = _record(RunFailure, triage["failure"]) if triage["failure"] is not None else None
+    spans = _records(StageSpan, triage["stage_spans"])
+    cost = _record(CostBreakdown, triage["cost"])
+    case = scenario.case
+    investigation = triage.get("investigation")
+    if investigation is not None:
+        case = restore_investigation_case(
+            case, _record(ExperimentRun, triage["experiment_run"]),
+            _record(InvestigationTrace, investigation),
+            _record(InvestigationConfig, document["investigation_config"]), spans, cost,
+            _record(AnalystCostModel, inputs["spec"]["analyst_cost_model"]),
+        )
     if inputs.get("decision_contract") is not None:
         contract = _record(DecisionContract, inputs["decision_contract"])
         for decision in run.decisions:
             contract.validate(
-                decision, scenario.case, run.enrichment_attempts, run.action_proposals
+                decision, case, run.enrichment_attempts, run.action_proposals
             )
     else:
         for decision in run.decisions:
-            if any(judgment.event_findings for judgment in decision.judgments):
+            if investigation is not None or any(
+                judgment.event_findings for judgment in decision.judgments
+            ):
                 validate_evidence_references(
-                    decision, scenario.case, run.enrichment_attempts, run.action_proposals
+                    decision, case, run.enrichment_attempts, run.action_proposals
                 )
     if (triage["status"] == "failed") != (failure is not None):
         raise SchemaError("failed triage requires a failure record")
-    spans = _records(StageSpan, triage["stage_spans"])
     if action is not None:
         spans += _records(StageSpan, action["stage_spans"])
     trace = RunTrace(
         experiment_run=run,
         stage_spans=spans,
-        cost=_record(CostBreakdown, triage["cost"]),
+        cost=cost,
         audit_events=_records(AuditEvent, action["audit_events"]) if action is not None else (),
         scenario_family=scenario.family.value,
         severity=scenario.severity.value,
@@ -158,6 +175,30 @@ def _validate_role_approvals(action, run):
 
 
 _CONVERTERS = {
+    InvestigationConfig: {"scripts": lambda value: _records(HumanTaskScript, value)},
+    InvestigationTrace: {
+        "configuration_ref": lambda value: _record(ArtifactRef, value),
+        "task_results": lambda value: _records(HumanTaskResult, value),
+        "turn_offsets_ms": _tuple,
+    },
+    HumanTaskScript: {
+        "subject": lambda value: _record(HumanTaskSubject, value),
+        "labor_rate": lambda value: _record(HumanLaborRate, value),
+        "phases": lambda value: _records(HumanTaskPhase, value),
+        "outcome": HumanTaskStatus,
+    },
+    HumanTaskPhase: {"kind": HumanTaskPhaseKind},
+    HumanTaskRequest: {"subject": lambda value: _record(HumanTaskSubject, value)},
+    HumanTaskResult: {
+        "request": lambda value: _record(HumanTaskRequest, value),
+        "script_ref": lambda value: _record(ArtifactRef, value),
+        "labor_rate": lambda value: _record(HumanLaborRate, value),
+        "status": HumanTaskStatus,
+        "stage_spans": lambda value: _records(StageSpan, value),
+        "evidence_event": lambda value: _record(Event, value) if value is not None else None,
+    },
+    AnalystCostModel: {"rates": lambda value: _records(AnalystRate, value)},
+    AnalystRate: {"tier": AnalystTier},
     RoleApprovalPolicy: {
         "principals": lambda value: _records(ApprovalPrincipal, value),
         "scopes": lambda value: _records(AuthorityScope, value),

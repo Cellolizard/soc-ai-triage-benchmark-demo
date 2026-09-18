@@ -368,11 +368,11 @@ class InvestigationTest(unittest.TestCase):
                 self.assertEqual(result.experiment_run.enrichment_attempts, (attempt,))
                 self.assertEqual(Decimal(result.cost.other_cost_usd), Decimal("2"))
 
-    def test_continuation_requires_opt_in_and_cannot_enter_unsupported_snapshots(self):
+    def test_continuation_requires_opt_in_and_cannot_enter_legacy_snapshots(self):
         experiment_input, intent, configuration = inputs()
         component = Component(lambda context: turn(context))
         result = run(experiment_input, component, configuration)
-        with self.assertRaisesRegex(RunFormatError, "investigation snapshots"):
+        with self.assertRaisesRegex(RunFormatError, "investigation_config"):
             capture_run(experiment_input, result)
         legacy = replace(result, investigation=None)
         document = capture_run(experiment_input, legacy).to_dict()

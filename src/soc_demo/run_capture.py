@@ -11,6 +11,7 @@ from typing import Any
 
 from .actions import ActionExecutionResult
 from .experiment import ExperimentInput, TriageResult
+from .investigation import InvestigationConfig
 from .metrics import calculate_run_metrics, trace_from_action, trace_from_triage
 from .models import ModelResponse
 from .run_records import RunFormatError, RunSnapshot
@@ -21,6 +22,8 @@ def capture_run(
     experiment_input: ExperimentInput,
     triage_result: TriageResult,
     action_result: ActionExecutionResult | None = None,
+    *,
+    investigation_config: InvestigationConfig | None = None,
 ) -> RunSnapshot:
     """Capture a terminal run without provider clients or raw response bodies.
 
@@ -32,7 +35,12 @@ def capture_run(
     if not isinstance(triage_result, TriageResult):
         raise RunFormatError("triage_result must be a TriageResult value")
     if triage_result.investigation is not None:
-        raise RunFormatError("investigation snapshots are not supported")
+        if not isinstance(investigation_config, InvestigationConfig):
+            raise RunFormatError("investigation_config is required for investigation snapshots")
+        if investigation_config.reference != triage_result.investigation.configuration_ref:
+            raise RunFormatError("investigation_config does not match the recorded investigation")
+    elif investigation_config is not None:
+        raise RunFormatError("investigation_config requires an investigation trace")
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):
         raise RunFormatError("action_result must be an ActionExecutionResult value")
     trace = (
@@ -41,12 +49,14 @@ def capture_run(
         else trace_from_action(triage_result, action_result, experiment_input.scenario)
     )
     document = {
-        "schema_version": 1,
+        "schema_version": 2 if investigation_config is not None else 1,
         "experiment_input": _serialize(experiment_input),
         "triage_result": _serialize(triage_result),
         "action_result": _serialize(action_result),
         "metrics": _serialize(calculate_run_metrics(trace)),
     }
+    if investigation_config is not None:
+        document["investigation_config"] = _serialize(investigation_config)
     try:
         return RunSnapshot(json.dumps(document, allow_nan=False))
     except (TypeError, ValueError) as error:

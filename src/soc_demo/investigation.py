@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from .decision_contracts import DecisionContract
-from .domain import ArtifactRef, Case, EnrichmentAttempt
+from .domain import ArtifactRef, Case, EnrichmentAttempt, Event
+from .errors import WorkflowError
 from .human_tasks import (
     HumanTaskError,
     HumanTaskResult,
@@ -121,3 +123,31 @@ class InvestigationTrace:
     turn_offsets_ms: tuple[int, ...]
     version: str = "investigation-runner-v1"
     component_version: str = field(default="unversioned-component", kw_only=True)
+
+
+def visible_investigation_case(original: Case, as_of: str, collected: tuple[Event, ...]) -> Case:
+    """Project the source case and collected evidence available at a turn's start."""
+    def timestamp(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    cutoff = timestamp(as_of)
+    if timestamp(original.opened_at) > cutoff:
+        raise WorkflowError("investigation cannot begin before the case opens")
+    events = tuple(event for event in original.events if timestamp(event.occurred_at) <= cutoff)
+    event_keys = {(event.source_namespace, event.event_id) for event in events}
+    alerts = tuple(replace(
+        alert, event_ids=tuple(event_id for event_id in alert.event_ids
+                               if (alert.source_namespace, event_id) in event_keys),
+    ) for alert in original.alerts if timestamp(alert.created_at) <= cutoff)
+    if not alerts:
+        raise WorkflowError("investigation requires an alert available at its start")
+    if any((event.source_namespace, event.event_id) in event_keys for event in collected):
+        raise WorkflowError("collected evidence conflicts with an existing event")
+    visible_entity_keys = {(alert.source_namespace, entity_id)
+                           for alert in alerts for entity_id in alert.entity_ids}
+    all_alert_entity_keys = {(alert.source_namespace, entity_id)
+                            for alert in original.alerts for entity_id in alert.entity_ids}
+    entities = tuple(entity for entity in original.entities
+                     if (entity.source_namespace, entity.entity_id) in visible_entity_keys
+                     or (entity.source_namespace, entity.entity_id) not in all_alert_entity_keys)
+    return deepcopy(replace(original, alerts=alerts, events=events + collected, entities=entities))

@@ -128,6 +128,6 @@ def bec_replay_report(run: CorpusRun) -> dict[str, object]:
             "This serial investigation does not perform urgent financial referral "
             "or response actions.",
             "Findings do not measure full SOP compliance or provider performance.",
-            "Investigation snapshots cannot be saved or inspected in the dashboard.",
+            "This command does not save a snapshot or add the run to the dashboard.",
         ],
     }

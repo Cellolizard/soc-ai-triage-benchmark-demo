@@ -259,7 +259,7 @@ class RunCaptureTest(unittest.TestCase):
     def test_rejects_unknown_versions_and_inconsistent_metrics(self):
         harness = make_harness(ExperimentArm.API_LLM, make_scenario())
         snapshot = capture_run(harness.experiment_input, harness.run())
-        for version in (0, 2, True, "1"):
+        for version in (0, 3, True, "1"):
             with self.subTest(version=version):
                 document = snapshot.to_dict()
                 document["schema_version"] = version
