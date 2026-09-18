@@ -134,20 +134,36 @@ def _validate_document(document: Any) -> None:
     if not isinstance(document, dict):
         raise RunFormatError("snapshot must be a JSON object")
     version = document.get("schema_version")
-    if type(version) is not int or version not in {1, 2}:
+    if type(version) is not int or version not in {1, 2, 3}:
         raise RunFormatError("snapshot schema version is not supported")
     expected = {
         "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
     }
-    if version == 2:
+    if version in {2, 3}:
         expected.add("investigation_config")
     if set(document) != expected:
         raise RunFormatError("snapshot fields do not match the supported schema")
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
     triage = document["triage_result"]
-    if (triage.get("investigation") is not None) != (version == 2):
-        raise RunFormatError("investigation traces require snapshot schema version 2")
+    if (triage.get("investigation") is not None) != (version in {2, 3}):
+        raise RunFormatError("investigation traces require snapshot schema version 2 or 3")
+    if version == 3:
+        investigation = triage["investigation"]
+        if not isinstance(investigation, dict) or not {
+            "turns", "mcp_tool_executions",
+        }.issubset(investigation):
+            raise RunFormatError("schema version 3 requires complete MCP investigation records")
+        if not document["investigation_config"].get("mcp_tool_definitions"):
+            raise RunFormatError("schema version 3 requires configured MCP tools")
+    elif version == 2:
+        investigation = triage["investigation"]
+        if (
+            "turns" in investigation or "mcp_tool_executions" in investigation
+            or document["investigation_config"].get("mcp_tool_definitions")
+            or any(request.get("tools") for request in triage["model_requests"])
+        ):
+            raise RunFormatError("MCP investigation records require snapshot schema version 3")
     triage_run = triage["experiment_run"]
     action = document["action_result"]
     run = action["experiment_run"] if action is not None else triage_run

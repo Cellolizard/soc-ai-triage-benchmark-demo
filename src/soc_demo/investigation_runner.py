@@ -19,10 +19,16 @@ from .investigation import (
     InvestigationConfig,
     InvestigationContext,
     InvestigationTrace,
+    InvestigationTurn,
     ResumableDecisionComponent,
     visible_investigation_case,
 )
-from .mcp import McpToolResult, MockMcpServer
+from .mcp import (
+    McpToolExecution,
+    McpToolExecutionStatus,
+    McpToolResult,
+    MockMcpServer,
+)
 from .trace import StageSpan
 
 
@@ -72,16 +78,34 @@ def run_investigation(
     cost = ExperimentCost()
     task_results = []
     mcp_tool_results: list[McpToolResult] = []
+    mcp_tool_executions: list[McpToolExecution] = []
+    turns: list[InvestigationTurn] = []
     mcp_call_ids: set[str] = set()
     previous_model_response_id = None
     offsets = []
     elapsed_ms = 0
     version = "unversioned-component"
+    active_turn_index = None
+    active_turn_start = 0
+    active_model_request_ids = ()
+    active_task_request_id = None
+
+    def close_turn():
+        nonlocal active_turn_index
+        if active_turn_index is None:
+            return
+        turns.append(InvestigationTurn(
+            active_turn_index, active_turn_start, elapsed_ms,
+            active_model_request_ids, active_task_request_id,
+        ))
+        active_turn_index = None
 
     def finish(result, case):
+        close_turn()
         return result, case, InvestigationTrace(
             configuration.reference, tuple(task_results), tuple(offsets),
             component_version=result.component_version,
+            turns=tuple(turns), mcp_tool_executions=tuple(mcp_tool_executions),
         )
 
     def fail(code, error, case, *, duration_known=True):
@@ -99,6 +123,10 @@ def run_investigation(
         return finish(result, case)
 
     while True:
+        active_turn_index = len(offsets)
+        active_turn_start = elapsed_ms
+        active_model_request_ids = ()
+        active_task_request_id = None
         logical_time = _timestamp_at(spec.started_at, elapsed_ms)
         case = visible_investigation_case(
             experiment_input.scenario.case, logical_time,
@@ -121,6 +149,10 @@ def run_investigation(
             step = deepcopy(component.advance(deepcopy(context)))
         except Exception as error:
             return fail("investigation_component_error", error, case, duration_known=False)
+        if isinstance(step, DecisionResult):
+            active_model_request_ids = tuple(
+                request.call_id for request in step.model_requests
+            )
         try:
             _validate_turn(step, elapsed_ms, spec.started_at, spec.run_id, work)
             if len(offsets) > 1 and step.component_version != version:
@@ -140,7 +172,9 @@ def run_investigation(
             if len(set(call_ids)) != len(call_ids) or mcp_call_ids.intersection(call_ids):
                 return fail("mcp_tool_call_reused", WorkflowError(), case)
             previous_model_response_id = step.model_responses[-1].response_id
-            for tool_call in step.mcp_tool_calls:
+            execution_start = len(mcp_tool_executions)
+            for call_ordinal, tool_call in enumerate(step.mcp_tool_calls):
+                call_start = elapsed_ms
                 try:
                     result = mcp_server.call(
                         spec.run_id,
@@ -149,16 +183,21 @@ def run_investigation(
                     )
                 except SchemaError as error:
                     span = StageSpan(
-                        f"mcp-{tool_call.call_id}", "mcp_tool", elapsed_ms, 0,
+                        f"mcp-{tool_call.call_id}", "mcp_tool", call_start, 0,
                         (tool_call.call_id,),
                     )
                     work["stage_spans"] += (span,)
+                    mcp_tool_executions.append(McpToolExecution(
+                        previous_model_response_id, active_turn_index, call_ordinal,
+                        call_start, call_start, tool_call, McpToolExecutionStatus.FAILED,
+                        error_code="tool_execution_failed",
+                    ))
                     return fail("mcp_tool_error", error, case)
                 mcp_call_ids.add(tool_call.call_id)
                 attempt = result.enrichment_attempt
                 work["enrichment_attempts"] += (attempt,)
                 work["stage_spans"] += (StageSpan(
-                    f"mcp-{tool_call.call_id}", "mcp_tool", elapsed_ms,
+                    f"mcp-{tool_call.call_id}", "mcp_tool", call_start,
                     attempt.simulated_latency_ms, (attempt.attempt_id,),
                 ),)
                 amount = "0" if attempt.cost_usd is None else _decimal_string(
@@ -169,11 +208,21 @@ def run_investigation(
                     unknown_charge_count=int(attempt.cost_usd is None),
                 ))
                 elapsed_ms += attempt.simulated_latency_ms
+                mcp_tool_executions.append(McpToolExecution(
+                    previous_model_response_id, active_turn_index, call_ordinal,
+                    call_start, elapsed_ms, tool_call, McpToolExecutionStatus.COMPLETED,
+                    output=result.output, attempt_id=attempt.attempt_id,
+                ))
                 if _source_time(attempt.observed_at) > _source_time(
                     _timestamp_at(spec.started_at, elapsed_ms)
                 ):
                     return fail("mcp_future_observation", WorkflowError(), case)
                 mcp_tool_results.append(result)
+            for index in range(execution_start, len(mcp_tool_executions)):
+                mcp_tool_executions[index] = replace(
+                    mcp_tool_executions[index], released_to_model=True,
+                )
+            close_turn()
             continue
         if step.human_task is None:
             result = replace(step, **work, cost=cost)
@@ -207,12 +256,14 @@ def run_investigation(
         except HumanTaskError as error:
             return fail("human_task_configuration_error", error, case)
         task_results.append(task)
+        active_task_request_id = task.request.request_id
         elapsed_ms = _offset(spec.started_at, task.completed_at)
         work["stage_spans"] += task.stage_spans
         cost = _add_costs(cost, ExperimentCost(
             analyst_cost_usd=task.labor_cost_usd or "0",
             unknown_charge_count=task.unknown_charge_count,
         ))
+        close_turn()
 
 
 def _validate_turn(step, offset_ms, started_at, run_id, work) -> None:

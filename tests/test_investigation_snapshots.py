@@ -12,6 +12,7 @@ from soc_demo.bec_replay import run_bec_replay
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError
 from soc_demo.domain import EnrichmentAttempt, EvidenceRef, EvidenceStatus, ExperimentArm, to_dict
+from soc_demo.experiment import ScriptedAnalyst
 from soc_demo.failures import RunFailure
 from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
 from soc_demo.run_capture import capture_run
@@ -20,6 +21,8 @@ from soc_demo.sqlite_runs import SqliteRunStore
 from test_comparison import LookupStore, pair_for
 from test_human_tasks import at
 from test_investigation import Component, inputs, run, turn
+from test_llm_only import make_llm_input
+from test_llm_only_investigation import ToolThenDecisionClient, investigation_config
 
 
 ROOT = Path(__file__).parents[1]
@@ -32,7 +35,103 @@ def bec_snapshot():
                        investigation_config=bec_investigation()), replay
 
 
+def mcp_snapshot():
+    from soc_demo.llm_only_investigation import run_llm_only_investigation
+
+    experiment_input = make_llm_input()
+    configuration = investigation_config()
+    client = ToolThenDecisionClient()
+    result = run_llm_only_investigation(
+        experiment_input, client, ScriptedAnalyst({}), configuration,
+    )
+    return capture_run(
+        experiment_input, result, investigation_config=configuration,
+    ), result
+
+
 class InvestigationSnapshotTest(unittest.TestCase):
+    def test_mcp_snapshot_round_trip_preserves_model_input_without_replay(self):
+        snapshot, result = mcp_snapshot()
+
+        self.assertEqual(snapshot.schema_version, 3)
+        document = snapshot.to_dict()
+        execution = document["triage_result"]["investigation"]["mcp_tool_executions"][0]
+        attempt = document["triage_result"]["experiment_run"]["enrichment_attempts"][0]
+        self.assertEqual(execution["tool_call"]["call_id"], "lookup-1")
+        self.assertEqual(execution["tool_call"]["arguments"], {
+            "target": "https://example.invalid/login",
+        })
+        self.assertEqual(execution["attempt_id"], attempt["attempt_id"])
+        self.assertEqual(execution["output"]["attempt_id"], attempt["attempt_id"])
+        self.assertEqual(execution["response_id"], "response-1")
+        self.assertEqual(execution["turn_index"], 0)
+        self.assertEqual(execution["call_ordinal"], 0)
+        self.assertTrue(execution["released_to_model"])
+        self.assertEqual(result.investigation.turn_offsets_ms, (0, 90))
+
+        with patch("soc_demo.mcp.MockMcpServer.call",
+                   side_effect=AssertionError("loading must not execute MCP tools")):
+            with patch("soc_demo.experiment.ExperimentRunner.run",
+                       side_effect=AssertionError("loading must not run decisions")):
+                with TemporaryDirectory() as directory:
+                    path = Path(directory) / "runs.sqlite3"
+                    with SqliteRunStore(path) as store:
+                        store.save(snapshot)
+                    with SqliteRunStore(path, read_only=True) as store:
+                        restored = store.get(snapshot.summary.run_id)
+
+        self.assertEqual(restored, snapshot)
+
+    def test_mcp_snapshot_rejects_broken_execution_links(self):
+        snapshot, _ = mcp_snapshot()
+        changes = (
+            lambda execution: execution["tool_call"].update(call_id="other-call"),
+            lambda execution: execution["tool_call"]["arguments"].update(
+                target="https://attacker.invalid/",
+            ),
+            lambda execution: execution["output"].update(response={"status": "changed"}),
+            lambda execution: execution.update(response_id="missing-response"),
+            lambda execution: execution.update(attempt_id="missing-attempt"),
+            lambda execution: execution.update(turn_index=99),
+            lambda execution: execution.update(released_to_model=False),
+        )
+        for change in changes:
+            document = snapshot.to_dict()
+            change(document["triage_result"]["investigation"]["mcp_tool_executions"][0])
+            with self.subTest(change=change), self.assertRaises(RunFormatError):
+                RunSnapshot(json.dumps(document))
+
+    def test_mcp_snapshot_requires_every_executed_attempt_to_be_linked(self):
+        snapshot, _ = mcp_snapshot()
+        document = snapshot.to_dict()
+        document["triage_result"]["investigation"]["mcp_tool_executions"] = []
+
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
+
+        document = snapshot.to_dict()
+        document["schema_version"] = 2
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
+
+        document = snapshot.to_dict()
+        del document["triage_result"]["investigation"]["turns"]
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
+
+    def test_mcp_snapshot_reconciles_attempt_cost_with_recorded_cost(self):
+        snapshot, _ = mcp_snapshot()
+        document = snapshot.to_dict()
+        attempt = document["triage_result"]["experiment_run"]["enrichment_attempts"][0]
+        changed_cost = attempt["cost_usd"] + 0.01
+        attempt["cost_usd"] = changed_cost
+        document["triage_result"]["investigation"]["mcp_tool_executions"][0][
+            "output"
+        ]["cost_usd"] = changed_cost
+
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
+
     def test_bec_round_trip_preserves_runtime_evidence_without_running_decisions(self):
         snapshot, replay = bec_snapshot()
         with patch("soc_demo.experiment.ExperimentRunner.run",
@@ -49,12 +148,77 @@ class InvestigationSnapshotTest(unittest.TestCase):
         document = restored.to_dict()
         self.assertEqual(document["investigation_config"], to_dict(bec_investigation()))
         self.assertEqual(document["triage_result"]["investigation"],
-                         to_dict(replay.triage_result.investigation))
+                         {
+                             key: value for key, value in to_dict(
+                                 replay.triage_result.investigation,
+                             ).items() if key not in {"turns", "mcp_tool_executions"}
+                         })
         self.assertEqual(document["experiment_input"]["scenario"],
                          to_dict(replay.experiment_input.scenario))
         self.assertEqual(document["triage_result"]["experiment_run"]["decisions"],
                          [to_dict(item) for item in replay.triage_result.experiment_run.decisions])
         self.assertEqual(restored.metrics, snapshot.metrics)
+
+    def test_mcp_snapshot_keeps_serial_multi_call_order_and_model_context(self):
+        from soc_demo.llm_only_investigation import run_llm_only_investigation
+        from test_llm_only_investigation import ToolThenDecisionClient
+
+        experiment_input = make_llm_input()
+        configuration = investigation_config(limit=2)
+        client = ToolThenDecisionClient(calls=(
+            ("lookup-1", "https://example.invalid/login"),
+            ("lookup-2", "https://example.invalid/login"),
+        ))
+        result = run_llm_only_investigation(
+            experiment_input, client, ScriptedAnalyst({}), configuration,
+        )
+        snapshot = capture_run(
+            experiment_input, result, investigation_config=configuration,
+        )
+
+        executions = snapshot.to_dict()["triage_result"]["investigation"][
+            "mcp_tool_executions"
+        ]
+        self.assertEqual([item["call_ordinal"] for item in executions], [0, 1])
+        self.assertEqual([item["tool_call"]["call_id"] for item in executions],
+                         ["lookup-1", "lookup-2"])
+        self.assertEqual(
+            client.requests[1].input["tool_results"],
+            [
+                {"tool_call_id": item["tool_call"]["call_id"],
+                 "tool_name": item["tool_call"]["name"], "output": item["output"]}
+                for item in executions
+            ],
+        )
+
+    def test_mcp_snapshot_preserves_failed_call_without_result_or_attempt(self):
+        from soc_demo.llm_only_investigation import run_llm_only_investigation
+
+        experiment_input = make_llm_input()
+        configuration = investigation_config()
+        result = run_llm_only_investigation(
+            experiment_input, ToolThenDecisionClient(extra_arguments={"unexpected": True}),
+            ScriptedAnalyst({}), configuration,
+        )
+        snapshot = capture_run(
+            experiment_input, result, investigation_config=configuration,
+        )
+        execution = snapshot.to_dict()["triage_result"]["investigation"][
+            "mcp_tool_executions"
+        ][0]
+
+        self.assertEqual(snapshot.summary.terminal_outcome, "failed")
+        self.assertEqual(execution["status"], "failed")
+        self.assertIsNone(execution["attempt_id"])
+        self.assertIsNone(execution["output"])
+        self.assertFalse(execution["released_to_model"])
+
+        document = snapshot.to_dict()
+        document["triage_result"]["investigation"]["mcp_tool_executions"][0][
+            "attempt_id"
+        ] = "fabricated-attempt"
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
 
     def test_unsuccessful_tasks_and_later_failures_keep_work_and_unknowns(self):
         for outcome in ("no_response", "failed", "timed_out", "later_failure"):
@@ -81,8 +245,13 @@ class InvestigationSnapshotTest(unittest.TestCase):
                 result = run(experiment_input, Component(advance), config)
                 snapshot = capture_run(experiment_input, result, investigation_config=config)
                 restored = RunSnapshot(snapshot.document_json)
-                self.assertEqual(restored.to_dict()["triage_result"]["investigation"],
-                                 to_dict(result.investigation))
+                expected_investigation = to_dict(result.investigation)
+                expected_investigation.pop("turns")
+                expected_investigation.pop("mcp_tool_executions")
+                self.assertEqual(
+                    restored.to_dict()["triage_result"]["investigation"],
+                    expected_investigation,
+                )
                 self.assertEqual(restored.metrics.human_handling_ms,
                                  20 if outcome == "timed_out" else 30)
                 self.assertEqual(restored.metrics.cost.unknown_charge_count,
@@ -203,7 +372,9 @@ class InvestigationSnapshotTest(unittest.TestCase):
             experiment_input, result, investigation_config=config,
         ).document_json)
         self.assertEqual(restored.summary.terminal_outcome, "failed")
-        saved_attempts = restored.to_dict()["triage_result"]["experiment_run"]["enrichment_attempts"]
+        saved_attempts = restored.to_dict()["triage_result"]["experiment_run"][
+            "enrichment_attempts"
+        ]
         self.assertEqual(saved_attempts,
                          [to_dict(item) for item in result.experiment_run.enrichment_attempts])
 

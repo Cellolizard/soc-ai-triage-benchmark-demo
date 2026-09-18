@@ -30,7 +30,6 @@ from soc_demo.models import (
     ToolCall,
 )
 from soc_demo.run_capture import capture_run
-from soc_demo.run_records import RunFormatError
 from soc_demo.scenarios import scenario_fingerprint
 from test_llm_only import TIMESTAMP, make_llm_input
 
@@ -167,8 +166,8 @@ class LlmOnlyInvestigationTest(unittest.TestCase):
         self.assertEqual(result.cost, ExperimentCost(
             enrichment_cost_usd="0.01", llm_cost_usd="0.36",
         ))
-        with self.assertRaises(RunFormatError):
-            capture_run(experiment_input, result, investigation_config=configuration)
+        snapshot = capture_run(experiment_input, result, investigation_config=configuration)
+        self.assertEqual(snapshot.schema_version, 3)
 
     def test_decision_cannot_cite_an_event_outside_the_visible_case(self):
         from soc_demo.llm_only_investigation import run_llm_only_investigation

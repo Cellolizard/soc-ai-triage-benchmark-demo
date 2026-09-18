@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 from .domain import (
@@ -23,6 +24,13 @@ from .models import ToolCall, ToolDefinition
 
 class McpError(WorkflowError):
     """Raised when a mock MCP tool call is invalid."""
+
+
+class McpToolExecutionStatus(str, Enum):
+    """Describe whether one requested MCP call completed successfully."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +86,51 @@ class McpToolResult:
             "tool_name": self.tool_name,
             "output": deepcopy(dict(self.output)),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class McpToolExecution:
+    """Link a model-requested call to its normalized result and timeline."""
+
+    response_id: str
+    turn_index: int
+    call_ordinal: int
+    start_offset_ms: int
+    end_offset_ms: int
+    tool_call: ToolCall
+    status: McpToolExecutionStatus
+    output: Mapping[str, Any] | None = None
+    attempt_id: str | None = None
+    error_code: str | None = None
+    released_to_model: bool = False
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.response_id, "response_id")
+        for name in ("turn_index", "call_ordinal", "start_offset_ms", "end_offset_ms"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise McpError(f"{name} must be a non-negative integer")
+        if self.end_offset_ms < self.start_offset_ms:
+            raise McpError("end_offset_ms must not precede start_offset_ms")
+        if not isinstance(self.tool_call, ToolCall):
+            raise McpError("tool_call must be a ToolCall value")
+        if not isinstance(self.status, McpToolExecutionStatus):
+            raise McpError("status must be an McpToolExecutionStatus value")
+        if not isinstance(self.released_to_model, bool):
+            raise McpError("released_to_model must be a boolean")
+        if self.status is McpToolExecutionStatus.COMPLETED:
+            if self.output is None or self.attempt_id is None or self.error_code is not None:
+                raise McpError("completed calls require output and an attempt ID")
+            _require_identifier(self.attempt_id, "attempt_id")
+            copied = _copy_json_object(self.output, "tool output")
+            object.__setattr__(self, "output", copied)
+        elif (
+            self.output is not None or self.attempt_id is not None
+            or self.error_code is None or self.released_to_model
+        ):
+            raise McpError("failed calls require an error code and cannot release a result")
+        if self.error_code is not None:
+            _require_identifier(self.error_code, "error_code")
 
 
 @dataclass(slots=True)
@@ -166,20 +219,25 @@ class MockMcpServer:
             requested_at=requested_at,
         )
         attempt = self._service.lookup(request)
-        output = {
-            "attempt_id": attempt.attempt_id,
-            "provider": attempt.provider,
-            "operation": attempt.operation,
-            "target": attempt.target,
-            "observed_at": attempt.observed_at,
-            "evidence_status": attempt.evidence_status.value,
-            "response": attempt.response,
-            "usage_units": attempt.usage_units,
-            "cost_usd": attempt.cost_usd,
-            "cache_hit": attempt.cache_hit,
-            "error_code": attempt.error_code,
-        }
+        output = tool_output_for_attempt(attempt)
         return McpToolResult(tool_call.call_id, tool_call.name, output, attempt)
+
+
+def tool_output_for_attempt(attempt: EnrichmentAttempt) -> dict[str, Any]:
+    """Return the normalized MCP output represented by an enrichment attempt."""
+    return {
+        "attempt_id": attempt.attempt_id,
+        "provider": attempt.provider,
+        "operation": attempt.operation,
+        "target": attempt.target,
+        "observed_at": attempt.observed_at,
+        "evidence_status": attempt.evidence_status.value,
+        "response": deepcopy(attempt.response),
+        "usage_units": attempt.usage_units,
+        "cost_usd": attempt.cost_usd,
+        "cache_hit": attempt.cache_hit,
+        "error_code": attempt.error_code,
+    }
 
 
 def _copy_json_object(value: Any, name: str) -> dict[str, Any]:

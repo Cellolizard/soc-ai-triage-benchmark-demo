@@ -39,14 +39,18 @@ def capture_run(
             raise RunFormatError("investigation_config is required for investigation snapshots")
         if investigation_config.reference != triage_result.investigation.configuration_ref:
             raise RunFormatError("investigation_config does not match the recorded investigation")
-        if investigation_config.mcp_tool_definitions or any(
-            request.tools for request in triage_result.model_requests
+        mcp_enabled = bool(investigation_config.mcp_tool_definitions)
+        if not mcp_enabled and (
+            triage_result.investigation.mcp_tool_executions
+            or any(request.tools for request in triage_result.model_requests)
         ):
             raise RunFormatError(
-                "MCP investigation snapshots require a compatible snapshot schema"
+                "MCP calls require configured MCP tools"
             )
     elif investigation_config is not None:
         raise RunFormatError("investigation_config requires an investigation trace")
+    else:
+        mcp_enabled = False
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):
         raise RunFormatError("action_result must be an ActionExecutionResult value")
     trace = (
@@ -54,10 +58,17 @@ def capture_run(
         if action_result is None
         else trace_from_action(triage_result, action_result, experiment_input.scenario)
     )
+    triage_document = _serialize(triage_result)
+    if triage_result.investigation is not None and not mcp_enabled:
+        triage_document["investigation"].pop("turns", None)
+        triage_document["investigation"].pop("mcp_tool_executions", None)
     document = {
-        "schema_version": 2 if investigation_config is not None else 1,
+        "schema_version": (
+            3 if mcp_enabled else 2 if investigation_config is not None
+            else 1
+        ),
         "experiment_input": _serialize(experiment_input),
-        "triage_result": _serialize(triage_result),
+        "triage_result": triage_document,
         "action_result": _serialize(action_result),
         "metrics": _serialize(calculate_run_metrics(trace)),
     }

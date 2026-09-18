@@ -21,7 +21,7 @@ from .human_tasks import (
     _identifier,
     _text,
 )
-from .mcp import McpToolDefinition, McpToolResult
+from .mcp import McpToolDefinition, McpToolExecution, McpToolResult
 from .sops import ResolvedSopBundle
 
 if TYPE_CHECKING:
@@ -171,6 +171,36 @@ class ResumableDecisionComponent(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class InvestigationTurn:
+    """Describe one decision turn and the work completed before resumption."""
+
+    turn_index: int
+    start_offset_ms: int
+    completion_offset_ms: int
+    model_request_ids: tuple[str, ...] = ()
+    task_request_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("turn_index", "start_offset_ms", "completion_offset_ms"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise WorkflowError(f"{name} must be a non-negative integer")
+        if self.completion_offset_ms < self.start_offset_ms:
+            raise WorkflowError("turn completion must not precede its start")
+        try:
+            request_ids = tuple(self.model_request_ids)
+        except TypeError as error:
+            raise WorkflowError("model_request_ids must be iterable") from error
+        for request_id in request_ids:
+            _identifier(request_id, "model request ID")
+        if len(set(request_ids)) != len(request_ids):
+            raise WorkflowError("model_request_ids must not contain duplicates")
+        object.__setattr__(self, "model_request_ids", request_ids)
+        if self.task_request_id is not None:
+            _identifier(self.task_request_id, "task_request_id")
+
+
+@dataclass(frozen=True, slots=True)
 class InvestigationTrace:
     """Retain the acquisition configuration and completed work outside the scenario."""
 
@@ -179,6 +209,8 @@ class InvestigationTrace:
     turn_offsets_ms: tuple[int, ...]
     version: str = "investigation-runner-v1"
     component_version: str = field(default="unversioned-component", kw_only=True)
+    turns: tuple[InvestigationTurn, ...] = field(default=(), kw_only=True)
+    mcp_tool_executions: tuple[McpToolExecution, ...] = field(default=(), kw_only=True)
 
 
 def visible_investigation_case(original: Case, as_of: str, collected: tuple[Event, ...]) -> Case:

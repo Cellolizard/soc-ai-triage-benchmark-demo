@@ -46,11 +46,12 @@ from .human_tasks import (
     HumanLaborRate, HumanTaskPhase, HumanTaskPhaseKind, HumanTaskRequest, HumanTaskResult,
     HumanTaskScript, HumanTaskStatus, HumanTaskSubject,
 )
-from .investigation import InvestigationConfig, InvestigationTrace
+from .investigation import InvestigationConfig, InvestigationTrace, InvestigationTurn
 from .investigation_validation import restore_investigation_case
 from .metric_records import CostBreakdown, RunMetrics, RunTrace
 from .metrics import calculate_run_metrics
-from .mcp import McpToolDefinition
+from .mcp import McpToolDefinition, McpToolExecution, McpToolExecutionStatus
+from .models import ToolCall
 from .scenarios import load_scenario, validate_scenario_ref
 from .trace import StageSpan
 
@@ -80,6 +81,10 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             _record(InvestigationTrace, investigation),
             _record(InvestigationConfig, document["investigation_config"]), spans, cost,
             _record(AnalystCostModel, inputs["spec"]["analyst_cost_model"]),
+            schema_version=document["schema_version"],
+            model_requests=triage["model_requests"],
+            model_responses=triage["model_responses"],
+            failure=triage["failure"],
         )
     if inputs.get("decision_contract") is not None:
         contract = _record(DecisionContract, inputs["decision_contract"])
@@ -129,6 +134,7 @@ def _require_fields(record_type, value):
         ExperimentInput: {"decision_contract"},
         TriageResult: {"investigation"},
         InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
+        InvestigationTrace: {"turns", "mcp_tool_executions"},
         Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},
@@ -185,6 +191,13 @@ _CONVERTERS = {
         "configuration_ref": lambda value: _record(ArtifactRef, value),
         "task_results": lambda value: _records(HumanTaskResult, value),
         "turn_offsets_ms": _tuple,
+        "turns": lambda value: _records(InvestigationTurn, value),
+        "mcp_tool_executions": lambda value: _records(McpToolExecution, value),
+    },
+    InvestigationTurn: {"model_request_ids": _tuple},
+    McpToolExecution: {
+        "tool_call": lambda value: _record(ToolCall, value),
+        "status": McpToolExecutionStatus,
     },
     HumanTaskScript: {
         "subject": lambda value: _record(HumanTaskSubject, value),
