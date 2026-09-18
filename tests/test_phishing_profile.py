@@ -1,0 +1,54 @@
+"""Verify the checked-in phishing profile builds reproducible mock runs."""
+
+import json
+import unittest
+from pathlib import Path
+
+from soc_demo.domain import ExperimentArm, RunMode, to_dict
+from soc_demo.errors import WorkflowError
+from soc_demo.phishing_profile import load_phishing_experiment_profile
+
+
+ROOT = Path(__file__).parents[1]
+PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v1.json"
+
+
+class PhishingExperimentProfileTest(unittest.TestCase):
+    def test_profile_runs_one_selected_case_through_all_five_mock_arms(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+
+        runs = profile.run(scenario_ids=("frontier-phishing-malware-001",))
+
+        self.assertEqual(len(runs), len(ExperimentArm))
+        self.assertEqual(
+            {run.experiment_input.spec.configuration.arm for run in runs},
+            set(ExperimentArm),
+        )
+        self.assertTrue(all(run.triage_result.failure is None for run in runs))
+        for run in runs:
+            configuration = run.experiment_input.spec.configuration
+            self.assertIs(configuration.mode, RunMode.MOCK)
+            self.assertEqual(run.entry.scenario.scenario_id, "frontier-phishing-malware-001")
+            provider_records = json.dumps([
+                to_dict(request)
+                for request in (
+                    *run.triage_result.model_requests,
+                    *run.triage_result.typesafe_requests,
+                )
+            ])
+            self.assertNotIn("ground_truth", provider_records)
+        llm_only = next(
+            run for run in runs
+            if run.experiment_input.spec.configuration.arm is ExperimentArm.LLM_ONLY
+        )
+        self.assertTrue(llm_only.triage_result.investigation.mcp_tool_executions)
+
+    def test_profile_rejects_unknown_scenario_ids_before_running(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+
+        with self.assertRaisesRegex(WorkflowError, "unknown scenario ID"):
+            profile.run(scenario_ids=("not-in-the-corpus",))
+
+
+if __name__ == "__main__":
+    unittest.main()

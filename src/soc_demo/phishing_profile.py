@@ -1,0 +1,397 @@
+"""Build versioned offline experiment profiles for the phishing corpus."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .corpus_configuration import CorpusRunFactory
+from .domain import (
+    AnalystTier,
+    CacheMode,
+    DecisionAccessPolicy,
+    EnrichmentAccess,
+    ExperimentArm,
+    InitialContext,
+    ModelReference,
+    ReviewOutcome,
+    RunConfiguration,
+    RunMode,
+    ScenarioFamily,
+    TypeSafePlacement,
+)
+from .errors import WorkflowError
+from .experiment import (
+    AnalystCostModel,
+    AnalystRate,
+    ReviewStep,
+    ScriptedResolution,
+)
+from .llm_decision import LlmCostModel
+from .phishing_corpus import PhishingCorpusAssembly
+from .phishing_decision import phishing_decision_contract
+from .phishing_mock_scripts import PhishingMockClientFactory, load_phishing_mock_scripts
+from .models import ModelUsage
+from .scenario_corpus import ScenarioCorpusEntry, load_scenario_corpus
+from .scenario_execution import CorpusRun
+from .sop_markdown import load_sop_markdown_bundle_file
+from .sops import SopBundleCatalog
+from .typesafe import TypeSafeUsage
+from .typesafe_decision import TypeSafeCostModel
+
+
+_LLM_ARMS = {
+    ExperimentArm.LLM_ONLY,
+    ExperimentArm.API_LLM,
+    ExperimentArm.API_LLM_TYPESAFE,
+}
+_TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
+
+
+@dataclass(frozen=True, slots=True)
+class PhishingExperimentProfile:
+    """Contain the loaded inputs and controls for one offline phishing profile."""
+
+    profile_id: str
+    version: str
+    entries: tuple[ScenarioCorpusEntry, ...]
+    factories: Mapping[ExperimentArm, CorpusRunFactory]
+    assembly: PhishingCorpusAssembly
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.profile_id, str) or not self.profile_id.strip():
+            raise WorkflowError("profile_id must be a non-empty string")
+        if not isinstance(self.version, str) or not self.version.strip():
+            raise WorkflowError("version must be a non-empty string")
+        entries = tuple(self.entries)
+        if not entries or any(not isinstance(item, ScenarioCorpusEntry) for item in entries):
+            raise WorkflowError("entries must contain ScenarioCorpusEntry values")
+        if not isinstance(self.factories, Mapping) or set(self.factories) != set(ExperimentArm):
+            raise WorkflowError("factories must define every experiment arm")
+        if not isinstance(self.assembly, PhishingCorpusAssembly):
+            raise WorkflowError("assembly must be a PhishingCorpusAssembly value")
+        object.__setattr__(self, "entries", entries)
+        object.__setattr__(self, "factories", dict(self.factories))
+
+    def run(self, *, scenario_ids: Iterable[str] | None = None) -> tuple[CorpusRun, ...]:
+        """Run selected phishing cases through all five configured arms."""
+        if scenario_ids is None:
+            selected = self.entries
+        else:
+            try:
+                requested = tuple(scenario_ids)
+            except TypeError as error:
+                raise WorkflowError("scenario_ids must be iterable") from error
+            if not requested:
+                raise WorkflowError("scenario_ids must not be empty")
+            if any(not isinstance(item, str) or not item.strip() for item in requested):
+                raise WorkflowError("scenario_ids must contain non-empty strings")
+            if len(set(requested)) != len(requested):
+                raise WorkflowError("scenario_ids must not contain duplicates")
+            by_id = {entry.scenario.scenario_id: entry for entry in self.entries}
+            unknown = set(requested) - set(by_id)
+            if unknown:
+                raise WorkflowError("unknown scenario ID: " + ", ".join(sorted(unknown)))
+            selected_ids = set(requested)
+            selected = tuple(
+                entry for entry in self.entries if entry.scenario.scenario_id in selected_ids
+            )
+        return self.assembly.run(selected, self.factories)
+
+
+def load_phishing_experiment_profile(
+    path: str | Path,
+) -> PhishingExperimentProfile:
+    """Load a fully pinned mock profile and its synthetic research inputs."""
+    profile_path = Path(path).resolve()
+    try:
+        document = json.loads(
+            profile_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (OSError, ValueError) as error:
+        raise WorkflowError("cannot load phishing experiment profile") from error
+    required = {
+        "schema_version", "profile_id", "version", "run_group", "seed", "trial_index",
+        "workflow_version", "policy_version", "configuration_version", "analyst_version",
+        "scenario_directory", "sop_catalog", "mock_scripts", "payment_max_age_ms",
+        "max_mcp_tool_calls", "policy_latency_ms", "cache_latency_ms", "provider_calls",
+        "analyst_rates", "review_timing", "analyst_responses",
+    }
+    if not isinstance(document, Mapping) or set(document) != required:
+        raise WorkflowError("phishing profile fields do not match schema version 1")
+    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+        raise WorkflowError("unsupported phishing profile schema version")
+
+    profile_id = _identifier(document["profile_id"], "profile_id")
+    version = _identifier(document["version"], "version")
+    run_group = _identifier(document["run_group"], "run_group")
+    workflow_version = _identifier(document["workflow_version"], "workflow_version")
+    policy_version = _identifier(document["policy_version"], "policy_version")
+    configuration_version = _identifier(
+        document["configuration_version"], "configuration_version",
+    )
+    analyst_version = _identifier(document["analyst_version"], "analyst_version")
+    seed = _nonnegative_integer(document["seed"], "seed")
+    trial_index = _nonnegative_integer(document["trial_index"], "trial_index")
+    profile_hash = _fingerprint(document)
+
+    def resolve_path(key: str) -> Path:
+        value = document[key]
+        if not isinstance(value, str) or not value.strip():
+            raise WorkflowError(f"{key} must be a non-empty relative path")
+        relative = Path(value)
+        if relative.is_absolute():
+            raise WorkflowError(f"{key} must be relative to the profile file")
+        return (profile_path.parent / relative).resolve()
+
+    sop_file = load_sop_markdown_bundle_file(resolve_path("sop_catalog"))
+    catalog = SopBundleCatalog((sop_file,))
+    entries = load_scenario_corpus(resolve_path("scenario_directory"), sop_catalog=catalog).entries
+    if any(entry.scenario.family is not ScenarioFamily.PHISHING for entry in entries):
+        raise WorkflowError("phishing profile scenario_directory must contain only phishing cases")
+    scripts = load_phishing_mock_scripts(resolve_path("mock_scripts"))
+    scenario_ids = {entry.scenario.scenario_id for entry in entries}
+    if set(scripts) != scenario_ids:
+        raise WorkflowError("mock scripts must define exactly the profile scenarios")
+
+    cost_model = _analyst_cost_model(document["analyst_rates"], analyst_version)
+    review_timing = _review_timing(document["review_timing"])
+    analyst_responses = _analyst_responses(document["analyst_responses"], scenario_ids)
+    calls = _provider_calls(document["provider_calls"])
+    client_factory = PhishingMockClientFactory(
+        scripts,
+        calls["model_latency_ms"],
+        calls["typesafe_latency_ms"],
+        ModelUsage(calls["model_input_tokens"], calls["model_output_tokens"]),
+        TypeSafeUsage(calls["typesafe_input_tokens"], calls["typesafe_output_tokens"]),
+    )
+    llm_cost = LlmCostModel(
+        calls["model_input_cost_per_1k_usd"], calls["model_output_cost_per_1k_usd"],
+    )
+    typesafe_cost = TypeSafeCostModel(
+        calls["typesafe_input_cost_per_1k_usd"], calls["typesafe_output_cost_per_1k_usd"],
+    )
+    settings = {
+        "profile": {
+            "profile_id": profile_id,
+            "version": version,
+            "content_hash": profile_hash,
+        },
+        "mock_script_version": scripts.version,
+        "mock_provider_assumptions": calls,
+        "payment_max_age_ms": _nonnegative_integer(
+            document["payment_max_age_ms"], "payment_max_age_ms",
+        ),
+        "max_mcp_tool_calls": _positive_integer(
+            document["max_mcp_tool_calls"], "max_mcp_tool_calls",
+        ),
+    }
+    factories = {
+        arm: CorpusRunFactory(
+            run_group=run_group,
+            configuration=_configuration(arm, profile_id, version, seed, settings),
+            configuration_version=configuration_version,
+            trial_index=trial_index,
+            workflow_version=workflow_version,
+            policy_version=policy_version,
+            analyst_cost_model=cost_model,
+            review_timing=review_timing,
+            analyst_version=analyst_version,
+            analyst_responses=analyst_responses,
+            policy_latency_ms=_nonnegative_integer(
+                document["policy_latency_ms"], "policy_latency_ms",
+            ),
+            cache_latency_ms=_nonnegative_integer(
+                document["cache_latency_ms"], "cache_latency_ms",
+            ),
+            decision_contract=phishing_decision_contract(),
+        )
+        for arm in ExperimentArm
+    }
+    tier_two_step = next(item for item in review_timing if item.tier is AnalystTier.TIER_2)
+    assembly = PhishingCorpusAssembly(
+        catalog=catalog,
+        model_client_for=client_factory.model_for,
+        typesafe_client_for=client_factory.typesafe_for,
+        review_step=tier_two_step,
+        payment_max_age_ms=settings["payment_max_age_ms"],
+        max_mcp_tool_calls=settings["max_mcp_tool_calls"],
+        llm_cost_model=llm_cost,
+        typesafe_cost_model=typesafe_cost,
+    )
+    return PhishingExperimentProfile(profile_id, version, entries, factories, assembly)
+
+
+def _configuration(
+    arm: ExperimentArm,
+    profile_id: str,
+    version: str,
+    seed: int,
+    settings: Mapping[str, Any],
+) -> RunConfiguration:
+    llm_only = arm is ExperimentArm.LLM_ONLY
+    placements = ()
+    if arm is ExperimentArm.API_TYPESAFE:
+        placements = (TypeSafePlacement.PRIMARY_DECISION,)
+    elif arm is ExperimentArm.API_LLM_TYPESAFE:
+        placements = (TypeSafePlacement.SOP_CHECK,)
+    return RunConfiguration(
+        configuration_id=f"{profile_id}-{arm.value}",
+        arm=arm,
+        mode=RunMode.MOCK,
+        cache_mode=CacheMode.COLD,
+        seed=seed,
+        decision_access=DecisionAccessPolicy(
+            initial_context=(
+                InitialContext.ALERT_AND_CASE
+                if llm_only else InitialContext.STRUCTURED_ENRICHMENT
+            ),
+            enrichment_access=(
+                EnrichmentAccess.MCP_TOOLS if llm_only else EnrichmentAccess.PRECOMPUTED
+            ),
+            mcp_tools_enabled=llm_only,
+        ),
+        llm_model=(
+            ModelReference("google", "gemini-scripted", version) if arm in _LLM_ARMS else None
+        ),
+        typesafe_model=(
+            ModelReference("typesafe", "jev-scripted", version)
+            if arm in _TYPESAFE_ARMS else None
+        ),
+        typesafe_placements=placements,
+        settings=settings,
+    )
+
+
+def _analyst_cost_model(value: object, version: str) -> AnalystCostModel:
+    records = _records(value, "analyst_rates")
+    rates = []
+    for record in records:
+        if set(record) != {"tier", "annual_loaded_cost_usd", "annual_workable_hours"}:
+            raise WorkflowError("analyst rate fields are invalid")
+        try:
+            tier = AnalystTier(record["tier"])
+            rates.append(AnalystRate(
+                tier, record["annual_loaded_cost_usd"], record["annual_workable_hours"],
+            ))
+        except (TypeError, ValueError) as error:
+            raise WorkflowError("analyst rate entry is invalid") from error
+    return AnalystCostModel(tuple(rates), version=version)
+
+
+def _review_timing(value: object) -> tuple[ReviewStep, ...]:
+    records = _records(value, "review_timing")
+    steps = []
+    for record in records:
+        if set(record) != {"tier", "queue_delay_ms", "active_handling_time_ms"}:
+            raise WorkflowError("review timing fields are invalid")
+        try:
+            steps.append(ReviewStep(
+                AnalystTier(record["tier"]),
+                _nonnegative_integer(record["queue_delay_ms"], "queue_delay_ms"),
+                _nonnegative_integer(
+                    record["active_handling_time_ms"], "active_handling_time_ms",
+                ),
+            ))
+        except ValueError as error:
+            raise WorkflowError("review timing entry is invalid") from error
+    if {item.tier for item in steps} != set(AnalystTier) or len(steps) != len(AnalystTier):
+        raise WorkflowError("review_timing must define every analyst tier exactly once")
+    return tuple(steps)
+
+
+def _analyst_responses(
+    value: object,
+    scenario_ids: set[str],
+) -> dict[str, dict[str, ScriptedResolution]]:
+    if not isinstance(value, Mapping) or set(value) != scenario_ids:
+        raise WorkflowError("analyst_responses must define exactly the profile scenarios")
+    parsed = {}
+    for scenario_id, script in value.items():
+        if not isinstance(script, Mapping):
+            raise WorkflowError("each analyst response script must be an object")
+        parsed_script = {}
+        for request_id, response in script.items():
+            if not isinstance(response, Mapping) or set(response) != {"outcome", "response"}:
+                raise WorkflowError("analyst response fields are invalid")
+            try:
+                parsed_script[request_id] = ScriptedResolution(
+                    ReviewOutcome(response["outcome"]), response["response"],
+                )
+            except (TypeError, ValueError) as error:
+                raise WorkflowError("analyst response is invalid") from error
+        parsed[scenario_id] = parsed_script
+    return parsed
+
+
+def _provider_calls(value: object) -> dict[str, Any]:
+    fields = {
+        "model_latency_ms", "model_input_tokens", "model_output_tokens",
+        "model_input_cost_per_1k_usd", "model_output_cost_per_1k_usd",
+        "typesafe_latency_ms", "typesafe_input_tokens", "typesafe_output_tokens",
+        "typesafe_input_cost_per_1k_usd", "typesafe_output_cost_per_1k_usd",
+    }
+    if not isinstance(value, Mapping) or set(value) != fields:
+        raise WorkflowError("provider_calls fields are invalid")
+    result = dict(value)
+    for key in (
+        "model_latency_ms", "model_input_tokens", "model_output_tokens",
+        "typesafe_latency_ms", "typesafe_input_tokens", "typesafe_output_tokens",
+    ):
+        result[key] = _nonnegative_integer(result[key], key)
+    for key in (
+        "model_input_cost_per_1k_usd", "model_output_cost_per_1k_usd",
+        "typesafe_input_cost_per_1k_usd", "typesafe_output_cost_per_1k_usd",
+    ):
+        if not isinstance(result[key], (str, int, float)) or isinstance(result[key], bool):
+            raise WorkflowError(f"{key} must be a decimal value")
+    return result
+
+
+def _records(value: object, name: str) -> tuple[Mapping[str, Any], ...]:
+    if not isinstance(value, list) or any(not isinstance(item, Mapping) for item in value):
+        raise WorkflowError(f"{name} must be a list of objects")
+    return tuple(value)
+
+
+def _fingerprint(value: Mapping[str, Any]) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("profile JSON must not contain duplicate keys")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"profile JSON contains invalid value: {value}")
+
+
+def _identifier(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or any(char.isspace() for char in value):
+        raise WorkflowError(f"{name} must be a non-empty identifier")
+    return value
+
+
+def _nonnegative_integer(value: object, name: str) -> int:
+    if type(value) is not int or value < 0:
+        raise WorkflowError(f"{name} must be a non-negative integer")
+    return value
+
+
+def _positive_integer(value: object, name: str) -> int:
+    result = _nonnegative_integer(value, name)
+    if result == 0:
+        raise WorkflowError(f"{name} must be a positive integer")
+    return result
