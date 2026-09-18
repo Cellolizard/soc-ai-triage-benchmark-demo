@@ -2,24 +2,30 @@
 
 import json
 import unittest
+from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
 from soc_demo.corpus_configuration import CorpusRunFactory
-from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, to_dict
+from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, TypeSafePlacement, to_dict
 from soc_demo.experiment import ReviewStep, ScriptedResolution
 from soc_demo.errors import WorkflowError
 from soc_demo.llm_decision import LlmCostModel, timestamp_at
+from soc_demo.lookup_catalog import mcp_tools
 from soc_demo.models import (
-    ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput, ToolCall,
+    ModelError, ModelRequest, ModelResponse, ModelResponseStatus, ModelUsage,
+    NormalizedJsonOutput, ToolCall,
 )
 from soc_demo.phishing_corpus import PhishingCorpusAssembly
 from soc_demo.phishing_decision import phishing_decision_contract
+from soc_demo.phishing_mock_scripts import (
+    PhishingMockClientFactory, PhishingMockScripts, load_phishing_mock_scripts,
+)
 from soc_demo.scenario_corpus import load_scenario_corpus
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
 from soc_demo.sops import SopBundleCatalog
-from soc_demo.typesafe import ChoiceAnswer, TypeSafeResponse, TypeSafeUsage
+from soc_demo.typesafe import ChoiceAnswer, TypeSafeError, TypeSafeResponse, TypeSafeUsage
 from soc_demo.typesafe_decision import TypeSafeCostModel
 from test_workflow import make_cost_model
 from fault_support import make_harness
@@ -28,6 +34,33 @@ from fault_support import make_harness
 ROOT = Path(__file__).parents[1]
 LLM_ARMS = {ExperimentArm.LLM_ONLY, ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}
 TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
+
+
+def make_factories(entries):
+    factories = {}
+    for arm in ExperimentArm:
+        config = make_harness(arm, entries[0].scenario).experiment_input.spec.configuration
+        if arm is ExperimentArm.API_LLM_TYPESAFE:
+            config = replace(config, typesafe_placements=(TypeSafePlacement.SOP_CHECK,))
+        factories[arm] = CorpusRunFactory(
+            run_group="phishing-integration", configuration=config,
+            configuration_version="1", trial_index=0,
+            workflow_version="phishing-workflow-v1", policy_version="phishing-policy-v1",
+            analyst_cost_model=make_cost_model(),
+            review_timing=tuple(ReviewStep(tier, 100, 144_000) for tier in AnalystTier),
+            analyst_version="scripted-review-v1",
+            analyst_responses={entry.scenario.scenario_id: {
+                "phishing-assessment-review-tier_2": ScriptedResolution(
+                    ReviewOutcome.ESCALATED, "continue_investigation"
+                ),
+                "phishing-sop-check-review-tier_2": ScriptedResolution(
+                    ReviewOutcome.ESCALATED, "continue_investigation"
+                ),
+            } for entry in entries},
+            policy_latency_ms=10, cache_latency_ms=5,
+            decision_contract=phishing_decision_contract(),
+        )
+    return factories
 
 
 class ConservativeModel:
@@ -96,6 +129,163 @@ class ConservativeTypeSafe:
 
 
 class PhishingCorpusAssemblyTest(unittest.TestCase):
+    def test_mock_mcp_selection_rejects_a_target_absent_from_case_observables(self):
+        entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries[0]
+        scripts = PhishingMockScripts("unobservable-test-v1", {
+            entry.scenario.scenario_id: {
+                "tools": [{"name": "lookup_payment_context", "target": "hidden-payment-id"}],
+                "llm_only": {}, "api": {}, "sop_check": "unknown",
+            },
+        })
+        clients = PhishingMockClientFactory(
+            scripts, model_latency_ms=5, typesafe_latency_ms=5,
+            model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
+        )
+
+        with self.assertRaisesRegex(ModelError, "not observable"):
+            clients.model_for(make_factories((entry,))[ExperimentArm.LLM_ONLY](entry))
+
+    def test_mock_mcp_selection_requires_a_target_in_the_turn_visible_case(self):
+        entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").select(
+            scenario_ids=("frontier-phishing-bec-pending-001",)
+        )[0]
+        scripts = load_phishing_mock_scripts(
+            ROOT / "mock_scripts/frontier-bank/phishing-v1.json"
+        )
+        clients = PhishingMockClientFactory(
+            scripts, model_latency_ms=5, typesafe_latency_ms=5,
+            model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
+        )
+        model = clients.model_for(make_factories((entry,))[ExperimentArm.LLM_ONLY](entry))
+        visible_case = to_dict(entry.scenario.case)
+        visible_case["events"] = []
+        visible_case["entities"] = [
+            item for item in visible_case["entities"]
+            if item["normalized_value"] != "payment-bec-pending-001"
+        ]
+        request = ModelRequest(
+            "future-event-test", "llm-decision", "google", "gemini-test",
+            {"case": visible_case}, entry.scenario.case.opened_at,
+            tools=tuple(item.to_model_definition() for item in mcp_tools()),
+        )
+
+        with self.assertRaisesRegex(ModelError, "not visible"):
+            model.generate(request)
+
+    def test_case_specific_scripts_use_delivered_evidence_and_vary_across_branches(self):
+        catalog = SopBundleCatalog((load_sop_markdown_bundle_file(
+            ROOT / "sops/frontier-bank/requirements.json"
+        ),))
+        entries = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries
+        scripts = load_phishing_mock_scripts(
+            ROOT / "mock_scripts/frontier-bank/phishing-v1.json"
+        )
+        self.assertEqual(set(scripts), {entry.scenario.scenario_id for entry in entries})
+        clients = PhishingMockClientFactory(
+            scripts, model_latency_ms=5, typesafe_latency_ms=5,
+            model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
+        )
+        assembly = PhishingCorpusAssembly(
+            catalog=catalog, model_client_for=clients.model_for,
+            typesafe_client_for=clients.typesafe_for,
+            review_step=ReviewStep(AnalystTier.TIER_2, 100, 144_000),
+            payment_max_age_ms=3_600_000, max_mcp_tool_calls=3,
+            llm_cost_model=LlmCostModel("1", "2"),
+            typesafe_cost_model=TypeSafeCostModel("1", "2"),
+        )
+
+        runs = assembly.run(entries, make_factories(entries))
+
+        self.assertEqual(len(runs), 40)
+        self.assertEqual(
+            [(run.entry.scenario.scenario_id,
+              run.experiment_input.spec.configuration.arm.value, run.triage_result.failure)
+             for run in runs if run.triage_result.failure is not None],
+            [],
+        )
+        by_case_arm = {
+            (run.entry.scenario.scenario_id, run.experiment_input.spec.configuration.arm): run
+            for run in runs
+        }
+
+        def finding(scenario_id, arm, question):
+            decision, = by_case_arm[(scenario_id, arm)].triage_result.experiment_run.decisions
+            return next(item for item in decision.judgments if item.question_id == question)
+
+        self.assertEqual(finding("frontier-phishing-bec-pending-001", ExperimentArm.LLM_ONLY,
+                                 "financial_exposure").value, "pending")
+        self.assertEqual(finding("frontier-phishing-bec-sent-001", ExperimentArm.API_LLM,
+                                 "financial_exposure").value, "sent")
+        self.assertEqual(finding("frontier-phishing-malware-001", ExperimentArm.API_TYPESAFE,
+                                 "payload_execution").value, "suspected")
+        self.assertEqual(finding("frontier-phishing-legitimate-001", ExperimentArm.API_LLM,
+                                 "message_assessment").value, "legitimate")
+        self.assertEqual(finding("frontier-phishing-multibranch-001", ExperimentArm.API_LLM,
+                                 "message_assessment").value, "malicious")
+        self.assertEqual(finding("frontier-phishing-multibranch-001", ExperimentArm.LLM_ONLY,
+                                 "message_assessment").value, "undetermined")
+        self.assertEqual(finding("frontier-phishing-cloud-privileged-001", ExperimentArm.API_LLM,
+                                 "privileged_access_exposure").value, "unknown")
+        self.assertEqual(finding("frontier-phishing-undetermined-001", ExperimentArm.LLM_ONLY,
+                                 "message_assessment").value, "undetermined")
+        for run in runs:
+            result = run.triage_result
+            record = result.experiment_run
+            arm = run.experiment_input.spec.configuration.arm
+            self.assertEqual(record.action_proposals, ())
+            if arm is ExperimentArm.LLM_ONLY:
+                self.assertNotIn("enrichment", result.model_requests[0].input)
+                self.assertTrue(result.model_requests[1].input["tool_results"])
+                self.assertEqual(
+                    {item.tool_call.name for item in result.investigation.mcp_tool_executions},
+                    {item["name"] for item in scripts[run.entry.scenario.scenario_id]["tools"]},
+                )
+            elif arm in LLM_ARMS:
+                self.assertIn("enrichment", result.model_requests[0].input)
+            for request in (*result.model_requests, *result.typesafe_requests):
+                self.assertNotIn("ground_truth", json.dumps(to_dict(request)))
+        for arm in (ExperimentArm.LLM_ONLY, ExperimentArm.API_LLM):
+            judgment = finding("frontier-phishing-bec-pending-001", arm,
+                               "financial_exposure")
+            self.assertIn("enrichment", {ref.source_type for ref in judgment.evidence_refs})
+        primary = by_case_arm[("frontier-phishing-bec-pending-001", ExperimentArm.API_TYPESAFE)]
+        request, = primary.triage_result.typesafe_requests
+        missing_payment = deepcopy(request.state)
+        missing_payment["enrichment"] = {
+            step_id: attempt for step_id, attempt in missing_payment["enrichment"].items()
+            if attempt["operation"] != "payment_lookup"
+        }
+        with self.assertRaisesRegex(TypeSafeError, "delivered lookup"):
+            clients.typesafe_for(primary.experiment_input).evaluate(
+                replace(request, state=missing_payment)
+            )
+        unavailable_payment = deepcopy(request.state)
+        payment_attempt = next(item for item in unavailable_payment["enrichment"].values()
+                               if item["operation"] == "payment_lookup")
+        payment_attempt["evidence_status"] = "missing"
+        payment_attempt["response"] = None
+        with self.assertRaisesRegex(TypeSafeError, "available lookup"):
+            clients.typesafe_for(primary.experiment_input).evaluate(
+                replace(request, state=unavailable_payment)
+            )
+        api_llm = by_case_arm[("frontier-phishing-bec-pending-001", ExperimentArm.API_LLM)]
+        model_request, = api_llm.triage_result.model_requests
+        unavailable_model_input = deepcopy(model_request.input)
+        model_payment = next(item for item in unavailable_model_input["enrichment"].values()
+                             if item["operation"] == "payment_lookup")
+        model_payment["evidence_status"] = "missing"
+        model_payment["response"] = None
+        with self.assertRaisesRegex(ModelError, "available lookup"):
+            clients.model_for(api_llm.experiment_input).generate(
+                replace(model_request, input=unavailable_model_input)
+            )
+        self.assertEqual(len(by_case_arm[("frontier-phishing-undetermined-001",
+                                          ExperimentArm.API_LLM_TYPESAFE)]
+                             .triage_result.experiment_run.review_requests), 1)
+        self.assertEqual(len(by_case_arm[("frontier-phishing-legitimate-001",
+                                          ExperimentArm.API_LLM_TYPESAFE)]
+                             .triage_result.experiment_run.review_requests), 0)
+
     def test_all_cases_run_through_five_arms_without_ground_truth_in_provider_context(self):
         catalog = SopBundleCatalog((load_sop_markdown_bundle_file(
             ROOT / "sops/frontier-bank/requirements.json"
@@ -121,27 +311,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
             llm_cost_model=LlmCostModel("1", "2"),
             typesafe_cost_model=TypeSafeCostModel("1", "2"),
         )
-        factories = {}
-        for arm in ExperimentArm:
-            config = make_harness(arm, entries[0].scenario).experiment_input.spec.configuration
-            factories[arm] = CorpusRunFactory(
-                run_group="phishing-integration", configuration=config,
-                configuration_version="1", trial_index=0,
-                workflow_version="phishing-workflow-v1", policy_version="phishing-policy-v1",
-                analyst_cost_model=make_cost_model(),
-                review_timing=tuple(ReviewStep(tier, 100, 144_000) for tier in AnalystTier),
-                analyst_version="scripted-review-v1",
-                analyst_responses={entry.scenario.scenario_id: {
-                    "phishing-assessment-review-tier_2": ScriptedResolution(
-                        ReviewOutcome.ESCALATED, "continue_investigation"
-                    ),
-                    "phishing-sop-check-review-tier_2": ScriptedResolution(
-                        ReviewOutcome.ESCALATED, "continue_investigation"
-                    ),
-                } for entry in entries},
-                policy_latency_ms=10, cache_latency_ms=5,
-                decision_contract=phishing_decision_contract(),
-            )
+        factories = make_factories(entries)
 
         runs = assembly.run(entries, factories)
 
@@ -196,6 +366,17 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
                 WorkflowError, "shared trial controls"
             ):
                 assembly.run(entries, {**factories, ExperimentArm.API_LLM: changed_factory})
+        invalid_placement = replace(
+            factories[ExperimentArm.API_LLM_TYPESAFE],
+            configuration=replace(
+                factories[ExperimentArm.API_LLM_TYPESAFE].configuration,
+                typesafe_placements=(TypeSafePlacement.VALIDATION,),
+            ),
+        )
+        with self.assertRaisesRegex(WorkflowError, "SOP_CHECK"):
+            assembly.run(entries, {
+                **factories, ExperimentArm.API_LLM_TYPESAFE: invalid_placement,
+            })
 
 
 if __name__ == "__main__":

@@ -1,0 +1,141 @@
+"""Load explicit phishing mock responses without consulting expert labels."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .errors import WorkflowError
+from .experiment import ExperimentInput
+from .lookup_catalog import mcp_tools
+from .models import ModelUsage
+from .phishing_decision import phishing_decision_contract
+from .phishing_mock_model import PhishingMockModelClient
+from .phishing_mock_typesafe import PhishingMockTypeSafeClient
+from .typesafe import TypeSafeUsage
+
+
+@dataclass(frozen=True, slots=True)
+class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
+    """Hold case-specific mock decisions independently of scenario ground truth."""
+
+    version: str
+    cases: Mapping[str, Mapping[str, Any]]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.version, str) or not self.version.strip():
+            raise WorkflowError("mock script version must be a non-empty string")
+        if not isinstance(self.cases, Mapping) or not self.cases:
+            raise WorkflowError("mock scripts must define cases")
+        copied = deepcopy(dict(self.cases))
+        questions = {item.question_id: item for item in phishing_decision_contract().questions}
+        tools = {item.name for item in mcp_tools()}
+        for case_id, script in copied.items():
+            if not isinstance(case_id, str) or not case_id.strip():
+                raise WorkflowError("mock script case IDs must be non-empty strings")
+            if not isinstance(script, Mapping) or set(script) != {
+                "tools", "llm_only", "api", "sop_check",
+            }:
+                raise WorkflowError(f"mock script {case_id} has invalid fields")
+            calls = script["tools"]
+            if not isinstance(calls, list) or not calls:
+                raise WorkflowError(f"mock script {case_id} requires MCP calls")
+            for call in calls:
+                if (not isinstance(call, Mapping) or set(call) != {"name", "target"}
+                        or call["name"] not in tools
+                        or not isinstance(call["target"], str)
+                        or not call["target"].strip()):
+                    raise WorkflowError(f"mock script {case_id} has an invalid MCP call")
+            if len({(call["name"], call["target"]) for call in calls}) != len(calls):
+                raise WorkflowError(f"mock script {case_id} repeats an MCP call")
+            for arm in ("llm_only", "api"):
+                findings = script[arm]
+                if not isinstance(findings, Mapping) or set(findings) - set(questions):
+                    raise WorkflowError(f"mock script {case_id} has invalid {arm} findings")
+                for question_id, finding in findings.items():
+                    if not isinstance(finding, Mapping) or set(finding) - {
+                        "value", "events", "lookups",
+                    }:
+                        raise WorkflowError(f"mock script {case_id} has an invalid finding")
+                    if finding.get("value") not in questions[question_id].choices:
+                        raise WorkflowError(f"mock script {case_id} has an invalid answer")
+                    events = finding.get("events", [])
+                    lookups = finding.get("lookups", [])
+                    if (not isinstance(events, list) or any(
+                        not isinstance(item, str) or not item.strip() for item in events
+                    ) or not isinstance(lookups, list) or any(
+                        not isinstance(item, Mapping) or set(item) != {"name", "target"}
+                        or item["name"] not in tools or not isinstance(item["target"], str)
+                        or not item["target"].strip() for item in lookups
+                    )):
+                        raise WorkflowError(f"mock script {case_id} has invalid citations")
+                    if arm == "llm_only" and any(item not in calls for item in lookups):
+                        raise WorkflowError(f"mock script {case_id} cites an uncalled MCP tool")
+            if script["sop_check"] not in {"supported", "unsupported", "unknown"}:
+                raise WorkflowError(f"mock script {case_id} has an invalid SOP check")
+        object.__setattr__(self, "cases", copied)
+
+    def __getitem__(self, key: str) -> Mapping[str, Any]:
+        return deepcopy(self.cases[key])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.cases)
+
+    def __len__(self) -> int:
+        return len(self.cases)
+
+
+def load_phishing_mock_scripts(path: str | Path) -> PhishingMockScripts:
+    """Read versioned mock inputs from a file outside the scenario corpus."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise WorkflowError("cannot load phishing mock scripts") from error
+    if not isinstance(payload, Mapping) or set(payload) != {"version", "cases"}:
+        raise WorkflowError("phishing mock script file must contain version and cases")
+    return PhishingMockScripts(payload["version"], payload["cases"])
+
+
+@dataclass(frozen=True, slots=True)
+class PhishingMockClientFactory:
+    """Create per-run mock providers from explicit case scripts and usage controls."""
+
+    scripts: PhishingMockScripts
+    model_latency_ms: int
+    typesafe_latency_ms: int
+    model_usage: ModelUsage
+    typesafe_usage: TypeSafeUsage
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scripts, PhishingMockScripts):
+            raise WorkflowError("scripts must be PhishingMockScripts")
+        for name in ("model_latency_ms", "typesafe_latency_ms"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise WorkflowError(f"{name} must be a non-negative integer")
+        if not isinstance(self.model_usage, ModelUsage):
+            raise WorkflowError("model_usage must be ModelUsage")
+        if not isinstance(self.typesafe_usage, TypeSafeUsage):
+            raise WorkflowError("typesafe_usage must be TypeSafeUsage")
+
+    def model_for(self, experiment_input: ExperimentInput) -> PhishingMockModelClient:
+        """Bind a model script to the case and arm, excluding expert labels."""
+        scenario = experiment_input.scenario
+        return PhishingMockModelClient(
+            self.scripts[scenario.scenario_id], scenario.case,
+            experiment_input.spec.configuration.arm,
+            self.scripts.version, self.model_latency_ms, self.model_usage,
+        )
+
+    def typesafe_for(self, experiment_input: ExperimentInput) -> PhishingMockTypeSafeClient:
+        """Bind TypeSafe answers to the case and configured placement."""
+        scenario = experiment_input.scenario
+        return PhishingMockTypeSafeClient(
+            self.scripts[scenario.scenario_id], scenario.case,
+            experiment_input.spec.configuration.arm,
+            self.scripts.version, self.typesafe_latency_ms, self.typesafe_usage,
+        )

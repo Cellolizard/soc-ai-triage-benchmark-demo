@@ -11,7 +11,7 @@ from .api_only import ApiOnlyDecisionComponent
 from .api_typesafe import ApiTypeSafeDecisionComponent
 from .corpus_configuration import CorpusRunFactory
 from .default_enrichment import DefaultEnrichmentPlanner
-from .domain import AnalystTier, ExperimentArm, ScenarioFamily
+from .domain import AnalystTier, ExperimentArm, RunConfiguration, ScenarioFamily, TypeSafePlacement
 from .enrichment_plan import InvestigationLayer
 from .errors import WorkflowError
 from .experiment import ExperimentInput, ReviewStep
@@ -82,6 +82,8 @@ class PhishingCorpusAssembly:
         if any(not isinstance(factory, CorpusRunFactory)
                or factory.configuration.arm is not arm for arm, factory in factories.items()):
             raise WorkflowError("corpus factory arm does not match its key")
+        for factory in factories.values():
+            _require_typesafe_placement(factory.configuration)
 
         def shared_controls(factory: CorpusRunFactory) -> tuple[object, ...]:
             return (
@@ -114,6 +116,7 @@ class PhishingCorpusAssembly:
             raise WorkflowError("phishing assembly requires the shared decision contract")
         if experiment_input.sop_bundle is None:
             raise WorkflowError("phishing assembly requires a resolved SOP bundle")
+        _require_typesafe_placement(experiment_input.spec.configuration)
         arm = experiment_input.spec.configuration.arm
         layers = (InvestigationLayer(
             "phishing", PhishingInvestigationPlanner(), self.investigation_planning_ms,
@@ -170,3 +173,12 @@ class PhishingCorpusAssembly:
             max_mcp_tool_calls=self.max_mcp_tool_calls,
             mcp_tool_definitions=mcp_tools(),
         )
+
+
+def _require_typesafe_placement(configuration: RunConfiguration) -> None:
+    if (configuration.arm is ExperimentArm.API_TYPESAFE
+            and configuration.typesafe_placements != (TypeSafePlacement.PRIMARY_DECISION,)):
+        raise WorkflowError("phishing API+TypeSafe requires PRIMARY_DECISION")
+    if (configuration.arm is ExperimentArm.API_LLM_TYPESAFE
+            and configuration.typesafe_placements != (TypeSafePlacement.SOP_CHECK,)):
+        raise WorkflowError("phishing API+LLM+TypeSafe requires SOP_CHECK")
