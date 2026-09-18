@@ -77,9 +77,17 @@ class DemoTest(unittest.TestCase):
     def test_llm_only_collects_evidence_through_tools(self):
         with SqliteRunStore(self.path) as store:
             run_demo(store)
-            llm = store.get(f"{DEMO_VERSION}-llm_only").to_dict()["triage_result"]
+            snapshot = store.get(f"{DEMO_VERSION}-llm_only")
+            llm = snapshot.to_dict()["triage_result"]
             enriched = store.get(f"{DEMO_VERSION}-api_llm").to_dict()["triage_result"]
             validated = store.get(f"{DEMO_VERSION}-api_llm_typesafe").to_dict()["triage_result"]
+        self.assertEqual(snapshot.schema_version, 3)
+        investigation = llm["investigation"]
+        self.assertEqual([turn["turn_index"] for turn in investigation["turns"]], [0, 1])
+        executions = investigation["mcp_tool_executions"]
+        self.assertEqual(len(executions), 1)
+        self.assertEqual(executions[0]["tool_call"]["name"], "lookup_url_lookup")
+        self.assertTrue(executions[0]["released_to_model"])
         self.assertEqual(len(llm["model_requests"]), 2)
         first, second = llm["model_requests"]
         self.assertEqual(set(first["input"]), {"case", "sop", "tool_results"})
@@ -126,7 +134,13 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(document["measurement_basis"], "scripted_mock")
         self.assertEqual(document["comparison"]["mode"], "mock")
         with SqliteRunStore(self.path) as store:
+            saved_llm = store.get("cli-run-llm_only")
             before = tuple(store.get(row.run_id) for row in store.list_runs())
+        self.assertEqual(saved_llm.schema_version, 3)
+        self.assertEqual(
+            len(saved_llm.to_dict()["triage_result"]["investigation"]["mcp_tool_executions"]),
+            1,
+        )
         error = StringIO()
         with patch("soc_demo.demo._MODEL_LATENCY_MS", 101), redirect_stderr(error):
             self.assertEqual(main(arguments), 1)

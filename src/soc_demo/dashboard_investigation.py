@@ -24,6 +24,8 @@ def render_investigation(document: dict[str, Any], *, snapshot_hash: str) -> Non
     else:
         st.info("No final findings were recorded.")
 
+    _render_model_activity(triage, investigation, snapshot_hash)
+
     findings = [
         {"Question": judgment["question_id"], "Source": item["source_namespace"],
          "Event": item["event_id"], "Finding": item["value"], "Reason": item["reason"]}
@@ -71,3 +73,73 @@ def render_investigation(document: dict[str, Any], *, snapshot_hash: str) -> Non
 
 def _duration(task: dict[str, Any], kind: str) -> int:
     return sum(span["duration_ms"] for span in task["stage_spans"] if span["kind"] == kind)
+
+
+def _render_model_activity(
+    triage: dict[str, Any], investigation: dict[str, Any], snapshot_hash: str,
+) -> None:
+    turns = investigation.get("turns", [])
+    executions = investigation.get("mcp_tool_executions", [])
+    turns = [turn for turn in turns if turn["model_request_ids"]]
+    if not turns and not executions:
+        return
+
+    requests = triage.get("model_requests", [])
+    responses = triage.get("model_responses", [])
+    requests_by_id = {request["call_id"]: request for request in requests}
+    responses_by_id = {response["call_id"]: response for response in responses}
+    executions_by_turn: dict[int, list[dict[str, Any]]] = {}
+    for execution in executions:
+        executions_by_turn.setdefault(execution["turn_index"], []).append(execution)
+
+    st.subheader("Model and MCP activity")
+    st.caption(
+        "Each turn shows what the model requested, which mock tool calls completed, "
+        "and whether their results were released to a later turn."
+    )
+    st.dataframe([
+        _turn_row(turn, executions_by_turn, responses_by_id)
+        for turn in turns
+    ], hide_index=True, width="stretch", key=f"model_mcp_turns_{snapshot_hash}")
+
+    with st.expander("Model and MCP turn details"):
+        selected = st.selectbox(
+            "Model turn",
+            range(len(turns)),
+            format_func=lambda index: f"Turn {turns[index]['turn_index'] + 1}",
+            key=f"model_mcp_turn_{snapshot_hash}",
+        )
+        turn = turns[selected]
+        request_ids = turn["model_request_ids"]
+        st.json({
+            "turn": turn,
+            "model_requests": [requests_by_id[request_id] for request_id in request_ids
+                               if request_id in requests_by_id],
+            "model_responses": [responses_by_id[request_id] for request_id in request_ids
+                                if request_id in responses_by_id],
+            "mcp_tool_executions": executions_by_turn.get(turn["turn_index"], []),
+        }, expanded=False)
+
+
+def _turn_row(
+    turn: dict[str, Any],
+    executions_by_turn: dict[int, list[dict[str, Any]]],
+    responses_by_id: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    request_ids = turn["model_request_ids"]
+    calls = [
+        call
+        for request_id in request_ids
+        for call in responses_by_id.get(request_id, {}).get("tool_calls", [])
+    ]
+    executions = executions_by_turn.get(turn["turn_index"], [])
+    return {
+        "Turn": turn["turn_index"] + 1,
+        "Model requests": ", ".join(request_ids),
+        "Requested tools": ", ".join(call["name"] for call in calls) or "—",
+        "Completed calls": sum(item["status"] == "completed" for item in executions),
+        "Failed calls": sum(item["status"] == "failed" for item in executions),
+        "Released results": sum(item["released_to_model"] for item in executions),
+        "Started (ms)": turn["start_offset_ms"],
+        "Completed (ms)": turn["completion_offset_ms"],
+    }

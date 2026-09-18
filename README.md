@@ -45,6 +45,10 @@ enrichment before invoking their decision component. Each arm receives the same
 SOP bundle. API+TypeSafe uses a scripted primary decision; API+LLM+TypeSafe uses a
 scripted SOP check of the LLM proposal.
 
+The LLM-only arm uses resumable model/MCP turns. Its saved run records requested
+tools, normalized results, and when those results become available to the next
+model turn. The other arms retain their existing run paths.
+
 This command always uses scripted providers. It does not read `.env` files or
 provider environment variables, even if `SOC_DEMO_MODE=live` is set. The model
 identifiers `gemini-scripted` and `jev-scripted` identify fixtures, not live models.
@@ -140,12 +144,18 @@ known labor costs. Select a task to inspect its request, worker identity, timing
 and collected audit record. Acquisition scripts appear separately as synthetic
 configuration, not collected evidence. Unknown costs remain unavailable.
 
+LLM-only investigation details show each model turn, requested tools, completed or
+failed calls, and whether a result was released to a later turn. Select a turn to
+inspect its saved model request and response, tool arguments, and normalized result.
+
 For a comparison, select one run per architecture from the current page and choose
 a baseline. Each selection forms one paired observation, subject to the same
 compatibility checks as `compare_runs`. Changing the database, filters, or page
 clears the selection. Comparisons accept triage snapshots only. Failed outcomes
 remain visible; unknown measurements are not converted to zero. Cost values retain
-their recorded decimal precision. No accuracy or compliance score is inferred.
+their recorded decimal precision. MCP capabilities are part of the LLM-only
+architecture; shared human-task controls and experiment inputs must still match.
+No accuracy or compliance score is inferred.
 
 ## Corpus run configuration
 

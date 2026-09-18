@@ -215,6 +215,33 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(app.warning)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_resumable_mcp_turns_and_results_are_inspectable_without_execution(self):
+        with SqliteRunStore(self.path) as store:
+            run_demo(store)
+        before = self.path.read_bytes()
+        app = self.app()
+        app.selectbox(key="inspect_run").set_value(f"{DEMO_VERSION}-llm_only").run()
+
+        activity = table_with(app, "Requested tools").set_index("Turn")
+        self.assertIn("lookup_url_lookup", activity.loc[1, "Requested tools"])
+        self.assertEqual(activity.loc[1, "Completed calls"], 1)
+        self.assertEqual(activity.loc[2, "Completed calls"], 0)
+        details = next(
+            json.loads(item.value) for item in app.json
+            if '"mcp_tool_executions"' in item.value
+        )
+        execution = details["mcp_tool_executions"][0]
+        self.assertEqual(execution["tool_call"]["name"], "lookup_url_lookup")
+        self.assertTrue(execution["released_to_model"])
+        self.assertIn("output", execution)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        app.selectbox(key="inspect_run").set_value(f"{DEMO_VERSION}-api_only").run()
+        self.assertFalse(any(
+            "Requested tools" in item.value.columns for item in app.dataframe
+        ))
+        self.assertEqual(self.path.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

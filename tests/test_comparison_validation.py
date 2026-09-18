@@ -2,20 +2,24 @@
 
 import json
 import re
+import tempfile
 import traceback
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, TYPESAFE_ARMS, make_harness
 from soc_demo.actions import ActionExecutionService, EffectState, SimulatedActionResult
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.comparison_validation import validate_pairs
+from soc_demo.demo import DEMO_VERSION, run_demo
 from soc_demo.domain import ActionAttemptStatus, ArtifactRef, ExperimentArm, RunMode
 from soc_demo.experiment import ExperimentInput
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunSnapshot
 from soc_demo.sops import load_sop_bundle, resolve_sop_bundle
+from soc_demo.sqlite_runs import SqliteRunStore
 from test_actions import (
     AllowPolicy,
     RecordingSimulator,
@@ -86,6 +90,18 @@ class ComparisonValidationTest(unittest.TestCase):
                 self.assertIsNone(validate_pairs(
                     (paired(self.snapshots), paired(second, "second")), baseline
                 ))
+
+    def test_mcp_tool_acquisition_config_can_vary_by_architecture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SqliteRunStore(Path(directory) / "runs.sqlite3") as store:
+                with patch("soc_demo.demo.compare_runs"):
+                    run_demo(store)
+                snapshots = tuple(
+                    store.get(f"{DEMO_VERSION}-{arm.value}")
+                    for arm in (ExperimentArm.API_ONLY, ExperimentArm.LLM_ONLY)
+                )
+
+        self.assertIsNone(validate_pairs((paired(snapshots),), ExperimentArm.API_ONLY))
 
     def test_rejects_empty_input_and_invalid_baseline(self):
         self.assert_invalid((), "pairs")

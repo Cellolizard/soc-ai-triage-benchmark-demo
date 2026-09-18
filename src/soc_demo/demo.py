@@ -50,8 +50,9 @@ from .experiment import (
     ScriptedAnalyst,
     ScriptedResolution,
 )
+from .investigation import InvestigationConfig, ResumableDecisionComponent
 from .llm_decision import LlmCostModel, timestamp_at
-from .llm_only import LlmOnlyDecisionComponent
+from .llm_only_investigation import LlmOnlyInvestigationComponent
 from .mcp import McpToolDefinition
 from .models import (
     ModelResponse,
@@ -127,6 +128,7 @@ def run_demo(store: SqliteRunStore, *, run_group: str = DEMO_VERSION) -> DemoRep
     )
     snapshots = []
     for arm in ExperimentArm:
+        investigation = _llm_investigation(scenario) if arm is ExperimentArm.LLM_ONLY else None
         configuration = _configuration(arm, assumptions)
         spec_type = WorkflowSpec if arm is ExperimentArm.API_ONLY else ExperimentSpec
         spec = spec_type(
@@ -148,9 +150,12 @@ def run_demo(store: SqliteRunStore, *, run_group: str = DEMO_VERSION) -> DemoRep
         )
         experiment_input = ExperimentInput(spec, scenario, sop_bundle)
         result = ExperimentRunner().run(
-            experiment_input, _component(experiment_input, policy, output), analyst
+            experiment_input, _component(experiment_input, policy, output), analyst,
+            investigation=investigation,
         )
-        snapshots.append(capture_run(experiment_input, result))
+        snapshots.append(capture_run(
+            experiment_input, result, investigation_config=investigation,
+        ))
     store.save_many(snapshots)
     pair = ComparisonPair(run_group, tuple(snapshot.summary.run_id for snapshot in snapshots))
     comparison = compare_runs(store, (pair,), baseline_arm=ExperimentArm.API_ONLY)
@@ -222,9 +227,24 @@ def _configuration(arm: ExperimentArm, assumptions: dict[str, Any]) -> RunConfig
     )
 
 
+def _llm_investigation(scenario: Scenario) -> InvestigationConfig:
+    definitions = _mcp_tool_definitions(scenario)
+    if not definitions:
+        raise SchemaError("The resumable LLM demo requires enrichment fixtures")
+    return InvestigationConfig(
+        configuration_id=f"{DEMO_VERSION}-llm-investigation",
+        version="1",
+        max_human_tasks=0,
+        max_task_timeout_ms=0,
+        scripts=(),
+        max_mcp_tool_calls=len(definitions),
+        mcp_tool_definitions=definitions,
+    )
+
+
 def _component(
     experiment_input: ExperimentInput, policy: PhishingPolicy, output: dict[str, Any]
-) -> DecisionComponent:
+) -> DecisionComponent | ResumableDecisionComponent:
     arm = experiment_input.spec.configuration.arm
     if arm is ExperimentArm.API_ONLY:
         return ApiOnlyDecisionComponent(policy)
@@ -237,22 +257,12 @@ def _component(
     model_client = _model_client(experiment_input, output)
     model_cost = LlmCostModel(_INPUT_RATE, _OUTPUT_RATE)
     if arm is ExperimentArm.LLM_ONLY:
-        tools = tuple(
-            McpToolDefinition(
-                name=f"lookup_{fixture.operation}",
-                description="Look up synthetic URL reputation evidence.",
-                parameters={
-                    "type": "object",
-                    "properties": {"target": {"type": "string"}},
-                    "required": ["target"],
-                    "additionalProperties": False,
-                },
-                provider=fixture.provider,
-                operation=fixture.operation,
-            )
-            for fixture in experiment_input.scenario.enrichment_fixtures
+        return LlmOnlyInvestigationComponent(
+            model_client,
+            experiment_input.spec.configuration.llm_model,
+            experiment_input.spec.configuration.mode,
+            model_cost,
         )
-        return LlmOnlyDecisionComponent(model_client, tools, model_cost)
     llm_component = ApiLlmDecisionComponent(model_client, policy, model_cost)
     if arm is ExperimentArm.API_LLM:
         return llm_component
@@ -265,6 +275,24 @@ def _component(
     )
 
 
+def _mcp_tool_definitions(scenario: Scenario) -> tuple[McpToolDefinition, ...]:
+    return tuple(
+        McpToolDefinition(
+            name=f"lookup_{fixture.operation}",
+            description=f"Look up synthetic {fixture.operation.replace('_', ' ')} evidence.",
+            parameters={
+                "type": "object",
+                "properties": {"target": {"type": "string"}},
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+            provider=fixture.provider,
+            operation=fixture.operation,
+        )
+        for fixture in scenario.enrichment_fixtures
+    )
+
+
 def _model_client(
     experiment_input: ExperimentInput, output: dict[str, Any]
 ) -> ScriptedModelClient:
@@ -273,6 +301,17 @@ def _model_client(
         fixture.modeled_latency_ms for fixture in experiment_input.scenario.enrichment_fixtures
     )
     call_id = "llm-decision-round-1" if llm_only else "api-llm-decision"
+    decision_received_at = timestamp_at(
+        PHISHING_TIMESTAMP, enrichment_ms + _MODEL_LATENCY_MS * (2 if llm_only else 1),
+    )
+    if llm_only:
+        output = {
+            **output,
+            "judgments": [
+                {**judgment, "created_at": decision_received_at}
+                for judgment in output["judgments"]
+            ],
+        }
     output_text = json.dumps(output, sort_keys=True)
     responses = {
         call_id: ModelResponse(
@@ -285,10 +324,7 @@ def _model_client(
             normalized_output=NormalizedJsonOutput(output, output_text),
             tool_calls=(),
             usage=ModelUsage(input_tokens=_INPUT_TOKENS, output_tokens=_OUTPUT_TOKENS),
-            received_at=timestamp_at(
-                PHISHING_TIMESTAMP,
-                enrichment_ms + _MODEL_LATENCY_MS * (2 if llm_only else 1),
-            ),
+            received_at=decision_received_at,
             simulated_latency_ms=_MODEL_LATENCY_MS,
         )
     }

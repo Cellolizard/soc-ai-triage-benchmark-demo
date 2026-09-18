@@ -90,9 +90,8 @@ def validate_pairs(
                 "experiment_input.sop_bundle": inputs["sop_bundle"],
                 "experiment_input.decision_contract": inputs.get("decision_contract"),
                 "triage_result.analyst_version": document["triage_result"]["analyst_version"],
-                "investigation_config": document.get("investigation_config"),
-                "investigation_version": (document["triage_result"].get("investigation")
-                                          or {}).get("version"),
+                "investigation_config": _shared_investigation_configuration(document),
+                "investigation_version": _shared_investigation_version(document),
             })
             if controls is not None:
                 for label, value in current_controls.items():
@@ -141,6 +140,33 @@ def _required(record: dict[str, Any], name: str, label: str) -> Any:
     if name not in record:
         raise ComparisonError(f"{label} is required")
     return record[name]
+
+
+def _shared_investigation_configuration(document: dict[str, Any]) -> dict[str, Any] | None:
+    """Return human-task controls that must remain equal across experiment arms."""
+    configuration = document.get("investigation_config")
+    if configuration is None:
+        return None
+    if (
+        not configuration["scripts"]
+        and not configuration["max_human_tasks"]
+        and not configuration["max_task_timeout_ms"]
+    ):
+        return None
+    return {
+        name: configuration[name]
+        for name in (
+            "configuration_id", "version", "max_human_tasks", "max_task_timeout_ms", "scripts",
+        )
+    }
+
+
+def _shared_investigation_version(document: dict[str, Any]) -> str | None:
+    """Return the runner version only when the pair shares human-task work."""
+    if _shared_investigation_configuration(document) is None:
+        return None
+    investigation = document["triage_result"].get("investigation")
+    return None if investigation is None else investigation.get("version")
 
 
 def _same_json(left: Any, right: Any) -> bool:
