@@ -228,6 +228,27 @@ class PhishingResponseGateTest(unittest.TestCase):
                 ))
                 self.assertEqual(result.status, "ready_for_action")
 
+    def test_sop_check_hold_cannot_be_reversed_by_response_planning(self):
+        candidate, _ = self.make_candidate()
+        review = ReviewSpec(
+            "phishing-sop-check-review",
+            "The SOP check did not support the candidate action.",
+            ("continue_investigation", "escalate"),
+            (ReviewStep(AnalystTier.TIER_2, 0, 0),),
+        )
+
+        result = PhishingResponsePlanner().process(
+            candidate.decision,
+            candidate.action_proposals,
+            (review,),
+            self.scenario.case,
+            candidate.enrichment_attempts,
+        )
+
+        self.assertEqual(result.action_proposals, ())
+        self.assertEqual(result.decision.proposed_action_ids, ())
+        self.assertEqual(result.review_specs, (review,))
+
     def test_shared_and_privileged_mailboxes_create_pending_a3_requests(self):
         candidate, evidence = self.make_candidate()
         for field, value in (("mailbox_type", "shared"),

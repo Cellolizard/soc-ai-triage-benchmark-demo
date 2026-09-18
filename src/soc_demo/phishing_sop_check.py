@@ -13,6 +13,8 @@ from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .sops import ResolvedSopBundle, sop_requirement_ref
 from .typesafe import ChoiceAnswer, ChoiceQuestion
 
+PHISHING_SOP_CHECK_REVIEW_ID = "phishing-sop-check-review"
+
 
 class PhishingSopCheckQuestions:
     """Ask whether a candidate follows the supplied contract and SOP."""
@@ -70,7 +72,7 @@ class PhishingSopCheckPolicy:
                 abstained=True, escalated=True,
             ),
             review_specs=(ReviewSpec(
-                "phishing-sop-check-review",
+                PHISHING_SOP_CHECK_REVIEW_ID,
                 f"TypeSafe could not establish SOP adherence: {answer.choice}.",
                 ("continue_investigation", "escalate"), (self.review_step,),
                 requirement_refs=(self.review_requirement,),
