@@ -8,9 +8,11 @@ from pathlib import Path
 
 from fault_support import make_harness
 from soc_demo.api_contracts import PolicyContext
+from soc_demo.approvals import ApprovalRole
 from soc_demo.domain import (
     ActionGateConditionStatus,
     ActionGateOutcome,
+    ActionRoutingStatus,
     ActionProposal,
     ActionRisk,
     ActionTargetScope,
@@ -225,6 +227,113 @@ class PhishingResponseGateTest(unittest.TestCase):
                     for span in result.stage_spans
                 ))
                 self.assertEqual(result.status, "ready_for_action")
+
+    def test_shared_and_privileged_mailboxes_create_pending_a3_requests(self):
+        candidate, evidence = self.make_candidate()
+        for field, value in (("mailbox_type", "shared"),
+                             ("privilege_status", "privileged")):
+            profile = replace(evidence["profile"], response={
+                **evidence["profile"].response,
+                field: value,
+                "accountable_owner_id": "mail-service-owner-1",
+            })
+            changed = replace(candidate, enrichment_attempts=(
+                profile, evidence["scope"], evidence["reputation"],
+            ))
+            for arm in ExperimentArm:
+                with self.subTest(field=field, arm=arm):
+                    harness = make_harness(arm, self.scenario)
+                    inputs = ExperimentInput(
+                        replace(harness.experiment_input.spec, started_at=TIMESTAMP),
+                        self.scenario, self.sop_bundle,
+                    )
+                    result = ExperimentRunner().run(
+                        inputs, CandidateComponent(changed), harness.analyst,
+                    )
+                    gate, = result.experiment_run.action_gate_decisions
+                    request = gate.approval_request
+                    self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+                    self.assertEqual(result.experiment_run.action_proposals, ())
+                    self.assertEqual(result.experiment_run.action_attempts, ())
+                    self.assertEqual(result.status, "pending_review")
+                    self.assertIsNotNone(request)
+                    self.assertIs(gate.routing_status, ActionRoutingStatus.A3_APPROVAL_PENDING)
+                    self.assertEqual(request.authority_class, "A3")
+                    self.assertEqual(request.proposal_id, gate.proposal.proposal_id)
+                    self.assertEqual(request.gate_id, gate.gate_id)
+                    self.assertEqual(request.accountable_owner_id, "mail-service-owner-1")
+                    self.assertEqual(request.required_roles, (
+                        ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER,
+                    ))
+                    self.assertEqual({ref.artifact_id for ref in request.requirement_refs},
+                                     {"AUTH-02", "AUTH-04"})
+                    self.assertIn(EvidenceRef("enrichment", profile.attempt_id),
+                                  request.evidence_refs)
+                    if field == "mailbox_type" and arm is ExperimentArm.API_ONLY:
+                        saved = capture_run(inputs, result)
+                        document = saved.to_dict()
+                        request_record = document["triage_result"]["experiment_run"][
+                            "action_gate_decisions"
+                        ][0]["approval_request"]
+                        self.assertEqual(request_record["accountable_owner_id"],
+                                         "mail-service-owner-1")
+                        request_record["accountable_owner_id"] = "unrelated-owner"
+                        with self.assertRaises(RunFormatError):
+                            RunSnapshot(json.dumps(document))
+
+    def test_ambiguous_or_unsupported_a1_failures_do_not_create_a3_requests(self):
+        candidate, evidence = self.make_candidate()
+        profile = evidence["profile"]
+        variants = (
+            ("ordinary", {}, None, None),
+            ("missing owner", {"mailbox_type": "shared", "accountable_owner_id": ""},
+             None, ActionRoutingStatus.UNRESOLVED),
+            ("legal restriction", {"mailbox_type": "shared", "protection_status":
+                                   "restricted", "handling_restrictions": ["legal_hold"]},
+             None, ActionRoutingStatus.LEGAL_DIRECTION_PENDING),
+            ("payment function", {"business_function": "payment_operations"},
+             None, ActionRoutingStatus.UNRESOLVED),
+            ("customer service", {"business_function": "customer_service"},
+             None, ActionRoutingStatus.UNRESOLVED),
+            ("vip", {"vip_status": "vip"}, None, ActionRoutingStatus.UNRESOLVED),
+            ("unknown classification", {"mailbox_type": "unknown"},
+             None, ActionRoutingStatus.UNRESOLVED),
+            ("other unmet prerequisite", {"mailbox_type": "shared"},
+             replace(evidence["scope"], response={
+                 **evidence["scope"].response, "preservation_status": "unknown",
+             }), ActionRoutingStatus.UNRESOLVED),
+        )
+        for name, changes, changed_scope, expected_status in variants:
+            with self.subTest(name=name):
+                changed_profile = replace(profile, response={**profile.response, **changes})
+                changed = replace(candidate, enrichment_attempts=(
+                    changed_profile, changed_scope or evidence["scope"], evidence["reputation"],
+                ))
+                result = self.run_candidate(changed)
+                gate, = result.experiment_run.action_gate_decisions
+                self.assertIsNone(gate.approval_request)
+                self.assertIs(gate.routing_status, expected_status)
+
+    def test_a3_request_is_retained_after_human_message_assessment(self):
+        inputs, component, analyst, evidence, planner = self.make_assessment_run("malicious")
+        profile = replace(evidence["profile"], response={
+            **evidence["profile"].response, "mailbox_type": "shared",
+            "accountable_owner_id": "mail-service-owner-1",
+        })
+        assessment = component.decide(inputs)
+        changed = replace(assessment, enrichment_attempts=(
+            profile, evidence["scope"], evidence["reputation"],
+        ))
+
+        result = ExperimentRunner(decision_postprocessors=(planner,)).run(
+            inputs, CandidateComponent(changed), analyst,
+        )
+
+        gate, = result.experiment_run.action_gate_decisions
+        self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+        self.assertIsNotNone(gate.approval_request)
+        self.assertEqual(result.experiment_run.action_proposals, ())
+        self.assertEqual(len(result.experiment_run.review_requests), 1)
 
     def test_response_planner_replaces_model_quarantine_with_scoped_standing_authority(self):
         candidate, evidence = self.make_candidate()

@@ -119,6 +119,14 @@ class ActionGateOutcome(str, Enum):
     BLOCKED = "blocked"
 
 
+class ActionRoutingStatus(str, Enum):
+    """Describe the next authority step for a gated proposal."""
+
+    A3_APPROVAL_PENDING = "a3_approval_pending"
+    LEGAL_DIRECTION_PENDING = "legal_direction_pending"
+    UNRESOLVED = "unresolved"
+
+
 class ActionGateConditionStatus(str, Enum):
     """Describe a checked requirement as met, unmet, or not established."""
 
@@ -146,6 +154,16 @@ class AnalystTier(str, Enum):
     TIER_1 = "tier_1"
     TIER_2 = "tier_2"
     TIER_3 = "tier_3"
+
+
+class ApprovalRole(str, Enum):
+    """Identify human authority independently of analyst escalation tiers."""
+
+    SECURITY_TIER_2 = "security_tier_2"
+    INCIDENT_LEAD_TIER_3 = "incident_lead_tier_3"
+    SERVICE_OWNER = "service_owner"
+    LEGAL = "legal"
+    PAYMENT_AUTHORITY = "payment_authority"
 
 
 def _require_text(value: str, name: str) -> None:
@@ -995,6 +1013,48 @@ class ActionGateCondition:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingApprovalRequest:
+    """Record a pending route without granting permission to execute.
+
+    The initiator identifies the proposing component, not a verified requester.
+    Approval identity and labor are resolved separately.
+    """
+
+    request_id: str
+    gate_id: str
+    proposal_id: str
+    authority_class: str
+    initiator: str
+    accountable_owner_id: str
+    required_roles: tuple[ApprovalRole, ...]
+    requested_at: str
+    requirement_refs: tuple[ArtifactRef, ...]
+    evidence_refs: tuple[EvidenceRef, ...]
+
+    def __post_init__(self) -> None:
+        for name in ("request_id", "gate_id", "proposal_id", "accountable_owner_id"):
+            _require_id(getattr(self, name), name)
+        _require_text(self.initiator, "initiator")
+        _require_id(self.authority_class, "authority_class")
+        _require_timestamp(self.requested_at, "requested_at")
+        if not isinstance(self.required_roles, tuple) or not self.required_roles or any(
+            not isinstance(role, ApprovalRole) for role in self.required_roles
+        ):
+            raise SchemaError("required_roles must contain ApprovalRole values")
+        _require_unique(self.required_roles, "required_roles")
+        if not isinstance(self.requirement_refs, tuple) or not self.requirement_refs or any(
+            not isinstance(ref, ArtifactRef) for ref in self.requirement_refs
+        ):
+            raise SchemaError("requirement_refs must contain ArtifactRef values")
+        _require_unique(self.requirement_refs, "requirement_refs")
+        if not isinstance(self.evidence_refs, tuple) or any(
+            not isinstance(ref, EvidenceRef) for ref in self.evidence_refs
+        ) or not self.evidence_refs:
+            raise SchemaError("evidence_refs must contain evidence references")
+        _require_unique(self.evidence_refs, "evidence_refs")
+
+
+@dataclass(frozen=True, slots=True)
 class ActionGateDecision:
     """Preserve a candidate proposal and the gate result that accepted or blocked it."""
 
@@ -1005,6 +1065,8 @@ class ActionGateDecision:
     evaluated_at: str
     conditions: tuple[ActionGateCondition, ...]
     requirement_ref: ArtifactRef | None = None
+    approval_request: PendingApprovalRequest | None = None
+    routing_status: ActionRoutingStatus | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.gate_id, "gate_id")
@@ -1024,6 +1086,36 @@ class ActionGateDecision:
             raise SchemaError("gate outcome must match the evaluated conditions")
         if self.requirement_ref is not None and not isinstance(self.requirement_ref, ArtifactRef):
             raise SchemaError("requirement_ref must be an ArtifactRef value")
+        if self.routing_status is not None and not isinstance(
+            self.routing_status, ActionRoutingStatus
+        ):
+            raise SchemaError("routing_status must be an ActionRoutingStatus value")
+        if self.outcome is ActionGateOutcome.ALLOWED and self.routing_status is not None:
+            raise SchemaError("an allowed action must not have a pending authority route")
+        if (self.routing_status is ActionRoutingStatus.A3_APPROVAL_PENDING) != (
+            self.approval_request is not None
+        ):
+            raise SchemaError("A3 routing status must match its pending request")
+        if self.approval_request is not None:
+            request = self.approval_request
+            if not isinstance(request, PendingApprovalRequest):
+                raise SchemaError("approval_request must be a PendingApprovalRequest value")
+            if (
+                self.outcome is not ActionGateOutcome.BLOCKED
+                or request.gate_id != self.gate_id
+                or request.proposal_id != self.proposal.proposal_id
+                or request.initiator != self.proposal.proposed_by
+                or request.requested_at != self.evaluated_at
+                or not set(request.evidence_refs).issubset(self.proposal.evidence_refs)
+                or request.authority_class != "A3"
+                or request.required_roles != (
+                    ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER,
+                )
+                or len(request.requirement_refs) != 2
+                or {ref.artifact_id for ref in request.requirement_refs}
+                != {"AUTH-02", "AUTH-04"}
+            ):
+                raise SchemaError("pending approval request must match its blocked gate")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1168,6 +1260,12 @@ class ExperimentRun:
                 or gate_decision.requirement_ref.version != self.sop_bundle_ref.version
             ):
                 raise SchemaError("action gate requirement must identify this run's AUTH-03")
+            request = gate_decision.approval_request
+            if request is not None and any(
+                ref.version != self.sop_bundle_ref.version
+                for ref in request.requirement_refs
+            ):
+                raise SchemaError("approval request must cite this run's SOP version")
             prior_gates = gates_by_proposal.setdefault(gated_proposal.proposal_id, [])
             if prior_gates and prior_gates[0].proposal != gated_proposal:
                 raise SchemaError("gates for one proposal must preserve the same candidate")

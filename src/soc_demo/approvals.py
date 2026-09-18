@@ -6,24 +6,13 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
 
-from .domain import ActionProposal, ReviewOutcome, to_dict
+from .domain import ActionProposal, ApprovalRole, ReviewOutcome, to_dict
 from .errors import WorkflowError
 
 
 class ApprovalError(WorkflowError):
     """Raised when approval configuration or supplied records are ambiguous."""
-
-
-class ApprovalRole(str, Enum):
-    """Identify human authority without inferring it from an analyst tier."""
-
-    SECURITY_TIER_2 = "security_tier_2"
-    INCIDENT_LEAD_TIER_3 = "incident_lead_tier_3"
-    SERVICE_OWNER = "service_owner"
-    LEGAL = "legal"
-    PAYMENT_AUTHORITY = "payment_authority"
 
 
 @dataclass(frozen=True, slots=True)

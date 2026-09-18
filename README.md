@@ -565,12 +565,15 @@ Authorization decisions identify inspected approval records. Snapshot validation
 rechecks role authority for recorded invocations; older snapshots remain readable.
 Reusing an execution ID with changed policy or records fails.
 
-These fixtures represent existing decisions. They do not simulate approval
-requests, owner or payment-officer labor, queue time, or revocation. Approval
-checks add no modeled latency. Existing analyst metrics therefore do not represent
-the full human cost of these approvals. SOP action-class selection, response
-planning, and current-state revalidation remain separate from this gate. The CLI
-demo does not configure a role policy.
+The phishing gate records a pending A3 route for a shared or privileged mailbox
+when every other A1 condition holds. The route names the Tier 3 incident lead
+and accountable service owner. Legal restrictions require Legal direction;
+other exclusions remain unresolved. These routes do not authorize action.
+
+Approval fixtures represent existing decisions. Pending routes do not simulate
+approval labor, queue time, or revocation. Approval checks add no modeled
+latency, so analyst metrics omit approval labor. The CLI does not configure a
+role policy.
 
 Action execution retries require an explicit `not_applied` effect state as well
 as a configured retryable error. An applied or unknown effect stops automatic

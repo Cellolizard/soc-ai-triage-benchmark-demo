@@ -5,6 +5,7 @@ from dataclasses import fields
 from typing import Any
 
 from .actions import ActionExecutionResult, AuditEvent, AuthorizationDecision
+from .action_gates.message_quarantine import routing_matches_gate
 from .approvals import (
     ApprovalPlan,
     ApprovalPrincipal,
@@ -26,6 +27,7 @@ from .domain import (
     ActionGateDecision,
     ActionGateOutcome,
     ActionProposal,
+    ActionRoutingStatus,
     ActionRisk,
     ActionTargetScope,
     AnalystTier,
@@ -40,6 +42,7 @@ from .domain import (
     ExperimentArm,
     ExperimentRun,
     Judgment,
+    PendingApprovalRequest,
     ReviewOutcome,
     ReviewRequest,
     ReviewResolution,
@@ -154,6 +157,7 @@ def _require_fields(record_type, value):
         AuthorizationDecision: {"approval_record_ids"},
         ExperimentRun: {"action_gate_decisions"},
         ActionProposal: {"target_scope"},
+        ActionGateDecision: {"approval_request", "routing_status"},
         ReviewRequest: {"assessment_question_id"},
     }.get(record_type, set())
     if (
@@ -209,11 +213,15 @@ def _validate_action_gate_evidence(run, case):
     ):
         known.update((source_type, getattr(record, attribute)) for record in records)
     for gate in run.action_gate_decisions:
+        if not routing_matches_gate(gate, run.enrichment_attempts):
+            raise SchemaError("saved action route does not match its mailbox evidence")
         refs = list(gate.proposal.evidence_refs)
         refs.extend(
             reference for condition in gate.conditions
             for reference in condition.evidence_refs
         )
+        if gate.approval_request is not None:
+            refs.extend(gate.approval_request.evidence_refs)
         if any(
             known[(reference.source_type, reference.reference_id)] != 1
             for reference in refs
@@ -312,10 +320,21 @@ _CONVERTERS = {
     ActionGateDecision: {
         "proposal": lambda value: _record(ActionProposal, value),
         "outcome": ActionGateOutcome,
+        "routing_status": lambda value: (
+            ActionRoutingStatus(value) if value is not None else None
+        ),
         "conditions": lambda value: _records(ActionGateCondition, value),
         "requirement_ref": lambda value: (
             _record(ArtifactRef, value) if value is not None else None
         ),
+        "approval_request": lambda value: (
+            _record(PendingApprovalRequest, value) if value is not None else None
+        ),
+    },
+    PendingApprovalRequest: {
+        "required_roles": lambda value: tuple(ApprovalRole(item) for item in _tuple(value)),
+        "requirement_refs": lambda value: _records(ArtifactRef, value),
+        "evidence_refs": lambda value: _records(EvidenceRef, value),
     },
     ActionAttempt: {"status": ActionAttemptStatus},
     ReviewRequest: {

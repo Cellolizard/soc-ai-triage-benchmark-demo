@@ -10,7 +10,9 @@ from ..domain import (
     ActionGateDecision,
     ActionGateOutcome,
     ActionProposal,
+    ActionRoutingStatus,
     ActionTargetScope,
+    ApprovalRole,
     ArtifactRef,
     Case,
     DecisionRecord,
@@ -18,13 +20,14 @@ from ..domain import (
     EntityType,
     EvidenceRef,
     EvidenceStatus,
+    PendingApprovalRequest,
     SopRequirement,
 )
 from ..sops import ResolvedSopBundle, sop_requirement_ref
 
 
 GATE_ID = "auth-03-a1-message-quarantine"
-GATE_VERSION = "1"
+GATE_VERSION = "2"
 _PROFILE_PROVIDER = "Frontier Messaging Directory"
 _PROFILE_OPERATION = "mailbox_profile_lookup"
 _SCOPE_OPERATION = "message_containment_scope_lookup"
@@ -56,14 +59,161 @@ def evaluate_message_quarantine(
         if all(condition.status is ActionGateConditionStatus.MET for condition in conditions)
         else ActionGateOutcome.BLOCKED
     )
+    gate_id = f"{GATE_ID}-{proposal.proposal_id}"
+    request = _pending_a3_request(
+        gate_id, proposal, attempts, _a3_requirement_refs(sop_bundle), conditions, evaluated_at,
+    )
+    if outcome is ActionGateOutcome.ALLOWED:
+        routing_status = None
+    elif request is not None:
+        routing_status = ActionRoutingStatus.A3_APPROVAL_PENDING
+    elif _legal_direction_needed(proposal, attempts):
+        routing_status = ActionRoutingStatus.LEGAL_DIRECTION_PENDING
+    else:
+        routing_status = ActionRoutingStatus.UNRESOLVED
     return ActionGateDecision(
-        gate_id=f"{GATE_ID}-{proposal.proposal_id}",
+        gate_id=gate_id,
         gate_version=GATE_VERSION,
         proposal=proposal,
         outcome=outcome,
         evaluated_at=evaluated_at,
         conditions=conditions,
         requirement_ref=requirement_ref,
+        approval_request=request,
+        routing_status=routing_status,
+    )
+
+
+def routing_matches_gate(
+    gate: ActionGateDecision,
+    attempts: tuple[EnrichmentAttempt, ...],
+) -> bool:
+    """Check that a saved pending route still matches its cited mailbox evidence."""
+    request = gate.approval_request
+    if request is not None and _pending_a3_request(
+        gate.gate_id, gate.proposal, attempts, request.requirement_refs,
+        gate.conditions, gate.evaluated_at,
+    ) != request:
+        return False
+    if gate.routing_status is None:
+        return request is None
+    if gate.outcome is ActionGateOutcome.ALLOWED:
+        expected = None
+    elif request is not None:
+        expected = ActionRoutingStatus.A3_APPROVAL_PENDING
+    elif _legal_direction_needed(gate.proposal, attempts):
+        expected = ActionRoutingStatus.LEGAL_DIRECTION_PENDING
+    else:
+        expected = ActionRoutingStatus.UNRESOLVED
+    return gate.routing_status is expected
+
+
+def _legal_direction_needed(
+    proposal: ActionProposal,
+    attempts: tuple[EnrichmentAttempt, ...],
+) -> bool:
+    scope = proposal.target_scope
+    if not isinstance(scope, ActionTargetScope):
+        return False
+    attempt = _find_attempt(attempts, _PROFILE_PROVIDER, _PROFILE_OPERATION, scope.recipient_id)
+    if attempt is None or attempt.evidence_status is not EvidenceStatus.AVAILABLE:
+        return False
+    response = attempt.response
+    return (
+        isinstance(response, Mapping)
+        and response.get("mailbox_id") == scope.recipient_id
+        and _has_record_id(response)
+        and EvidenceRef("enrichment", attempt.attempt_id) in proposal.evidence_refs
+        and response.get("protection_status") == "restricted"
+        and isinstance(response.get("handling_restrictions"), list)
+        and bool(response["handling_restrictions"])
+    )
+
+
+def _pending_a3_request(
+    gate_id: str,
+    proposal: ActionProposal,
+    attempts: tuple[EnrichmentAttempt, ...],
+    requirement_refs: tuple[ArtifactRef, ...] | None,
+    conditions: tuple[ActionGateCondition, ...],
+    evaluated_at: str,
+) -> PendingApprovalRequest | None:
+    """Route a fully scoped shared or privileged mailbox to pending A3 review."""
+    mailbox_condition = next(
+        (item for item in conditions if item.condition_id == "ordinary_mailbox"), None
+    )
+    if (
+        mailbox_condition is None
+        or mailbox_condition.status is not ActionGateConditionStatus.NOT_MET
+        or mailbox_condition.reason_code != "mailbox_not_eligible"
+        or any(item.status is not ActionGateConditionStatus.MET
+               for item in conditions if item is not mailbox_condition)
+    ):
+        return None
+    scope = proposal.target_scope
+    if requirement_refs is None or not isinstance(scope, ActionTargetScope):
+        return None
+    attempt = _find_attempt(attempts, _PROFILE_PROVIDER, _PROFILE_OPERATION, scope.recipient_id)
+    if attempt is None or attempt.evidence_status is not EvidenceStatus.AVAILABLE:
+        return None
+    profile_ref = EvidenceRef("enrichment", attempt.attempt_id)
+    response = attempt.response
+    if not isinstance(response, Mapping) or profile_ref not in proposal.evidence_refs:
+        return None
+    owner_id = response.get("accountable_owner_id")
+    if (
+        response.get("mailbox_id") != scope.recipient_id
+        or not _has_record_id(response)
+        or not _nonempty(owner_id)
+        or any(character.isspace() for character in owner_id)
+        or response.get("business_function") != "ordinary_workforce"
+        or response.get("vip_status") != "not_vip"
+        or response.get("protection_status") != "unrestricted"
+        or response.get("handling_restrictions") != []
+    ):
+        return None
+    mailbox_type = response.get("mailbox_type")
+    privilege_status = response.get("privilege_status")
+    if (
+        mailbox_type not in {"user", "shared"}
+        or privilege_status not in {"not_privileged", "privileged"}
+        or (mailbox_type != "shared" and privilege_status != "privileged")
+    ):
+        return None
+    return PendingApprovalRequest(
+        request_id=f"a3-approval-{proposal.proposal_id}",
+        gate_id=gate_id,
+        proposal_id=proposal.proposal_id,
+        authority_class="A3",
+        initiator=proposal.proposed_by,
+        accountable_owner_id=owner_id,
+        required_roles=(ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER),
+        requested_at=evaluated_at,
+        requirement_refs=requirement_refs,
+        evidence_refs=tuple(dict.fromkeys(proposal.evidence_refs)),
+    )
+
+
+def _a3_requirement_refs(
+    sop_bundle: ResolvedSopBundle | None,
+) -> tuple[ArtifactRef, ArtifactRef] | None:
+    if sop_bundle is None:
+        return None
+    selected = {}
+    for requirement_id in ("AUTH-02", "AUTH-04"):
+        matches = [item for item in sop_bundle.requirements
+                   if item.requirement_id == requirement_id]
+        if len(matches) != 1 or not matches[0].is_mandatory:
+            return None
+        selected[requirement_id] = matches[0]
+    statement = selected["AUTH-02"].statement.lower()
+    if not all(phrase in statement for phrase in (
+        "a3:", "tier 3 incident lead", "service owner",
+    )):
+        return None
+    return (
+        sop_requirement_ref(selected["AUTH-02"], sop_bundle.bundle),
+        sop_requirement_ref(selected["AUTH-04"], sop_bundle.bundle),
     )
 
 
