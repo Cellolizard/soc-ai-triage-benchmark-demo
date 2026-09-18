@@ -10,10 +10,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from .bec_profile import BEC_PROFILE_VERSION
+from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
 from .bec_replay import bec_replay_report, run_bec_replay
 from .demo import DEMO_VERSION, run_demo
 from .domain import SchemaError, to_dict
+from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
 from .sqlite_runs import SqliteRunStore
 
@@ -37,6 +38,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     bec.add_argument("--corpus", type=Path, default=Path("scenarios/frontier-bank/phishing"))
     bec.add_argument("--sop", type=Path, default=Path("sops/frontier-bank/requirements.json"))
     bec.add_argument("--run-group", default=BEC_PROFILE_VERSION)
+    bec.add_argument(
+        "--database", type=Path,
+        help="Save the investigation to this SQLite file (default: report only)",
+    )
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     dashboard.add_argument("--port", type=int, default=8501)
@@ -45,19 +50,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not 1 <= args.port <= 65535:
             parser.error("--port must be between 1 and 65535")
         return _launch_dashboard(args.database, args.port)
-    if args.command == "bec-replay":
-        try:
-            run = run_bec_replay(args.corpus, args.sop, run_group=args.run_group)
-            report = bec_replay_report(run)
-        except SchemaError as error:
-            print(f"Error: {error}", file=sys.stderr)
-            return 1
-        json.dump(report, sys.stdout, indent=2, sort_keys=True, allow_nan=False)
-        sys.stdout.write("\n")
-        return int(run.triage_result.failure is not None)
     try:
-        with SqliteRunStore(args.database) as store:
-            report = run_demo(store, run_group=args.run_group)
+        if args.command == "bec-replay":
+            investigation = bec_investigation()
+            run = run_bec_replay(args.corpus, args.sop, run_group=args.run_group,
+                                 investigation=investigation)
+            report = bec_replay_report(run)
+            if args.database is not None:
+                snapshot = capture_run(run.experiment_input, run.triage_result,
+                                       investigation_config=investigation)
+                with SqliteRunStore(args.database) as store:
+                    store.save(snapshot)
+                report.update(saved=True, database=str(args.database),
+                              snapshot_hash=snapshot.content_hash)
+            exit_code = int(run.triage_result.failure is not None)
+        else:
+            with SqliteRunStore(args.database) as store:
+                demo_report = run_demo(store, run_group=args.run_group)
+            report = to_dict(demo_report)
+            exit_code = int(any(
+                item.metrics.terminal_outcome == "failed"
+                for item in demo_report.comparison.comparisons
+            ))
     except RunConflictError:
         print(
             "Error: The run group identifies different saved content. "
@@ -68,11 +82,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (RunStoreError, SchemaError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
-    json.dump(to_dict(report), sys.stdout, indent=2, sort_keys=True, allow_nan=False)
+    json.dump(report, sys.stdout, indent=2, sort_keys=True, allow_nan=False)
     sys.stdout.write("\n")
-    return int(any(
-        item.metrics.terminal_outcome == "failed" for item in report.comparison.comparisons
-    ))
+    return exit_code
 
 
 def _launch_dashboard(database: Path, port: int) -> int:

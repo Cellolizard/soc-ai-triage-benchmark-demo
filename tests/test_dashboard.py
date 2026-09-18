@@ -1,21 +1,38 @@
 """Verify read-only dashboard interactions and measurement coverage."""
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from soc_demo.bec_profile import bec_investigation
+from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
 from soc_demo.demo import DEMO_VERSION, run_demo
 from soc_demo.domain import ExperimentArm
+from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
+from soc_demo.run_capture import capture_run
 from soc_demo.sqlite_runs import SqliteRunStore
 from test_sqlite_runs import make_snapshot
 
 
 _HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
+ROOT = Path(__file__).parents[1]
+
+
+def bec_snapshot(config):
+    replay = run_bec_replay(ROOT / "scenarios/frontier-bank/phishing",
+                            ROOT / "sops/frontier-bank/requirements.json", investigation=config)
+    return capture_run(replay.experiment_input, replay.triage_result, investigation_config=config)
+
+
+def table_with(app, column):
+    return next(item.value for item in app.dataframe if column in item.value.columns)
 
 
 class DashboardCommandTest(unittest.TestCase):
@@ -146,6 +163,57 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(table.loc["LLM-only", "Total cost delta (USD)"], "Unavailable")
         self.assertEqual(table.loc["LLM-only", "Known cost (USD)"], "0.024")
         self.assertFalse(app.exception)
+
+    def test_investigation_inspection_separates_collection_and_findings_without_writes(self):
+        snapshot = bec_snapshot(bec_investigation())
+        with SqliteRunStore(self.path) as store:
+            store.save_many((snapshot, make_snapshot(ExperimentArm.API_ONLY, run_id="legacy")))
+        before = self.path.read_bytes()
+        app = self.app()
+        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        tasks = table_with(app, "Collection status")
+        self.assertEqual(tasks.iloc[0]["Collection status"], "completed")
+        self.assertEqual(tasks.iloc[0]["Queue (ms)"], 60_000)
+        self.assertEqual(tasks.iloc[0]["Handling (ms)"], 120_000)
+        self.assertEqual(tasks.iloc[0]["External wait (ms)"], 60_000)
+        self.assertEqual(tasks.iloc[0]["Labor (USD)"], "2")
+        findings = table_with(app, "Event")
+        self.assertEqual(findings.iloc[0]["Finding"], "failed")
+        self.assertEqual(findings.iloc[0]["Event"], "event-bec-pending-message")
+        task = snapshot.to_dict()["triage_result"]["investigation"]["task_results"][0]
+        self.assertIn(task, [json.loads(item.value) for item in app.json])
+        app.selectbox(key="inspect_run").set_value("legacy").run()
+        self.assertFalse(app.exception)
+        self.assertFalse(any("Collection status" in item.value.columns for item in app.dataframe))
+        self.assertNotIn(task, [json.loads(item.value) for item in app.json])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_investigation_nonresponse_and_empty_failure_do_not_invent_evidence_or_cost(self):
+        config = bec_investigation()
+        unanswered = replace(config, scripts=tuple(replace(
+            script, outcome=HumanTaskStatus.NO_RESPONSE, observation=None,
+            labor_rate=HumanLaborRate("fraud_operations", None, None),
+        ) for script in config.scripts))
+        snapshot = bec_snapshot(unanswered)
+        stopped = bec_snapshot(replace(config, max_human_tasks=0))
+        with SqliteRunStore(self.path) as store:
+            store.save_many((snapshot, stopped))
+        before = self.path.read_bytes()
+        app = self.app()
+        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        tasks = table_with(app, "Collection status")
+        self.assertEqual(tasks.iloc[0]["Collection status"], "no_response")
+        self.assertEqual(tasks.iloc[0]["Labor (USD)"], "Unavailable")
+        self.assertEqual(table_with(app, "Event").iloc[0]["Finding"], "unknown")
+        task = snapshot.to_dict()["triage_result"]["investigation"]["task_results"][0]
+        self.assertIsNone(task["evidence_event"])
+        self.assertIn(task, [json.loads(item.value) for item in app.json])
+        app.selectbox(key="inspect_run").set_value(stopped.summary.run_id).run()
+        self.assertFalse(app.exception)
+        self.assertFalse(any("Collection status" in item.value.columns for item in app.dataframe))
+        self.assertNotIn(task, [json.loads(item.value) for item in app.json])
+        self.assertTrue(app.warning)
+        self.assertEqual(self.path.read_bytes(), before)
 
 
 if __name__ == "__main__":

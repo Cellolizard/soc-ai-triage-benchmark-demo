@@ -95,9 +95,23 @@ measurement. These are illustrative inputs, not observed enterprise timings.
 Use `--corpus` and `--sop` to select input paths, or `--run-group` to change the run
 ID prefix. The profile binds its sign-off to the exact authored instruction;
 changed instruction content requires an updated profile. Execution or input errors
-return exit status 1. The command does not save snapshots, populate the dashboard,
-perform urgent financial referral, or execute response actions. Its findings do
-not measure full SOP compliance or real-world provider performance.
+return exit status 1. The command does not perform urgent financial referral or
+execute response actions. Its findings do not measure full SOP compliance or
+real-world provider performance.
+
+By default, the command only prints its report. To save a snapshot for inspection,
+specify a database:
+
+```sh
+PYTHONPATH=src python3 -m soc_demo bec-replay --database data/bec.sqlite3
+```
+
+The report confirms a successful save with `saved`, `database`, and `snapshot_hash`.
+Identical snapshots can be saved again; different content cannot overwrite an
+existing run ID. Saving errors return exit status 1 without printing a success
+report. Failed investigations retain their completed work and can be saved, but
+still return exit status 1. To inspect saved investigations, install the optional
+dashboard dependencies and run `soc-demo dashboard --database data/bec.sqlite3`.
 
 ## Open the dashboard
 
@@ -119,6 +133,12 @@ providers. A missing database remains absent; run `soc-demo demo` separately to
 populate it. Filters select an execution mode, architecture, or exact scenario ID.
 Pages contain up to 50 runs. Select a run to inspect timing, cost, stage records,
 evidence, reviews, SOPs, and recorded configuration.
+
+Investigation details separate case and event findings from human-task collection
+status. Task tables distinguish queue time, active handling, external waiting, and
+known labor costs. Select a task to inspect its request, worker identity, timing,
+and collected audit record. Acquisition scripts appear separately as synthetic
+configuration, not collected evidence. Unknown costs remain unavailable.
 
 For a comparison, select one run per architecture from the current page and choose
 a baseline. Each selection forms one paired observation, subject to the same
@@ -554,8 +574,8 @@ so the task and review charges establish a minimum, not an exact overall total.
 
 These checks establish internal consistency, not source authenticity or correctness
 of a decision. Private synthetic scripts remain part of the saved experiment
-record; they are not decision-component inputs. The `bec-replay` CLI still prints
-an unsaved report.
+record; they are not decision-component inputs. The `bec-replay` CLI saves these
+snapshots only when `--database` is specified.
 
 `SqliteRunStore` saves, loads, and filters snapshots in an explicitly selected local
 database. Saving identical content under the same run ID has no effect. Saving

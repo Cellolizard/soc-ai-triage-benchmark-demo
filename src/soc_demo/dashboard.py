@@ -9,6 +9,7 @@ import streamlit as st
 
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
+from soc_demo.dashboard_investigation import render_investigation
 from soc_demo.domain import ExperimentArm, RunMode, to_dict
 from soc_demo.run_records import RunSnapshot, RunStoreError, RunSummary
 from soc_demo.sqlite_runs import SqliteRunStore
@@ -163,7 +164,7 @@ def _run_detail(snapshot: RunSnapshot) -> None:
         st.subheader("Cost")
         categories = (
             ("Enrichment", metrics.cost.enrichment_cost_usd),
-            ("Analyst labor", metrics.cost.analyst_cost_usd),
+            ("Human labor", metrics.cost.analyst_cost_usd),
             ("LLM", metrics.cost.llm_cost_usd),
             ("TypeSafe", metrics.cost.typesafe_cost_usd),
             ("Other", metrics.cost.other_cost_usd),
@@ -174,6 +175,7 @@ def _run_detail(snapshot: RunSnapshot) -> None:
         st.dataframe([{"Category": name, "USD": value} for name, value in categories],
                      hide_index=True, width="stretch", key="cost")
         st.caption("Category values include known charges only.")
+    render_investigation(document, snapshot_hash=snapshot.content_hash)
     with st.expander("Stage timing"):
         st.caption("Recorded durations are subtotals when stage timing is incomplete.")
         st.dataframe([

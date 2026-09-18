@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from soc_demo.api_investigation import ApiOnlyInvestigationComponent
 from soc_demo.bec_profile import bec_investigation
 from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
@@ -18,6 +19,7 @@ from soc_demo.domain import RunMode
 from soc_demo.errors import WorkflowError
 from soc_demo.human_tasks import HumanTaskStatus
 from soc_demo.metrics import calculate_run_metrics, trace_from_triage
+from soc_demo.sqlite_runs import SqliteRunStore
 
 
 ROOT = Path(__file__).parents[1]
@@ -111,6 +113,94 @@ class BecReplayTest(unittest.TestCase):
             path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaisesRegex(WorkflowError, "subject"):
                 run_bec_replay(Path(directory), SOP)
+
+    def test_cli_explicit_save_retains_a_repeatable_mock_snapshot(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "bec.sqlite3"
+            args = ["bec-replay", "--corpus", str(CORPUS), "--sop", str(SOP),
+                    "--database", str(database)]
+            with (
+                patch.dict("os.environ", {"SOC_DEMO_MODE": "live", "GEMINI_API_KEY": "unused"}),
+                patch("socket.socket", side_effect=AssertionError("must not call providers")),
+            ):
+                for _ in range(2):
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        self.assertEqual(main(args), 0)
+                    report = json.loads(output.getvalue())
+                    self.assertTrue(report["saved"])
+                    self.assertEqual(report["database"], str(database))
+                    self.assertEqual(report["mode"], "mock")
+                    with SqliteRunStore(database, read_only=True) as store:
+                        self.assertEqual(len(store.list_runs()), 1)
+                        snapshot = store.get(report["run_id"])
+                    self.assertEqual(snapshot.schema_version, 2)
+                    self.assertEqual(report["snapshot_hash"], snapshot.content_hash)
+                    self.assertEqual(snapshot.to_dict()["triage_result"]["investigation"][
+                        "task_results"], report["tasks"])
+
+    def test_cli_save_errors_do_not_claim_success_or_change_existing_content(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "bec.sqlite3"
+            args = ["bec-replay", "--corpus", str(CORPUS), "--database", str(database)]
+            output, errors = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(errors):
+                status = main([*args, "--sop", str(SOP.with_name("missing.json"))])
+            self.assertEqual(status, 1)
+            self.assertFalse(database.exists())
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("missing.json", errors.getvalue())
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main([*args, "--sop", str(SOP)]), 0)
+            before = database.read_bytes()
+            replay = run_bec_replay(CORPUS, SOP)
+            changed = replace(replay, triage_result=replace(
+                replay.triage_result, analyst_version="changed-reviewer",
+            ))
+            output, errors = io.StringIO(), io.StringIO()
+            with (patch("soc_demo.cli.run_bec_replay", return_value=changed),
+                  redirect_stdout(output), redirect_stderr(errors)):
+                self.assertEqual(main([*args, "--sop", str(SOP)]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("--run-group", errors.getvalue())
+            self.assertEqual(database.read_bytes(), before)
+
+            invalid = Path(directory) / "invalid.sqlite3"
+            invalid.write_bytes(b"not a database")
+            output, errors = io.StringIO(), io.StringIO()
+            with redirect_stdout(output), redirect_stderr(errors):
+                status = main(["bec-replay", "--corpus", str(CORPUS), "--sop", str(SOP),
+                               "--database", str(invalid)])
+            self.assertEqual(status, 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertTrue(errors.getvalue())
+            self.assertEqual(invalid.read_bytes(), b"not a database")
+
+    def test_cli_saves_completed_work_when_a_later_turn_fails(self):
+        original = ApiOnlyInvestigationComponent.advance
+
+        def advance(component, context):
+            if context.turn_index > 0:
+                raise RuntimeError("synthetic interruption")
+            return original(component, context)
+
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "failed.sqlite3"
+            output = io.StringIO()
+            with (patch.object(ApiOnlyInvestigationComponent, "advance", advance),
+                  redirect_stdout(output)):
+                status = main(["bec-replay", "--corpus", str(CORPUS), "--sop", str(SOP),
+                               "--database", str(database)])
+            self.assertEqual(status, 1)
+            report = json.loads(output.getvalue())
+            self.assertTrue(report["saved"])
+            with SqliteRunStore(database, read_only=True) as store:
+                saved = store.get(report["run_id"])
+            self.assertEqual(saved.summary.terminal_outcome, "failed")
+            self.assertEqual(saved.summary.unknown_duration_count, 1)
+            self.assertEqual(saved.to_dict()["triage_result"]["investigation"][
+                "task_results"][0]["status"], "completed")
 
 
 if __name__ == "__main__":
