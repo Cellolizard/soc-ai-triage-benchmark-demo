@@ -65,6 +65,40 @@ case; it does not create an independent research sample. Timestamps use a fixed
 logical clock, not the invocation time. The command exits with status 1 if a run
 fails or the snapshots cannot be saved.
 
+## Replay a BEC investigation
+
+From the repository root, run:
+
+```sh
+PYTHONPATH=src python3 -m soc_demo bec-replay
+```
+
+This command runs the pending-payment business email compromise (BEC) corpus case
+through API-only enrichment, simulated sign-off collection, instruction assessment,
+and Tier 2 review. It uses the Frontier Bank SOP bundle and bounded assessment
+rules, not a general SOP interpreter. All calls and human work are mocked; the
+command ignores provider credentials and makes no external requests.
+
+The JSON report includes case and per-instruction findings, the collected audit
+record, human-task phases, review results, configuration references, and metrics.
+The supplier's recorded denial produces `instruction_verification=failed`;
+unresolved technical findings keep the case in `pending_review`. This is not an
+execution failure or financial action approval.
+
+The profile models 9 minutes and 240 milliseconds of elapsed time, including
+2 minutes of Fraud Operations handling and 3 minutes of Tier 2 handling. Loaded
+hourly rates of $60 and $75 produce $5.75 in labor cost. Known enrichment charges
+bring the known total to $5.76; two unpriced lookups keep total cost incomplete.
+The instruction-scope review predates case opening, so its labor is outside this
+measurement. These are illustrative inputs, not observed enterprise timings.
+
+Use `--corpus` and `--sop` to select input paths, or `--run-group` to change the run
+ID prefix. The profile binds its sign-off to the exact authored instruction;
+changed instruction content requires an updated profile. Execution or input errors
+return exit status 1. The command does not save snapshots, populate the dashboard,
+perform urgent financial referral, or execute response actions. Its findings do
+not measure full SOP compliance or real-world provider performance.
+
 ## Open the dashboard
 
 Install the optional dashboard dependencies in a virtual environment:
@@ -101,7 +135,10 @@ master seed, a trial index, loaded labor rates, per-tier review durations, and
 scenario-specific analyst response scripts. `CorpusExperimentRunner.run` accepts
 the factory as `input_factory` and its `analyst_for` method as `analyst_factory`.
 Decision components and the SOP catalog are supplied separately. Corpus execution
-is not exposed by the CLI or dashboard.
+is available through the Python API; `bec-replay` exposes one configured case.
+The dashboard does not execute corpus runs. For resumable components, supply an
+`investigation_factory` that returns an `InvestigationConfig` or `None` for each
+input. The runner validates these configurations before executing any entry.
 
 Analyst response scripts are keyed by scenario ID. Use the same script catalog
 across paired arms and trials so each configuration records the same controls.
@@ -285,7 +322,7 @@ API-only component supplies it after enrichment and investigation finish. Direct
 assessment calls must supply it explicitly. Review queue time, active handling,
 and loaded Tier 2 labor cost use the existing shared review engine and experiment
 timing controls. The policy proposes no response actions and grants no authority.
-The packaged CLI demo remains separate; corpus execution uses the Python API.
+The packaged CLI demo remains separate; `bec-replay` uses this assessment policy.
 
 ### Recorded instruction verification
 
@@ -394,8 +431,9 @@ no final actions or reviews.
 An exception or invalid turn preserves earlier records and marks the unreported
 turn's duration and charge as unknown.
 
-This Python API is opt-in. Existing one-pass adapters, MCP tools, the CLI, and the
-dashboard do not initiate these investigations. Snapshot capture and loading
+This Python API is opt-in. The `bec-replay` command enables it for one configured
+case. Existing one-pass adapters, MCP tools, the `demo` command, and the dashboard
+do not initiate these investigations. Snapshot capture and loading
 reject non-null investigation traces until reconstruction is supported; existing
 snapshots remain compatible. Acquisition does not classify payment instructions
 or establish independent contact authentication.

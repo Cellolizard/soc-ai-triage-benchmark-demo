@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-bec-pending-001",
-  "version": "1.2",
+  "version": "1.3",
   "title": "Fraudulent beneficiary change before payment release",
   "family": "phishing",
   "severity": "critical",
@@ -36,7 +36,16 @@
         "source_namespace": "google-secops-synthetic",
         "event_type": "beneficiary_change_request",
         "occurred_at": "2026-09-18T10:43:00+00:00",
-        "payload": {"message_id": "message-bec-pending-001", "claimed_supplier": "Northstar Clearing"}
+        "payload": {
+          "message_id": "message-bec-pending-001",
+          "claimed_supplier": "Northstar Clearing",
+          "relationship_id": "supplier-northstar-clearing",
+          "payment_id": "payment-bec-pending-001",
+          "business_reference": "invoice-northstar-2026-0918",
+          "beneficiary": "beneficiary-replacement-synthetic-001",
+          "amount": "125000.00",
+          "currency": "USD"
+        }
       },
       {
         "event_id": "event-bec-pending-payment",
@@ -51,6 +60,26 @@
         "event_type": "out_of_band_supplier_verification",
         "occurred_at": "2026-09-18T11:02:00+00:00",
         "payload": {"supplier_contact": "trusted-record-001", "supplier_confirmed_no_change": true}
+      },
+      {
+        "event_id": "event-bec-pending-scope-review",
+        "source_namespace": "frontier-itsm-synthetic",
+        "event_type": "instruction_scope_reviewed",
+        "occurred_at": "2026-09-18T10:59:00+00:00",
+        "payload": {
+          "record": {
+            "source_namespace": "frontier-itsm-synthetic",
+            "record_id": "FRAUD-1042/scope-review",
+            "version": "1"
+          },
+          "reviewer_id": "fraud-duty-reviewer",
+          "reviewed_at": "2026-09-18T10:59:00+00:00",
+          "instruction_subjects": [{
+            "source_namespace": "google-secops-synthetic",
+            "record_id": "event-bec-pending-message",
+            "content_hash": "19faa508a620e18c5a044529f7f41969801683204ac641069bc301a178c6bf12"
+          }]
+        }
       }
     ],
     "entities": [
@@ -257,6 +286,6 @@
     "synthetic": true,
     "corpus_role": "clear_positive",
     "evidence_profile": "complete",
-    "notes": "Financial and technical states remain separate."
+    "notes": "Financial and technical states remain separate. The scope review predates case opening; its work is outside the measured response."
   }
 }

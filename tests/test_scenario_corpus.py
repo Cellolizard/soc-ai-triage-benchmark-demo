@@ -1,8 +1,10 @@
 import json
 import shutil
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
 from soc_demo.domain import ArtifactRef, DecisionRecord, ExperimentArm, ScenarioFamily
 from soc_demo.errors import WorkflowError
@@ -42,6 +44,21 @@ class EmptyDecisionComponent:
 
 
 class ScenarioCorpusTest(unittest.TestCase):
+    def test_invalid_investigation_configuration_stops_the_batch_before_execution(self):
+        entries = load_scenario_corpus(CORPUS_ROOT).entries[:2]
+        component_factory = Mock()
+        investigations = Mock(side_effect=(None, "invalid configuration"))
+        with self.assertRaisesRegex(WorkflowError, "InvestigationConfig"):
+            CorpusExperimentRunner().run(
+                entries, lambda entry: ExperimentInput(
+                    replace(make_spec(entry.scenario), run_id=entry.scenario.scenario_id),
+                    entry.scenario,
+                ),
+                component_factory, lambda _: ScriptedAnalyst({}),
+                investigation_factory=investigations,
+            )
+        component_factory.assert_not_called()
+
     def test_loads_sorted_entries_and_content_addressed_references(self) -> None:
         corpus = load_scenario_corpus(CORPUS_ROOT)
 

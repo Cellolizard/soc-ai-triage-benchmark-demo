@@ -1,4 +1,4 @@
-"""Run the offline demo or open the saved-run dashboard."""
+"""Run synthetic experiments or open the saved-run dashboard."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from .bec_profile import BEC_PROFILE_VERSION
+from .bec_replay import bec_replay_report, run_bec_replay
 from .demo import DEMO_VERSION, run_demo
 from .domain import SchemaError, to_dict
 from .run_records import RunConflictError, RunStoreError
@@ -17,7 +19,7 @@ from .sqlite_runs import SqliteRunStore
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Dispatch a local demo or dashboard command and return its exit code."""
+    """Dispatch a local experiment or dashboard command and return its exit code."""
     parser = argparse.ArgumentParser(description="Run and inspect synthetic SOC experiments.")
     commands = parser.add_subparsers(dest="command", required=True)
     demo = commands.add_parser("demo", help="Run one scripted phishing case across all five arms")
@@ -29,6 +31,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--run-group", default=DEMO_VERSION,
         help="Stable prefix for the five run IDs (default: %(default)s)",
     )
+    bec = commands.add_parser(
+        "bec-replay", help="Replay the pending-payment BEC case with mocked sign-off collection",
+    )
+    bec.add_argument("--corpus", type=Path, default=Path("scenarios/frontier-bank/phishing"))
+    bec.add_argument("--sop", type=Path, default=Path("sops/frontier-bank/requirements.json"))
+    bec.add_argument("--run-group", default=BEC_PROFILE_VERSION)
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     dashboard.add_argument("--port", type=int, default=8501)
@@ -37,6 +45,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not 1 <= args.port <= 65535:
             parser.error("--port must be between 1 and 65535")
         return _launch_dashboard(args.database, args.port)
+    if args.command == "bec-replay":
+        try:
+            run = run_bec_replay(args.corpus, args.sop, run_group=args.run_group)
+            report = bec_replay_report(run)
+        except SchemaError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        json.dump(report, sys.stdout, indent=2, sort_keys=True, allow_nan=False)
+        sys.stdout.write("\n")
+        return int(run.triage_result.failure is not None)
     try:
         with SqliteRunStore(args.database) as store:
             report = run_demo(store, run_group=args.run_group)

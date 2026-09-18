@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
@@ -14,13 +15,17 @@ from .experiment import (
     ReviewResolver,
     TriageResult,
 )
+from .investigation import InvestigationConfig, ResumableDecisionComponent
 from .scenario_corpus import ScenarioCorpusEntry
 from .sops import SopBundleCatalog, SopLoadError
 
 
 InputFactory: TypeAlias = Callable[[ScenarioCorpusEntry], ExperimentInput]
-ComponentFactory: TypeAlias = Callable[[ExperimentInput], DecisionComponent]
+ComponentFactory: TypeAlias = Callable[
+    [ExperimentInput], DecisionComponent | ResumableDecisionComponent
+]
 AnalystFactory: TypeAlias = Callable[[ExperimentInput], ReviewResolver]
+InvestigationFactory: TypeAlias = Callable[[ExperimentInput], InvestigationConfig | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +68,8 @@ class CorpusExperimentRunner:
         input_factory: InputFactory,
         component_factory: ComponentFactory,
         analyst_factory: AnalystFactory,
+        *,
+        investigation_factory: InvestigationFactory | None = None,
     ) -> tuple[CorpusRun, ...]:
         """Run entries in their supplied order through the shared runner."""
         if not callable(input_factory):
@@ -71,6 +78,8 @@ class CorpusExperimentRunner:
             raise WorkflowError("component_factory must be callable")
         if not callable(analyst_factory):
             raise WorkflowError("analyst_factory must be callable")
+        if investigation_factory is not None and not callable(investigation_factory):
+            raise WorkflowError("investigation_factory must be callable")
         try:
             selected = tuple(entries)
         except TypeError as error:
@@ -80,7 +89,7 @@ class CorpusExperimentRunner:
         if any(not isinstance(entry, ScenarioCorpusEntry) for entry in selected):
             raise WorkflowError("entries must contain ScenarioCorpusEntry values")
 
-        prepared: list[tuple[ScenarioCorpusEntry, ExperimentInput]] = []
+        prepared: list[tuple[ScenarioCorpusEntry, ExperimentInput, InvestigationConfig | None]] = []
         run_ids: set[str] = set()
         for entry in selected:
             experiment_input = input_factory(entry)
@@ -89,17 +98,23 @@ class CorpusExperimentRunner:
             if experiment_input.spec.scenario_ref != entry.scenario_ref:
                 raise WorkflowError("input_factory returned an input for the wrong scenario")
             experiment_input = self._attach_sop_bundle(entry, experiment_input)
+            investigation = (investigation_factory(experiment_input)
+                             if investigation_factory is not None else None)
+            if investigation is not None and not isinstance(investigation, InvestigationConfig):
+                raise WorkflowError("investigation_factory must return InvestigationConfig or None")
             run_id = experiment_input.spec.run_id
             if run_id in run_ids:
                 raise WorkflowError(f"entries must produce unique run IDs: {run_id}")
             run_ids.add(run_id)
-            prepared.append((entry, experiment_input))
+            prepared.append((entry, experiment_input, deepcopy(investigation)))
 
         runs: list[CorpusRun] = []
-        for entry, experiment_input in prepared:
+        for entry, experiment_input, investigation in prepared:
             component = component_factory(experiment_input)
             analyst = analyst_factory(experiment_input)
-            result = self.experiment_runner.run(experiment_input, component, analyst)
+            result = self.experiment_runner.run(
+                experiment_input, component, analyst, investigation=investigation,
+            )
             runs.append(CorpusRun(entry, experiment_input, result))
         return tuple(runs)
 

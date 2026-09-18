@@ -94,8 +94,16 @@ payment-state lookup, independent supplier records, privileged cloud activity,
 and cases that need no additional query from these rules. This coverage does not
 constitute a complete phishing investigation or response policy.
 
-The pending and sent BEC scenarios are version 1.2. Both include an explicit
+The pending and sent BEC scenarios at version 1.2 and later include an explicit
 missing supplier-directory result with no response body and an unknown cost.
 Each models one request at the existing illustrative supplier-query latency of
 40 ms. Missing supplier records do not negate the independent verification events
 already in the cases. Existing findings and expert judgments are unchanged.
+
+The pending BEC scenario at version 1.3 includes the instruction's material terms
+and a recorded scope review that predates case opening. The `bec-replay` profile
+declares the accepted audit-record source and signer authority, then collects a
+separate recorded supplier denial through simulated human work. The profile pins
+the exact instruction content; the collected sign-off is runtime evidence, not
+initial case context. The older Boolean supplier-verification event is not a
+qualified sign-off under the assessment rules. Expert labels are unchanged.
