@@ -154,6 +154,7 @@ def _require_fields(record_type, value):
         AuthorizationDecision: {"approval_record_ids"},
         ExperimentRun: {"action_gate_decisions"},
         ActionProposal: {"target_scope"},
+        ReviewRequest: {"assessment_question_id"},
     }.get(record_type, set())
     if (
         not isinstance(value, dict)

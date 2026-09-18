@@ -22,7 +22,9 @@ from .domain import (
     Case,
     DecisionRecord,
     EnrichmentAttempt,
+    EvidenceRef,
     ExperimentRun,
+    Judgment,
     ReviewOutcome,
     ReviewRequest,
     ReviewResolution,
@@ -189,6 +191,8 @@ class ReviewSpec:
     steps: tuple[ReviewStep, ...]
     proposal_ids: tuple[str, ...] = ()
     requirement_refs: tuple[ArtifactRef, ...] = ()
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+    assessment_question_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.review_id, "review_id")
@@ -218,6 +222,13 @@ class ReviewSpec:
                 raise WorkflowError("requirement_refs must contain ArtifactRef values")
         if len(set(self.requirement_refs)) != len(self.requirement_refs):
             raise WorkflowError("requirement_refs must not contain duplicates")
+        for evidence_ref in self.evidence_refs:
+            if not isinstance(evidence_ref, EvidenceRef):
+                raise WorkflowError("evidence_refs must contain EvidenceRef values")
+        if len(set(self.evidence_refs)) != len(self.evidence_refs):
+            raise WorkflowError("evidence_refs must not contain duplicates")
+        if self.assessment_question_id is not None:
+            _require_identifier(self.assessment_question_id, "assessment_question_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,7 +540,12 @@ class DecisionPostprocessingResult:
 
 
 class DecisionPostProcessor(Protocol):
-    """Define a deterministic transformation after an experiment-arm decision."""
+    """Define a deterministic and repeatable transformation after an arm decision.
+
+    The runner may call a postprocessor again after a human assessment changes
+    the decision. Implementations should use stable proposal IDs and avoid
+    external side effects so reprocessing replaces rather than duplicates output.
+    """
 
     version: str
 
@@ -542,6 +558,9 @@ class DecisionPostProcessor(Protocol):
         enrichment_attempts: tuple[EnrichmentAttempt, ...],
     ) -> DecisionPostprocessingResult:
         """Transform an arm result before shared validation and action gates.
+
+        The runner can call this method again with a revised decision after an
+        analyst completes an assessment.
 
         Args:
             decision: Decision record returned by the experiment arm.
@@ -741,36 +760,12 @@ class ExperimentRunner:
         if decision_result.human_task is not None:
             raise WorkflowError("human tasks require a configured resumable investigation")
         if decision_result.decision is not None and decision_result.failure is None:
-            for index, postprocessor in enumerate(self.decision_postprocessors, start=1):
-                transformed = postprocessor.process(
-                    decision_result.decision,
-                    decision_result.action_proposals,
-                    decision_result.review_specs,
-                    decision_case,
-                    decision_result.enrichment_attempts,
-                )
-                if not isinstance(transformed, DecisionPostprocessingResult):
-                    raise WorkflowError(
-                        "decision postprocessors must return DecisionPostprocessingResult"
-                    )
-                processor_version = postprocessor.version
-                _require_identifier(processor_version, "decision postprocessor version")
-                decision_result = replace(
-                    decision_result,
-                    decision=transformed.decision,
-                    action_proposals=transformed.action_proposals,
-                    review_specs=transformed.review_specs,
-                    stage_spans=decision_result.stage_spans + (StageSpan(
-                        f"decision-postprocess-{index}-{processor_version}",
-                        "decision_postprocessing",
-                        decision_result.completion_offset_ms,
-                        0,
-                        (
-                            transformed.decision.decision_id,
-                            *(item.proposal_id for item in transformed.action_proposals),
-                        ),
-                    ),),
-                )
+            decision_result = _process_decision_postprocessors(
+                decision_result,
+                self.decision_postprocessors,
+                decision_case,
+                stage_prefix="decision-postprocess",
+            )
         contract = experiment_input.decision_contract
         if contract is not None and decision_result.failure is None:
             span = StageSpan(
@@ -846,11 +841,19 @@ class ExperimentRunner:
                     ),),
                 )
 
+        already_gated_proposal_ids = {
+            item.proposal.proposal_id for item in action_gate_decisions
+        }
+        blocked_before_review = {
+            item.proposal.proposal_id for item in action_gate_decisions
+            if item.outcome is ActionGateOutcome.BLOCKED
+        }
         review_requests: list[ReviewRequest] = []
         review_bindings: list[ReviewBinding] = []
         stage_spans = list(decision_result.stage_spans)
         analyst_cost = Decimal(0)
         review_terminal_outcomes: list[ReviewOutcome] = []
+        completed_assessments: list[tuple[ReviewRequest, ReviewResolution]] = []
         elapsed_ms = decision_result.completion_offset_ms
         review_timing = {step.tier: step for step in experiment_input.spec.review_timing}
         for review in decision_result.review_specs:
@@ -869,7 +872,10 @@ class ExperimentRunner:
                     ),
                     queue_delay_ms=review_step.queue_delay_ms,
                     active_handling_time_ms=review_step.active_handling_time_ms,
-                    evidence_refs=decision_result.decision.evidence_refs,
+                    evidence_refs=(
+                        review.evidence_refs or decision_result.decision.evidence_refs
+                    ),
+                    assessment_question_id=review.assessment_question_id,
                 )
                 stage_spans.append(
                     StageSpan(
@@ -900,6 +906,13 @@ class ExperimentRunner:
                 )
                 request = _with_resolution(request, resolution)
                 review_requests.append(request)
+                if request.assessment_question_id is not None:
+                    if resolution.outcome is not ReviewOutcome.ESCALATED:
+                        if resolution.outcome is not ReviewOutcome.COMPLETED:
+                            raise WorkflowError(
+                                "assessment reviews must record a completed finding, not approval"
+                            )
+                        completed_assessments.append((request, resolution))
                 review_bindings.append(
                     ReviewBinding(
                         request_id=request.request_id,
@@ -923,12 +936,112 @@ class ExperimentRunner:
             if terminal_outcome is not None:
                 review_terminal_outcomes.append(terminal_outcome)
 
+        if completed_assessments:
+            if contract is None:
+                raise WorkflowError(
+                    "human assessment responses require a decision contract"
+                )
+            decision = _apply_human_assessments(
+                decision_result.decision,
+                tuple(completed_assessments),
+                contract,
+                getattr(analyst, "version", "unversioned-analyst"),
+            )
+            contract.validate(
+                decision, decision_case, decision_result.enrichment_attempts,
+                decision_result.action_proposals,
+            )
+            previous_span_count = len(decision_result.stage_spans)
+            decision_result = replace(
+                decision_result,
+                decision=decision,
+                completion_offset_ms=elapsed_ms,
+            )
+            decision_result = _process_decision_postprocessors(
+                decision_result,
+                self.decision_postprocessors,
+                decision_case,
+                stage_prefix="decision-post-review",
+            )
+            stage_spans.extend(decision_result.stage_spans[previous_span_count:])
+            contract.validate(
+                decision_result.decision, decision_case,
+                decision_result.enrichment_attempts,
+                decision_result.action_proposals,
+            )
+            if blocked_before_review:
+                decision_result = replace(
+                    decision_result,
+                    action_proposals=tuple(
+                        item for item in decision_result.action_proposals
+                        if item.proposal_id not in blocked_before_review
+                    ),
+                    decision=replace(
+                        decision_result.decision,
+                        proposed_action_ids=tuple(
+                            item.proposal_id for item in decision_result.action_proposals
+                            if item.proposal_id not in blocked_before_review
+                        ),
+                    ),
+                )
+            newly_proposed = tuple(
+                proposal for proposal in decision_result.action_proposals
+                if proposal.proposal_id not in already_gated_proposal_ids
+            )
+            if newly_proposed:
+                new_gate_decisions = evaluate_action_gates(
+                    newly_proposed,
+                    decision_result.decision,
+                    decision_case,
+                    decision_result.enrichment_attempts,
+                    experiment_input.sop_bundle,
+                    _timestamp_at(experiment_input.spec.started_at, elapsed_ms),
+                )
+                action_gate_decisions += new_gate_decisions
+                if new_gate_decisions:
+                    blocked_ids = {
+                        item.proposal.proposal_id for item in new_gate_decisions
+                        if item.outcome is ActionGateOutcome.BLOCKED
+                    }
+                    if blocked_ids:
+                        decision_result = replace(
+                            decision_result,
+                            action_proposals=tuple(
+                                item for item in decision_result.action_proposals
+                                if item.proposal_id not in blocked_ids
+                            ),
+                            decision=replace(
+                                decision_result.decision,
+                                proposed_action_ids=tuple(
+                                    item.proposal_id
+                                    for item in decision_result.action_proposals
+                                    if item.proposal_id not in blocked_ids
+                                ),
+                                escalated=True,
+                            ),
+                        )
+                    stage_spans.append(StageSpan(
+                        "decision-post-review-action-gate-dispatch",
+                        "action_gate",
+                        elapsed_ms,
+                        0,
+                        tuple(item.gate_id for item in new_gate_decisions),
+                    ))
+
         proposal_ids = tuple(
             proposal.proposal_id for proposal in decision_result.action_proposals
         )
         bindings_by_proposal = {
             proposal_id
             for binding in review_bindings
+            for proposal_id in binding.proposal_ids
+        }
+        requests_by_id = {request.request_id: request for request in review_requests}
+        approved_bindings_by_proposal = {
+            proposal_id
+            for binding in review_bindings
+            if requests_by_id[binding.request_id].resolution is not None
+            and requests_by_id[binding.request_id].resolution.outcome is ReviewOutcome.APPROVED
             for proposal_id in binding.proposal_ids
         }
         approval_required = {
@@ -942,7 +1055,7 @@ class ExperimentRunner:
             decision_result.decision,
             proposal_ids,
             approval_required,
-            bindings_by_proposal,
+            approved_bindings_by_proposal,
             review_terminal_outcomes,
             gate_blocked=any(
                 item.outcome is ActionGateOutcome.BLOCKED for item in action_gate_decisions
@@ -992,11 +1105,102 @@ class ExperimentRunner:
         )
 
 
+def _process_decision_postprocessors(
+    result: DecisionResult,
+    postprocessors: tuple[DecisionPostProcessor, ...],
+    case: Case,
+    *,
+    stage_prefix: str,
+) -> DecisionResult:
+    """Apply configured postprocessors and record their decision stages."""
+    for index, postprocessor in enumerate(postprocessors, start=1):
+        transformed = postprocessor.process(
+            result.decision,
+            result.action_proposals,
+            result.review_specs,
+            case,
+            result.enrichment_attempts,
+        )
+        if not isinstance(transformed, DecisionPostprocessingResult):
+            raise WorkflowError(
+                "decision postprocessors must return DecisionPostprocessingResult"
+            )
+        processor_version = postprocessor.version
+        _require_identifier(processor_version, "decision postprocessor version")
+        result = replace(
+            result,
+            decision=transformed.decision,
+            action_proposals=transformed.action_proposals,
+            review_specs=transformed.review_specs,
+            stage_spans=result.stage_spans + (StageSpan(
+                f"{stage_prefix}-{index}-{processor_version}",
+                "decision_postprocessing",
+                result.completion_offset_ms,
+                0,
+                (
+                    transformed.decision.decision_id,
+                    *(item.proposal_id for item in transformed.action_proposals),
+                ),
+            ),),
+        )
+    return result
+
+
+def _apply_human_assessments(
+    decision: DecisionRecord,
+    assessments: tuple[tuple[ReviewRequest, ReviewResolution], ...],
+    contract: DecisionContract,
+    analyst_version: str,
+) -> DecisionRecord:
+    """Replace reviewed questions with cited, time-stamped analyst judgments."""
+    judgments_by_question = {item.question_id: item for item in decision.judgments}
+    question_by_id = {item.question_id: item for item in contract.questions}
+    assessed_questions = set()
+    for request, resolution in assessments:
+        question_id = request.assessment_question_id
+        if question_id is None or question_id in assessed_questions:
+            raise WorkflowError("an assessment question must be resolved at most once")
+        question = question_by_id.get(question_id)
+        if question is None or resolution.response not in question.choices:
+            raise WorkflowError("assessment response is not permitted by its decision contract")
+        assessed_questions.add(question_id)
+        judgments_by_question[question_id] = Judgment(
+            judgment_id=f"{request.request_id}-assessment",
+            question_id=question_id,
+            value=resolution.response,
+            component=f"human-review:{analyst_version}",
+            created_at=resolution.resolved_at,
+            evidence_refs=request.evidence_refs,
+        )
+
+    judgments = tuple(
+        judgments_by_question[item.question_id] for item in contract.questions
+    )
+    questions = {item.question_id: item for item in contract.questions}
+    unresolved = any(
+        item.value in {questions[item.question_id].uncertain_value, "suspected"}
+        or any(finding.value == "unknown" for finding in item.event_findings)
+        for item in judgments
+    )
+    evidence_refs = tuple(dict.fromkeys((
+        *decision.evidence_refs,
+        *(reference for item in judgments for reference in item.evidence_refs),
+    )))
+    return replace(
+        decision,
+        created_at=assessments[-1][1].resolved_at,
+        judgments=judgments,
+        evidence_refs=evidence_refs,
+        abstained=unresolved,
+        escalated=unresolved,
+    )
+
+
 def _triage_status(
     decision: DecisionRecord,
     proposal_ids: tuple[str, ...],
     approval_required: set[str],
-    bindings_by_proposal: set[str],
+    approved_bindings_by_proposal: set[str],
     review_outcomes: list[ReviewOutcome],
     *,
     gate_blocked: bool = False,
@@ -1010,11 +1214,15 @@ def _triage_status(
         return TriageStatus.PENDING_REVIEW.value
     if any(outcome is ReviewOutcome.REJECTED for outcome in review_outcomes):
         return TriageStatus.TRIAGE_COMPLETE.value
-    if decision.escalated and not review_outcomes:
+    if decision.escalated and (
+        not review_outcomes or ReviewOutcome.COMPLETED in review_outcomes
+    ):
         return TriageStatus.PENDING_REVIEW.value
     if not proposal_ids or decision.abstained:
         return TriageStatus.TRIAGE_COMPLETE.value
-    if approval_required and not approval_required.issubset(bindings_by_proposal):
+    if approval_required and not approval_required.issubset(
+        approved_bindings_by_proposal
+    ):
         return TriageStatus.PENDING_REVIEW.value
     return TriageStatus.READY_FOR_ACTION.value
 
@@ -1051,6 +1259,7 @@ def _with_resolution(
         queue_delay_ms=request.queue_delay_ms,
         active_handling_time_ms=request.active_handling_time_ms,
         evidence_refs=request.evidence_refs,
+        assessment_question_id=request.assessment_question_id,
         resolution=resolution,
     )
 

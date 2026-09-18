@@ -93,6 +93,11 @@ def validate_policy_evidence(
         for proposal in result.action_proposals
         for evidence_ref in proposal.evidence_refs
     )
+    evidence_refs.extend(
+        evidence_ref
+        for review in result.review_specs
+        for evidence_ref in review.evidence_refs
+    )
     for evidence_ref in evidence_refs:
         if not isinstance(evidence_ref, EvidenceRef):
             raise WorkflowError("evidence references must be EvidenceRef values")

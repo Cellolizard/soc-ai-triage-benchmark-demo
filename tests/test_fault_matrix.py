@@ -199,6 +199,7 @@ class FaultMatrixTest(unittest.TestCase):
             ReviewOutcome.REJECTED: "triage_complete",
             ReviewOutcome.ESCALATED: "pending_review",
             ReviewOutcome.EXPIRED: "pending_review",
+            ReviewOutcome.COMPLETED: "pending_review",
         }
         for arm in ExperimentArm:
             for outcome in ReviewOutcome:

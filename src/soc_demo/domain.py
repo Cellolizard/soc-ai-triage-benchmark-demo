@@ -139,6 +139,7 @@ class ReviewOutcome(str, Enum):
     REJECTED = "rejected"
     ESCALATED = "escalated"
     EXPIRED = "expired"
+    COMPLETED = "completed"
 
 
 class AnalystTier(str, Enum):
@@ -1090,6 +1091,7 @@ class ReviewRequest:
     active_handling_time_ms: int
     evidence_refs: tuple[EvidenceRef, ...] = ()
     resolution: ReviewResolution | None = None
+    assessment_question_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.request_id, "request_id")
@@ -1102,6 +1104,13 @@ class ReviewRequest:
         _require_timestamp(self.requested_at, "requested_at")
         _require_nonnegative_integer(self.queue_delay_ms, "queue_delay_ms")
         _require_nonnegative_integer(self.active_handling_time_ms, "active_handling_time_ms")
+        if self.assessment_question_id is not None:
+            _require_id(self.assessment_question_id, "assessment_question_id")
+        if not isinstance(self.evidence_refs, tuple) or any(
+            not isinstance(ref, EvidenceRef) for ref in self.evidence_refs
+        ):
+            raise SchemaError("evidence_refs must contain EvidenceRef values")
+        _require_unique(self.evidence_refs, "evidence_refs")
 
 
 @dataclass(frozen=True, slots=True)

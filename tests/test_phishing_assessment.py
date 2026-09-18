@@ -10,7 +10,8 @@ from soc_demo.api_only import ApiOnlyDecisionComponent
 from soc_demo.corpus_configuration import CorpusRunFactory
 from soc_demo.default_enrichment import DefaultEnrichmentPlanner
 from soc_demo.domain import (
-    AnalystTier, EnrichmentAttempt, Entity, EntityType, Event, EvidenceStatus, ReviewOutcome,
+    AnalystTier, EnrichmentAttempt, Entity, EntityType, Event, EvidenceRef, EvidenceStatus,
+    ReviewOutcome,
 )
 from soc_demo.enrichment_plan import InvestigationLayer
 from soc_demo.errors import WorkflowError
@@ -148,6 +149,41 @@ class PhishingAssessmentTest(unittest.TestCase):
         self.assertEqual(result.action_proposals, ())
         with self.assertRaisesRegex(WorkflowError, "logical_time"):
             self.policy.evaluate(replace(context, logical_time=None))
+
+    def test_tier_two_message_intent_review_is_scoped_and_carries_case_evidence(self):
+        context = example_context()
+        events = tuple(
+            replace(item, payload={**item.payload, "recipient": "user-1"})
+            if item.event_id == "message" else item
+            for item in context.case.events
+        )
+        context = with_events(context, events)
+
+        result = self.policy.evaluate(context)
+
+        review, = result.review_specs
+        self.assertEqual(review.assessment_question_id, "message_assessment")
+        self.assertEqual(review.permitted_responses[:4], (
+            "malicious", "legitimate", "unwanted", "undetermined",
+        ))
+        self.assertEqual(
+            set(review.evidence_refs),
+            {EvidenceRef("event", item.event_id) for item in context.case.events}
+            | {EvidenceRef("enrichment", "collected-payment")},
+        )
+        self.assertIn("message M", review.reason)
+        self.assertIn("other findings remain open", review.reason)
+
+        multiple_messages = with_events(context, (
+            *context.case.events,
+            event("second-message", "message_received", 0,
+                  message_id="M-2", recipient="user-2"),
+        ))
+        broad_review, = self.policy.evaluate(multiple_messages).review_specs
+        self.assertIsNone(broad_review.assessment_question_id)
+        self.assertEqual(broad_review.permitted_responses, (
+            "continue_investigation", "escalate",
+        ))
 
     def test_payment_state_requires_linked_fresh_collected_and_consistent_evidence(self):
         context = example_context()

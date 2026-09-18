@@ -21,7 +21,7 @@ from .phishing_decision import phishing_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
 
 
-PHISHING_ASSESSMENT_VERSION = "phishing-assessment-v2"
+PHISHING_ASSESSMENT_VERSION = "phishing-assessment-v3"
 _PAYMENT_EVENT_STATES = {
     "payment_requested": "requested", "payment_prepared": "prepared",
     "payment_approved": "approved", "payment_queued": "queued", "payment_sent": "sent",
@@ -138,13 +138,48 @@ class PhishingAssessmentPolicy:
             )
             if not instructions.scope_complete:
                 instruction_gaps += " Instruction scope review remains incomplete."
+            message_scope = _message_intent_scope(events)
+            assess_message_intent = (
+                "message_assessment" in unresolved and message_scope is not None
+            )
+            reason = "Unresolved assessment: " + " ".join(
+                f"{key}: {PHISHING_REVIEW_EVIDENCE[key]}" for key in unresolved
+            ) + (" " + instruction_gaps if "instruction_verification" in unresolved else "")
+            review_evidence_refs = ()
+            assessment_question_id = None
+            responses = ("continue_investigation", "escalate")
+            if assess_message_intent:
+                message_id, = message_scope
+                reason = (
+                    f"Tier 2 must establish intent for message {message_id} from the reviewed "
+                    "case evidence and independent business context. This response resolves "
+                    "message intent only; other findings remain open. " + reason
+                )
+                completed_attempts = tuple(
+                    item for item in attempts
+                    if _time(item.attempted_at)
+                    + timedelta(milliseconds=item.simulated_latency_ms) <= now
+                    and _time(item.observed_at) <= now
+                )
+                review_evidence_refs = _refs((
+                    *(_event_ref(event) for event in events),
+                    *(EvidenceRef("enrichment", item.attempt_id)
+                      for item in completed_attempts),
+                ))
+                assessment_question_id = "message_assessment"
+                message_question = next(
+                    question for question in contract.questions
+                    if question.question_id == assessment_question_id
+                )
+                responses = (*message_question.choices, *responses)
             reviews = (ReviewSpec(
                 "phishing-assessment-review",
-                "Unresolved assessment: " + " ".join(
-                    f"{key}: {PHISHING_REVIEW_EVIDENCE[key]}" for key in unresolved
-                ) + (" " + instruction_gaps if "instruction_verification" in unresolved else ""),
-                ("continue_investigation", "escalate"), (self.review_step,),
+                reason,
+                responses,
+                (self.review_step,),
                 requirement_refs=(self.review_requirement,),
+                evidence_refs=review_evidence_refs,
+                assessment_question_id=assessment_question_id,
             ),)
         return PolicyResult(
             decision, review_specs=reviews, sop_requirement_refs=(self.review_requirement,),
@@ -278,6 +313,19 @@ def _unique_attempts(context) -> tuple[EnrichmentAttempt, ...]:
 
 def _event_ref(event):
     return EvidenceRef("event", event.event_id)
+
+
+def _message_intent_scope(events):
+    messages = tuple(
+        event for event in events
+        if event.event_type == "message_received"
+        and _identifier(event.payload.get("message_id"))
+        and _identifier(event.payload.get("recipient"))
+    )
+    message_ids = {event.payload["message_id"] for event in messages}
+    if len(message_ids) != 1:
+        return None
+    return (next(iter(message_ids)),)
 
 
 def _refs(values):

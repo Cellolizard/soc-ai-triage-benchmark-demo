@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.api_contracts import PolicyContext
 from soc_demo.domain import (
     ActionGateConditionStatus,
     ActionGateOutcome,
@@ -21,6 +22,7 @@ from soc_demo.domain import (
     EvidenceStatus,
     ExperimentArm,
     Judgment,
+    ReviewOutcome,
     to_dict,
     to_json,
 )
@@ -31,9 +33,13 @@ from soc_demo.experiment import (
     ExperimentRunner,
     ReviewSpec,
     ReviewStep,
+    ScriptedAnalyst,
+    ScriptedResolution,
 )
 from soc_demo.llm_decision import parse_decision
 from soc_demo.models import ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput
+from soc_demo.phishing_assessment import PhishingAssessmentPolicy
+from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.phishing_response import PhishingResponsePlanner
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunFormatError, RunSnapshot
@@ -353,6 +359,108 @@ class PhishingResponseGateTest(unittest.TestCase):
             "message-credential-001", "user-credential-001",
         ))
         self.assertEqual(result.status, "pending_review")
+
+    def make_assessment_run(self, intent, outcome=ReviewOutcome.COMPLETED):
+        _, evidence = self.make_candidate()
+        attempts = tuple(evidence.values())
+        policy = PhishingAssessmentPolicy(
+            self.sop_bundle,
+            review_step=ReviewStep(AnalystTier.TIER_2, 0, 144_000),
+            payment_max_age_ms=3_600_000,
+        )
+        policy_result = policy.evaluate(PolicyContext(
+            self.scenario.case,
+            {item.attempt_id: item for item in attempts},
+            logical_time=TIMESTAMP,
+        ))
+
+        class AssessmentComponent:
+            version = "phishing-assessment-test-v1"
+
+            def decide(self, experiment_input):
+                return DecisionResult(
+                    policy_result.decision,
+                    review_specs=policy_result.review_specs,
+                    enrichment_attempts=attempts,
+                    component_version=self.version,
+                )
+
+        harness = make_harness(ExperimentArm.API_ONLY, self.scenario)
+        planner = PhishingResponsePlanner()
+        experiment_input = replace(
+            self.planner_input(harness, planner),
+            decision_contract=phishing_decision_contract(),
+        )
+        analyst = ScriptedAnalyst({
+            "phishing-assessment-review-tier_2": ScriptedResolution(
+                outcome, intent,
+            ),
+        }, version="tier-2-intent-review-v1")
+        return experiment_input, AssessmentComponent(), analyst, evidence, planner
+
+    def test_api_only_analyst_intent_is_audited_before_shared_quarantine_gate(self):
+        experiment_input, component, analyst, evidence, planner = self.make_assessment_run(
+            "malicious"
+        )
+
+        result = ExperimentRunner(
+            decision_postprocessors=(planner,),
+        ).run(experiment_input, component, analyst)
+
+        decision, = result.experiment_run.decisions
+        judgment = next(item for item in decision.judgments
+                        if item.question_id == "message_assessment")
+        review, = result.experiment_run.review_requests
+        message = next(event for event in self.scenario.case.events
+                       if event.event_type == "message_received")
+        proposal, = result.experiment_run.action_proposals
+        gate, = result.experiment_run.action_gate_decisions
+        self.assertEqual(judgment.value, "malicious")
+        self.assertEqual(judgment.component, "human-review:tier-2-intent-review-v1")
+        self.assertEqual(judgment.created_at, review.resolution.resolved_at)
+        self.assertTrue(decision.abstained)
+        self.assertTrue(decision.escalated)
+        self.assertIn(EvidenceRef("event", message.event_id), judgment.evidence_refs)
+        self.assertEqual(review.assessment_question_id, "message_assessment")
+        self.assertEqual(review.resolution.outcome, ReviewOutcome.COMPLETED)
+        self.assertIn(EvidenceRef("enrichment", evidence["reputation"].attempt_id),
+                      review.evidence_refs)
+        self.assertEqual(proposal.target, message.payload["message_id"])
+        self.assertIs(gate.outcome, ActionGateOutcome.ALLOWED)
+        self.assertEqual(result.cost.analyst_cost_usd, "3")
+        self.assertEqual(result.status, "pending_review")
+        self.assertEqual(result.experiment_run.action_attempts, ())
+        stage_ids = {item.stage_id for item in result.stage_spans}
+        self.assertIn("decision-post-review-1-phishing-response-planner-v1", stage_ids)
+        self.assertIn("decision-post-review-action-gate-dispatch", stage_ids)
+        saved_review = capture_run(experiment_input, result).to_dict()[
+            "triage_result"
+        ]["experiment_run"]["review_requests"][0]
+        self.assertEqual(saved_review["assessment_question_id"], "message_assessment")
+        self.assertEqual(saved_review["resolution"]["response"], "malicious")
+
+    def test_api_only_nonmalicious_or_uncertain_intent_never_proposes_quarantine(self):
+        for intent in ("legitimate", "unwanted", "undetermined"):
+            with self.subTest(intent=intent):
+                experiment_input, component, analyst, _, planner = self.make_assessment_run(
+                    intent
+                )
+                result = ExperimentRunner(
+                    decision_postprocessors=(planner,),
+                ).run(experiment_input, component, analyst)
+
+                self.assertEqual(result.experiment_run.action_proposals, ())
+                self.assertEqual(result.experiment_run.action_gate_decisions, ())
+
+    def test_assessment_finding_cannot_use_an_action_approval_outcome(self):
+        experiment_input, component, analyst, _, planner = self.make_assessment_run(
+            "malicious", outcome=ReviewOutcome.APPROVED,
+        )
+
+        with self.assertRaisesRegex(WorkflowError, "not approval"):
+            ExperimentRunner(
+                decision_postprocessors=(planner,),
+            ).run(experiment_input, component, analyst)
 
     def test_response_planner_version_must_be_pinned_in_experiment_configuration(self):
         candidate, _ = self.make_candidate()
