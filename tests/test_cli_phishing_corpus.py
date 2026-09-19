@@ -83,6 +83,25 @@ class PhishingCorpusCliTest(unittest.TestCase):
 
         load_dotenv.assert_not_called()
 
+    def test_live_environment_reads_mounted_pipe_with_interactive_output(self):
+        class InteractiveOutput(io.StringIO):
+            def isatty(self):
+                return True
+
+        with TemporaryDirectory() as directory:
+            env_path = Path(directory) / ".env"
+            os.mkfifo(env_path)
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("soc_demo.cli.Path.cwd", return_value=Path(directory)),
+                patch("soc_demo.cli.sys.stdin", io.StringIO()),
+                patch("soc_demo.cli.sys.stdout", InteractiveOutput()),
+                patch("soc_demo.cli.load_dotenv") as load_dotenv,
+            ):
+                _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
+
+        load_dotenv.assert_called_once_with(env_path, override=False)
+
     def test_command_saves_all_arms_and_pairs_the_selected_case(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"

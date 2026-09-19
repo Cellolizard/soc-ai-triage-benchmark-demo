@@ -289,7 +289,7 @@ def _load_live_provider_environment(arms: Sequence[ExperimentArm]) -> None:
             is_pipe = stat.S_ISFIFO(env_path.stat().st_mode)
         except OSError:
             return
-        if not is_pipe or sys.stdin.isatty():
+        if not is_pipe or sys.stdin.isatty() or sys.stdout.isatty():
             load_dotenv(env_path, override=False)
 
 
