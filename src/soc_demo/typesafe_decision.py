@@ -143,10 +143,55 @@ def build_typesafe_state(
         },
     }
     if sop_bundle is not None:
-        state["sop"] = to_dict(sop_bundle)
+        state["sop"] = typesafe_sop_context(sop_bundle)
     if decision_contract is not None:
         state["decision_contract"] = decision_contract.as_input()
     return state
+
+
+def typesafe_sop_context(sop_bundle: ResolvedSopBundle) -> dict[str, Any]:
+    """Return effective SOP requirements and references for a TypeSafe request.
+
+    Args:
+        sop_bundle: Resolved SOP bundle for the case.
+
+    Returns:
+        Bundle and document metadata with effective requirements.
+    """
+    bundle = sop_bundle.bundle
+    return {
+        "bundle": {
+            "bundle_id": bundle.bundle_id,
+            "version": bundle.version,
+            "content_hash": bundle.content_hash,
+            "root_document_id": bundle.root_document_id,
+            "parent_bundle_ref": (
+                to_dict(bundle.parent_bundle_ref)
+                if bundle.parent_bundle_ref is not None else None
+            ),
+            "documents": [
+                {
+                    "document_id": document.document_id,
+                    "title": document.title,
+                    "version": document.version,
+                    "content_hash": document.content_hash,
+                    "parent_document_ref": (
+                        to_dict(document.parent_document_ref)
+                        if document.parent_document_ref is not None else None
+                    ),
+                    "links": [to_dict(link) for link in document.links],
+                }
+                for document in bundle.documents
+            ],
+        },
+        "requirements": [to_dict(requirement) for requirement in sop_bundle.requirements],
+        "inherited_bundle_refs": [
+            to_dict(reference) for reference in sop_bundle.inherited_bundle_refs
+        ],
+        "overridden_requirement_refs": [
+            to_dict(reference) for reference in sop_bundle.overridden_requirement_refs
+        ],
+    }
 
 
 @dataclass(frozen=True, slots=True)

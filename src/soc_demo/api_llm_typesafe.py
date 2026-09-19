@@ -29,6 +29,7 @@ from .typesafe_decision import (
     TypeSafeCostModel,
     TypeSafeDecisionStage,
     TypeSafeQuestionPlanner,
+    typesafe_sop_context,
 )
 
 
@@ -92,6 +93,8 @@ class ApiLlmTypeSafeDecisionComponent:
             review_specs=proposed.review_specs,
         )
         state = deepcopy(dict(proposed.model_requests[0].input))
+        if experiment_input.sop_bundle is not None:
+            state["sop"] = typesafe_sop_context(experiment_input.sop_bundle)
         state["candidate"] = to_dict(candidate)
         evaluation = self.typesafe_stage.evaluate(
             experiment_input,

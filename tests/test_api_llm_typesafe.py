@@ -287,7 +287,7 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
         self.assertEqual(result.experiment_run.review_requests[0].analyst_tier, AnalystTier.TIER_2)
         self.assertEqual(result.cost.analyst_cost_usd, "0.004166666666666666666666666667")
 
-    def test_sop_check_sends_same_resolved_requirements_to_both_models(self):
+    def test_typesafe_sop_context_keeps_effective_requirements_without_markdown(self):
         parent = load_sop_bundle(
             {
                 "bundle_id": "sop-parent",
@@ -339,8 +339,25 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
         )
 
         llm_sop = result.model_requests[0].input["sop"]
-        self.assertEqual(llm_sop, result.typesafe_requests[0].state["sop"])
-        self.assertEqual(llm_sop["requirements"][0]["requirement_id"], "req-approval")
+        typesafe_sop = result.typesafe_requests[0].state["sop"]
+        self.assertIn("content_markdown", llm_sop["bundle"]["documents"][0])
+        self.assertEqual(llm_sop["requirements"], typesafe_sop["requirements"])
+        self.assertEqual(typesafe_sop["requirements"][0]["requirement_id"], "req-approval")
+        self.assertEqual(typesafe_sop["bundle"]["bundle_id"], child.bundle_id)
+        self.assertEqual(typesafe_sop["bundle"]["content_hash"], child.content_hash)
+        self.assertEqual(
+            typesafe_sop["inherited_bundle_refs"],
+            [{
+                "artifact_id": parent.bundle_id,
+                "version": parent.version,
+                "content_hash": parent.content_hash,
+            }],
+        )
+        self.assertEqual(
+            typesafe_sop["bundle"]["documents"][0]["document_id"], "doc-parent"
+        )
+        self.assertNotIn("content_markdown", typesafe_sop["bundle"]["documents"][0])
+        self.assertNotIn("requirements", typesafe_sop["bundle"])
         self.assertNotIn("enrichment_fixtures", result.typesafe_requests[0].state)
 
     def test_rejects_invalid_configuration_before_provider_calls(self):
