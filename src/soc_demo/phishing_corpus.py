@@ -12,12 +12,9 @@ from .actions import (
     ActionExecutionSpec,
     execution_input_from_triage,
 )
-from .api_llm import ApiLlmDecisionComponent
-from .api_only import ApiOnlyDecisionComponent
 from .approval_simulation import ApprovalSimulationPlan, record_pending_approval_simulation
 from .corpus_configuration import CorpusRunFactory
-from .default_enrichment import DefaultEnrichmentPlanner
-from .decision_routing import DecisionExecutor, TaskRoutingPlan
+from .decision_component_factory import build_decision_component
 from .domain import (
     AnalystTier,
     ActionGateOutcome,
@@ -34,19 +31,17 @@ from .experiment import ExperimentInput, ExperimentRunner, ReviewStep
 from .investigation import InvestigationConfig
 from .live_providers import LiveProviderClients
 from .llm_decision import LlmCostModel
-from .llm_only_investigation import LlmOnlyInvestigationComponent
 from .lookup_catalog import mcp_tools
 from .models import ModelClient
 from .phishing_assessment import PhishingAssessmentPolicy
 from .phishing_decision import phishing_decision_contract
 from .phishing_investigation import PhishingInvestigationPlanner
 from .phishing_response import PhishingResponsePlanner
-from .routed_decision import RoutedDecisionComponent
 from .scenario_corpus import ScenarioCorpusEntry
 from .scenario_execution import CorpusExperimentRunner, CorpusRun
 from .sops import SopBundleCatalog
 from .typesafe import TypeSafeClient
-from .typesafe_decision import ContractQuestionPlanner, TypeSafeCostModel, TypeSafeDecisionStage
+from .typesafe_decision import TypeSafeCostModel
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,105 +205,23 @@ class PhishingCorpusAssembly:
             raise WorkflowError("phishing assembly requires a phishing scenario")
         if experiment_input.decision_contract != phishing_decision_contract():
             raise WorkflowError("phishing assembly requires the shared decision contract")
-        if experiment_input.sop_bundle is None:
-            raise WorkflowError("phishing assembly requires a resolved SOP bundle")
-        _require_typesafe_placement(experiment_input.spec.configuration)
-        arm = experiment_input.spec.configuration.arm
-        live_mode = experiment_input.spec.configuration.mode is RunMode.LIVE
-        live_clients = self.live_provider_clients if live_mode else None
-        if live_mode and live_clients is None and arm is not ExperimentArm.API_ONLY:
-            raise WorkflowError("live provider clients are required for this arm")
-        model_client_for = (
-            live_clients.model_for if live_mode and live_clients is not None
-            else self.model_client_for
-        )
-        typesafe_client_for = (
-            live_clients.typesafe_for if live_mode and live_clients is not None
-            else self.typesafe_client_for
-        )
-        llm_cost_model = (
-            live_clients.llm_cost_model if live_mode and live_clients is not None
-            else self.llm_cost_model
-        )
-        typesafe_cost_model = (
-            live_clients.typesafe_cost_model if live_mode and live_clients is not None
-            else self.typesafe_cost_model
-        )
-        layers = (InvestigationLayer(
-            "phishing", PhishingInvestigationPlanner(), self.investigation_planning_ms,
-        ),)
-        if arm is ExperimentArm.API_ONLY:
-            return ApiOnlyDecisionComponent(
-                PhishingAssessmentPolicy(
-                    experiment_input.sop_bundle, review_step=self.review_step,
-                    payment_max_age_ms=self.payment_max_age_ms,
-                ),
-                investigation_layers=layers,
-            )
-        if arm is ExperimentArm.LLM_ONLY:
-            policy = PhishingAssessmentPolicy(
+        return build_decision_component(
+            experiment_input,
+            decision_contract=phishing_decision_contract(),
+            policy_factory=lambda question_ids: PhishingAssessmentPolicy(
                 experiment_input.sop_bundle,
                 review_step=self.review_step,
                 payment_max_age_ms=self.payment_max_age_ms,
-            )
-            return LlmOnlyInvestigationComponent(
-                model_client_for(experiment_input),
-                experiment_input.spec.configuration.llm_model,
-                experiment_input.spec.configuration.mode,
-                llm_cost_model,
-                decision_finalizer=policy.finalize_routed,
-            )
-        planner = DefaultEnrichmentPlanner()
-        routing_value = experiment_input.spec.configuration.settings.get("decision_routing")
-        if not isinstance(routing_value, Mapping):
-            raise WorkflowError("API-backed model arms require a versioned decision_routing plan")
-        routing = TaskRoutingPlan.from_mapping(routing_value)
-        contract = experiment_input.decision_contract
-        if contract is None:
-            raise WorkflowError("routed decision requires a shared decision contract")
-        routing.validate_contract(contract)
-        configured_executors = [DecisionExecutor.API_AUTOMATION]
-        if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
-            configured_executors.append(DecisionExecutor.LLM)
-        if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
-            configured_executors.append(DecisionExecutor.TYPESAFE)
-        routing.validate_executor_coverage(tuple(configured_executors))
-        api_questions = routing.question_ids_for(
-            DecisionExecutor.API_AUTOMATION, include_comparisons=True,
-        )
-        api_policy = PhishingAssessmentPolicy(
-            experiment_input.sop_bundle,
-            review_step=self.review_step,
-            payment_max_age_ms=self.payment_max_age_ms,
-            question_ids=api_questions,
-        )
-        llm = None
-        if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
-            llm = ApiLlmDecisionComponent(
-                model_client_for(experiment_input), planner, llm_cost_model,
-                investigation_layers=layers,
-            )
-        typesafe_stage = None
-        if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
-            typesafe_contract = contract.select_questions(
-                routing.question_ids_for(
-                    DecisionExecutor.TYPESAFE, include_comparisons=True,
-                )
-            )
-            typesafe_stage = TypeSafeDecisionStage(
-                typesafe_client_for(experiment_input),
-                ContractQuestionPlanner(typesafe_contract),
-                typesafe_cost_model,
-            )
-        return RoutedDecisionComponent(
-            arm=arm,
-            enrichment_planner=planner,
-            investigation_layers=layers,
-            routing_plan=routing,
-            api_policy=api_policy,
-            policy_latency_ms=_configured_policy_latency(experiment_input),
-            llm_component=llm,
-            typesafe_stage=typesafe_stage,
+                question_ids=question_ids,
+            ),
+            investigation_layers=(InvestigationLayer(
+                "phishing", PhishingInvestigationPlanner(), self.investigation_planning_ms,
+            ),),
+            model_client_for=self.model_client_for,
+            typesafe_client_for=self.typesafe_client_for,
+            llm_cost_model=self.llm_cost_model,
+            typesafe_cost_model=self.typesafe_cost_model,
+            live_provider_clients=self.live_provider_clients,
         )
 
     def investigation_for(self, experiment_input: ExperimentInput) -> InvestigationConfig | None:
@@ -384,10 +297,3 @@ def _require_typesafe_placement(configuration: RunConfiguration) -> None:
     }
             and configuration.typesafe_placements != (TypeSafePlacement.ROUTING,)):
         raise WorkflowError("phishing TypeSafe arms require ROUTING")
-
-
-def _configured_policy_latency(experiment_input: ExperimentInput) -> int:
-    value = experiment_input.spec.configuration.settings.get("policy_latency_ms", 0)
-    if type(value) is not int or value < 0:
-        raise WorkflowError("policy_latency_ms must be a non-negative integer")
-    return value
