@@ -6,6 +6,7 @@ from soc_demo.domain import (
     ArtifactRef,
     CacheMode,
     DecisionAccessPolicy,
+    EvidenceRef,
     EnrichmentAccess,
     ExperimentArm,
     InitialContext,
@@ -133,8 +134,12 @@ class ApiLlmTest(unittest.TestCase):
         request = client.calls[0]
         self.assertEqual(set(request.input), {"case", "enrichment"})
         self.assertEqual(request.tools, ())
+        attempt = next(
+            item for item in result.experiment_run.enrichment_attempts
+            if item.operation == "url_lookup"
+        )
         self.assertEqual(
-            request.input["enrichment"]["url-reputation"]["response"],
+            request.input["enrichment"][attempt.attempt_id]["response"],
             {"reputation": "malicious"},
         )
         self.assertEqual(
@@ -147,6 +152,56 @@ class ApiLlmTest(unittest.TestCase):
         self.assertEqual(result.cost.enrichment_cost_usd, "0.01")
         self.assertEqual(result.cost.llm_cost_usd, "0.27")
         self.assertEqual(result.status, "ready_for_action")
+
+    def test_model_can_cite_enrichment_ids_exposed_in_its_context(self) -> None:
+        class CitingEnrichmentClient:
+            def __init__(self):
+                self.requests = []
+
+            def generate(self, request):
+                self.requests.append(request)
+                reference_id = next(iter(request.input["enrichment"]))
+                output = {
+                    "judgments": [],
+                    "evidence_refs": [{
+                        "source_type": "enrichment",
+                        "reference_id": reference_id,
+                    }],
+                    "action_proposals": [],
+                    "reviews": [],
+                    "abstained": False,
+                    "escalated": False,
+                }
+                output_text = json.dumps(output)
+                return ModelResponse(
+                    call_id=request.call_id,
+                    response_id=None,
+                    provider=request.provider,
+                    model=request.model,
+                    status=ModelResponseStatus.COMPLETED,
+                    output_text=output_text,
+                    normalized_output=NormalizedJsonOutput(output, output_text),
+                    tool_calls=(),
+                    usage=ModelUsage(input_tokens=10, output_tokens=5),
+                    received_at=TIMESTAMP,
+                )
+
+        client = CitingEnrichmentClient()
+        result = run_api_llm(
+            make_api_llm_input(), client, MaliciousUrlPolicy(), ScriptedAnalyst({}),
+        )
+
+        self.assertIsNone(result.failure)
+        records = client.requests[0].input["enrichment"]
+        self.assertTrue(records)
+        self.assertTrue(all(
+            record_id == record["attempt_id"]
+            for record_id, record in records.items()
+        ))
+        self.assertEqual(
+            result.experiment_run.decisions[0].evidence_refs,
+            (EvidenceRef("enrichment", next(iter(records))),),
+        )
 
     def test_model_tool_calls_are_rejected_for_api_plus_llm(self) -> None:
         client = ScriptedModelClient(

@@ -60,13 +60,21 @@ class LookupCatalogTest(unittest.TestCase):
                         for request in harness.model.calls:
                             self.assertNotIn("ground_truth", request.input)
                             if arm is not ExperimentArm.LLM_ONLY:
+                                expected_model_evidence_ids = {
+                                    attempt.attempt_id for attempt in attempts
+                                }
                                 self.assertEqual(set(request.input["enrichment"]),
-                                                 {step.step_id for step in steps})
+                                                 expected_model_evidence_ids)
                                 self.assertEqual(request.tools, ())
                         for request in harness.typesafe.calls:
                             self.assertNotIn("ground_truth", request.state)
+                            expected_typesafe_evidence_ids = (
+                                {attempt.attempt_id for attempt in attempts}
+                                if arm is ExperimentArm.API_LLM_TYPESAFE
+                                else {step.step_id for step in steps}
+                            )
                             self.assertEqual(set(request.state["enrichment"]),
-                                             {step.step_id for step in steps})
+                                             expected_typesafe_evidence_ids)
                         statuses.update(attempt.evidence_status for attempt in attempts)
                 self.assertTrue(all(step.fixture_id is None for step in steps))
         self.assertIn(EvidenceStatus.UNAVAILABLE, statuses)

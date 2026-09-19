@@ -46,7 +46,8 @@ class ApiLlmDecisionComponent:
         cost_model: LlmCostModel | None = None,
         system_instruction: str = (
             "Evaluate the alert and case using the supplied structured enrichment. "
-            "Do not request tools. Return the required structured decision."
+            "Cite enrichment with its exact attempt_id. Do not request tools. "
+            "Return the required structured decision."
         ),
         *,
         investigation_layers: tuple[InvestigationLayer, ...] = (),
@@ -88,8 +89,8 @@ class ApiLlmDecisionComponent:
         state = {
             "case": to_dict(case),
             "enrichment": {
-                step_id: to_dict(attempt)
-                for step_id, attempt in enrichment.evidence_by_step.items()
+                attempt.attempt_id: to_dict(attempt)
+                for attempt in enrichment.attempts
             },
         }
         if experiment_input.sop_bundle is not None:

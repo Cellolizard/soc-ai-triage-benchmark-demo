@@ -222,7 +222,7 @@ class PhishingValidationPolicy:
             not isinstance(state, Mapping)
             or not _affirmative(context.response.answers, "sop_compliant")
             or _case_target(state.get("case")) is None
-            or not _malicious_evidence(state.get("enrichment"))
+            or not _contains_malicious_evidence(state.get("enrichment"))
             or candidate.decision.abstained
             or len(candidate.action_proposals) != 1
             or len(candidate.review_specs) != 1
@@ -297,7 +297,17 @@ def _case_target(case: Any) -> str | None:
 def _malicious_evidence(evidence: Any) -> bool:
     if not isinstance(evidence, Mapping) or set(evidence) != {_STEP_ID}:
         return False
-    attempt = evidence[_STEP_ID]
+    return _is_malicious_attempt(evidence[_STEP_ID])
+
+
+def _contains_malicious_evidence(evidence: Any) -> bool:
+    if not isinstance(evidence, Mapping):
+        return False
+    matches = tuple(attempt for attempt in evidence.values() if _is_malicious_attempt(attempt))
+    return len(matches) == 1
+
+
+def _is_malicious_attempt(attempt: Any) -> bool:
     if not isinstance(attempt, Mapping):
         return False
     response = attempt.get("response")
