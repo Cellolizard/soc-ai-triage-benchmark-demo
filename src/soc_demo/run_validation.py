@@ -192,7 +192,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
 def _validate_approval_simulation(
     simulation, triage, run, spans, cost, settings, analyst_cost_model, schema_version,
 ):
-    """Reconcile recorded A3 work with its blocked route and accounting."""
+    """Reconcile recorded approval work with its blocked route and accounting."""
     if simulation is None:
         return ()
     if not isinstance(settings, Mapping):
@@ -209,10 +209,11 @@ def _validate_approval_simulation(
     gate = gates[0]
     if gate.outcome is not ActionGateOutcome.BLOCKED or gate.approval_request is None:
         raise SchemaError("approval simulation requires a blocked pending route")
-    if gate.approval_request.authority_class != "A3":
-        raise SchemaError("approval simulation must identify an A3 route")
+    authority_class = gate.approval_request.authority_class
+    if authority_class not in {"A2", "A3"}:
+        raise SchemaError("approval simulation must identify an A2 or A3 route")
     if gate.proposal.proposal_id in {item.proposal_id for item in run.action_proposals}:
-        raise SchemaError("A3 candidate must remain outside actionable proposals")
+        raise SchemaError("pending approval candidate must remain outside actionable proposals")
     replayed = simulate_pending_approvals(
         run.run_id,
         gate,
@@ -225,6 +226,8 @@ def _validate_approval_simulation(
     if replayed != simulation.result or replayed.in_flight_requirement_ids:
         raise SchemaError("saved approval work does not match its pinned route scripts")
     if schema_version == 5:
+        if authority_class != "A3":
+            raise SchemaError("saved A2 releases require a supported release policy")
         expected_release = evaluate_a3_release(
             run.run_id,
             gate,

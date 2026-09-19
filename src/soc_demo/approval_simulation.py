@@ -274,17 +274,17 @@ def record_pending_approval_simulation(
     triage_result: TriageResult,
     plan: ApprovalSimulationPlan,
 ) -> TriageResult:
-    """Add terminal A3 work to the run timeline and labor cost.
+    """Add terminal A2 or A3 work to the run timeline and labor cost.
 
     Args:
-        triage_result: Completed triage containing one pending A3 gate.
+        triage_result: Completed triage containing one pending approval gate.
         plan: Explicit role identities, owner bindings, and response scripts.
 
     Returns:
         TriageResult: A copy containing the approval trace and updated accounting.
 
     Raises:
-        ApprovalError: The run has no unique pending A3 route or the plan is invalid.
+        ApprovalError: The run has no unique pending approval route or the plan is invalid.
     """
     from .experiment import TriageResult
 
@@ -298,10 +298,10 @@ def record_pending_approval_simulation(
     pending = tuple(
         gate for gate in run.action_gate_decisions
         if gate.approval_request is not None
-        and gate.approval_request.authority_class == "A3"
+        and gate.approval_request.authority_class in {"A2", "A3"}
     )
     if len(pending) != 1:
-        raise ApprovalError("triage_result must contain one pending A3 route")
+        raise ApprovalError("triage_result must contain one pending A2 or A3 route")
     gate = pending[0]
     as_of = _scheduled_cutoff(gate, plan.scripts)
     simulation = simulate_pending_approvals(
@@ -309,7 +309,7 @@ def record_pending_approval_simulation(
         run_started_at=run.started_at,
     )
     if simulation.in_flight_requirement_ids:
-        raise ApprovalError("scheduled A3 responses must reach a terminal state")
+        raise ApprovalError("scheduled approval responses must reach a terminal state")
 
     task_spans = tuple(
         span for result in simulation.task_results for span in result.stage_spans

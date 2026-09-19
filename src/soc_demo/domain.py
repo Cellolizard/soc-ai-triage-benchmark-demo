@@ -1348,21 +1348,23 @@ class ExperimentRun:
                     not allowed_releases
                     or any(
                         gate.approval_request is None
-                        or gate.approval_request.authority_class != "A3"
+                        or gate.approval_request.authority_class not in {"A2", "A3"}
                         for gate in blocked_gates
                     )
                 ):
-                    raise SchemaError("a blocked gate proposal must not remain in action_proposals")
+                    raise SchemaError(
+                        "a blocked approval candidate must not remain in action_proposals"
+                    )
                 for release in allowed_releases:
                     if not any(
                         gate.gate_id == release.gate_id
                         and gate.approval_request is not None
                         and gate.approval_request.request_id == release.approval_request_id
                         and gate.proposal == release.proposal
-                        and gate.approval_request.authority_class == "A3"
+                        and gate.approval_request.authority_class in {"A2", "A3"}
                         for gate in blocked_gates
                     ):
-                        raise SchemaError("release must match a pending A3 gate")
+                        raise SchemaError("release must match a pending approval gate")
             elif proposals_by_id.get(proposal_id) != candidate:
                 raise SchemaError("a proposal must pass every gate before remaining actionable")
         for release in self.action_release_decisions:
@@ -1374,9 +1376,9 @@ class ExperimentRun:
                 gate is None or gate.approval_request is None
                 or gate.approval_request.request_id != release.approval_request_id
                 or gate.proposal != release.proposal
-                or gate.approval_request.authority_class != "A3"
+                or gate.approval_request.authority_class not in {"A2", "A3"}
             ):
-                raise SchemaError("release decision must match a pending A3 gate")
+                raise SchemaError("release decision must match a pending approval gate")
             if release.outcome is ActionGateOutcome.ALLOWED and (
                 proposals_by_id.get(release.proposal.proposal_id) != release.proposal
             ):

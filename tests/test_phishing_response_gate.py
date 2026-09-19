@@ -11,10 +11,19 @@ from fault_support import make_harness
 from soc_demo.api_contracts import PolicyContext
 from soc_demo.approval_routing import OwnerIdentityBinding
 from soc_demo.approval_simulation import (
+    ApprovalResponseScript,
     ApprovalSimulationPlan,
     record_pending_approval_simulation,
 )
-from soc_demo.approvals import ApprovalRole
+from soc_demo.approvals import (
+    ApprovalPlan,
+    ApprovalPrincipal,
+    ApprovalRequirement,
+    ApprovalRole,
+    AuthorityScope,
+    RoleApprovalPolicy,
+    RoleGrant,
+)
 from soc_demo.domain import (
     ActionGateConditionStatus,
     ActionGateOutcome,
@@ -43,6 +52,11 @@ from soc_demo.experiment import (
     ReviewStep,
     ScriptedAnalyst,
     ScriptedResolution,
+)
+from soc_demo.human_tasks import (
+    HumanLaborRate,
+    HumanTaskPhase,
+    HumanTaskPhaseKind,
 )
 from soc_demo.llm_decision import parse_decision
 from soc_demo.models import ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput
@@ -262,6 +276,93 @@ class PhishingResponseGateTest(unittest.TestCase):
         )
         return experiment_input, triage, plan
 
+    def pending_a2_context(self):
+        experiment_input, triage, _ = self.pending_a3_context()
+        gate, = triage.experiment_run.action_gate_decisions
+        prior_request = gate.approval_request
+        version = prior_request.requirement_refs[0].version
+        request = replace(
+            prior_request,
+            authority_class="A2",
+            required_roles=(ApprovalRole.SECURITY_TIER_2,),
+            requirement_refs=(
+                ArtifactRef("AUTH-02", version, "a" * 64),
+                ArtifactRef("EM-HI-03", version, "b" * 64),
+            ),
+        )
+        gate = replace(
+            gate,
+            approval_request=request,
+            routing_status=ActionRoutingStatus.A2_APPROVAL_PENDING,
+        )
+        triage = replace(
+            triage,
+            experiment_run=replace(
+                triage.experiment_run,
+                action_gate_decisions=(gate,),
+            ),
+        )
+
+        scope_id = "endpoint-isolation-scope"
+        authority = RoleGrant(ApprovalRole.SECURITY_TIER_2, scope_id)
+        policy = RoleApprovalPolicy(
+            "endpoint-tier-two-policy-v1",
+            (
+                ApprovalPrincipal(gate.proposal.proposed_by, False, None, ()),
+                ApprovalPrincipal("cmdb-owner", True, "person-owner", ()),
+                ApprovalPrincipal("tier-two-approver", True, "person-approver", (authority,)),
+            ),
+            (AuthorityScope(scope_id, ((gate.proposal.action_name, gate.proposal.target),)),),
+            (ApprovalPlan(
+                gate.proposal.proposal_id,
+                gate.proposal.proposed_by,
+                (ApprovalRequirement("tier-two-approval", authority),),
+                independent=True,
+                distinct_approvers=True,
+            ),),
+        )
+        plan = ApprovalSimulationPlan(
+            policy,
+            (OwnerIdentityBinding(
+                request.accountable_owner_id,
+                "cmdb-owner",
+                "servicenow-ci-owner-record-042",
+            ),),
+            (ApprovalResponseScript(
+                "tier-two-script",
+                "1",
+                "tier-two-approval",
+                "tier-two-approver",
+                0,
+                10_000,
+                (
+                    HumanTaskPhase(HumanTaskPhaseKind.QUEUE, 1000),
+                    HumanTaskPhase(HumanTaskPhaseKind.HANDLING, 2000),
+                ),
+                HumanLaborRate("security_tier_2", "156000", "2080"),
+                ReviewOutcome.APPROVED,
+                60_000,
+                "Approved the scoped endpoint isolation request.",
+            ),),
+        )
+        configuration = experiment_input.spec.configuration
+        experiment_input = replace(
+            experiment_input,
+            spec=replace(
+                experiment_input.spec,
+                configuration=replace(
+                    configuration,
+                    settings={
+                        **configuration.settings,
+                        "approval_simulation_plan_ref": hashlib.sha256(
+                            to_json(plan).encode("utf-8"),
+                        ).hexdigest(),
+                    },
+                ),
+            ),
+        )
+        return experiment_input, triage, plan
+
     def test_exact_a1_proposal_passes_the_shared_gate_for_every_arm(self):
         candidate, _ = self.make_candidate()
         proposal_free = replace(
@@ -411,6 +512,27 @@ class PhishingResponseGateTest(unittest.TestCase):
             "approval_records"][0]["outcome"] = "rejected"
         with self.assertRaises(RunFormatError):
             RunSnapshot(json.dumps(document))
+
+    def test_pending_a2_work_adds_terminal_labor_without_releasing_candidate(self):
+        _, triage, plan = self.pending_a2_context()
+
+        recorded = record_pending_approval_simulation(triage, plan)
+
+        gate, = recorded.experiment_run.action_gate_decisions
+        self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+        self.assertIs(gate.routing_status, ActionRoutingStatus.A2_APPROVAL_PENDING)
+        self.assertEqual(recorded.experiment_run.action_proposals, ())
+        self.assertEqual(recorded.experiment_run.action_attempts, ())
+        self.assertEqual(
+            tuple(item.approver_id for item in recorded.approval_simulation.result.approval_records),
+            ("tier-two-approver",),
+        )
+        self.assertEqual(recorded.approval_simulation.result.in_flight_requirement_ids, ())
+        self.assertEqual(recorded.experiment_run.ended_at, approval_at(3000))
+        self.assertEqual(
+            Decimal(recorded.cost.analyst_cost_usd),
+            Decimal("156000") / Decimal("2080") * Decimal("2000") / Decimal("3600000"),
+        )
 
     def test_saved_a3_metrics_preserve_rejection_and_incomplete_responses(self):
         configured = approval_scripts()
