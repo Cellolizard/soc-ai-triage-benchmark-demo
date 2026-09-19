@@ -19,6 +19,12 @@ class SopMarkdownTest(unittest.TestCase):
         bundle = load_sop_markdown_bundle(
             SOP_ROOT,
             bundle_id="frontier-bank-sop",
+            document_paths=(
+                "README.md", "glossary.md", "incident-response.md",
+                "operating-model.md", "phishing/README.md",
+                "phishing/credential-compromise.md", "phishing/malware-delivery.md",
+                "phishing/payment-fraud.md", "response-authority.md",
+            ),
         )
 
         documents = {document.document_id: document for document in bundle.documents}
@@ -62,6 +68,33 @@ class SopMarkdownTest(unittest.TestCase):
 
             with self.assertRaisesRegex(SopLoadError, "missing Markdown"):
                 load_sop_markdown_bundle(root, bundle_id="test-sop")
+
+    def test_allows_links_to_existing_documents_outside_the_selected_bundle(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(
+                "# Shared response\n\n[Endpoint branch](endpoint/README.md)\n",
+                encoding="utf-8",
+            )
+            (root / "endpoint").mkdir()
+            (root / "endpoint/README.md").write_text(
+                "# Endpoint response\n", encoding="utf-8",
+            )
+            manifest = root / "requirements.json"
+            manifest.write_text(json.dumps({
+                "bundle_id": "shared-sop",
+                "version": "1",
+                "root_document_path": "README.md",
+                "documents": ["README.md"],
+                "requirements": [],
+            }), encoding="utf-8")
+
+            bundle = load_sop_markdown_bundle_file(manifest)
+
+        self.assertEqual(len(bundle.documents), 1)
+        self.assertIn("[Endpoint branch](endpoint/README.md)",
+                      bundle.documents[0].content_markdown)
+        self.assertEqual(bundle.documents[0].links, ())
 
     def test_loads_explicit_requirement_catalog(self) -> None:
         bundle = load_sop_markdown_bundle_file(SOP_ROOT / "requirements.json")

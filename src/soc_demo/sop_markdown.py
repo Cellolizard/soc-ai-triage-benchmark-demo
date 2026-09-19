@@ -420,6 +420,8 @@ def _linked_refs(
             continue
         reference = refs_by_path.get(target_path)
         if reference is None:
+            if target_path.is_file():
+                continue
             raise SopLoadError(f"{source} links to a missing Markdown document: {raw_target}")
         if reference not in seen:
             seen.add(reference)
