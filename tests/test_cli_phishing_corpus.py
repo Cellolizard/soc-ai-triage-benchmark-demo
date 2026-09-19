@@ -3,13 +3,18 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from soc_demo.cli import main
-from soc_demo.domain import ExperimentArm
+from soc_demo.domain import ExperimentArm, RunMode
+from soc_demo.gemini import GeminiClientConfig
+from soc_demo.live_providers import LiveProviderClients, ProviderCallBudget
+from soc_demo.phishing_profile import load_phishing_experiment_profile
 from soc_demo.sqlite_runs import SqliteRunStore
+from soc_demo.typesafe import TypeSafeClientConfig
 
 
 ROOT = Path(__file__).parents[1]
@@ -22,13 +27,15 @@ class PhishingCorpusCliTest(unittest.TestCase):
             database = Path(directory) / "runs.sqlite3"
             output = io.StringIO()
 
-            with redirect_stdout(output):
-                result = main([
-                    "phishing-corpus",
-                    "--profile", str(PROFILE_PATH),
-                    "--database", str(database),
-                    "--scenario", "frontier-phishing-malware-001",
-                ])
+            with patch("soc_demo.cli.create_live_provider_clients") as create_clients:
+                with redirect_stdout(output):
+                    result = main([
+                        "phishing-corpus",
+                        "--profile", str(PROFILE_PATH),
+                        "--database", str(database),
+                        "--scenario", "frontier-phishing-malware-001",
+                    ])
+            create_clients.assert_not_called()
 
             report = json.loads(output.getvalue())
             self.assertEqual(result, 0)
@@ -44,6 +51,84 @@ class PhishingCorpusCliTest(unittest.TestCase):
                 )
                 snapshot = store.get(llm_summary.run_id)
                 self.assertTrue(snapshot.to_dict()["investigation_config"]["mcp_tool_definitions"])
+
+    def test_live_mode_requires_explicit_scope_and_confirmation_before_client_setup(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            arguments = [
+                "phishing-corpus", "--mode", "live", "--profile", str(PROFILE_PATH),
+                "--database", str(database), "--scenario", "frontier-phishing-credential-001",
+                "--arm", ExperimentArm.API_LLM.value,
+            ]
+            with patch("soc_demo.cli.create_live_provider_clients") as create_clients:
+                with self.assertRaises(SystemExit) as result:
+                    main(arguments)
+
+            self.assertEqual(result.exception.code, 2)
+            create_clients.assert_not_called()
+            self.assertFalse(database.exists())
+
+    def test_live_cli_persists_a_scripted_injection_without_network_access(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        clients = LiveProviderClients(
+            ProviderCallBudget(1),
+            GeminiClientConfig("local-test-key", model="gemini-test", max_output_tokens=256),
+            TypeSafeClientConfig("local-test-key", model="jev-test"),
+            model_client_override=profile.assembly.model_client_for,
+            typesafe_client_override=profile.assembly.typesafe_client_for,
+        )
+        arguments = [
+            "phishing-corpus", "--mode", RunMode.LIVE.value,
+            "--confirm-live-provider-calls", "--max-provider-calls", "1",
+            "--run-group", "credential-live-cli-1", "--profile", str(PROFILE_PATH),
+            "--scenario", "frontier-phishing-credential-001",
+            "--arm", ExperimentArm.API_LLM.value,
+        ]
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            output = io.StringIO()
+            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+                with redirect_stdout(output):
+                    result = main([*arguments, "--database", str(database)])
+
+            report = json.loads(output.getvalue())
+            self.assertEqual(result, 0)
+            self.assertEqual(report["mode"], RunMode.LIVE.value)
+            self.assertEqual(report["comparison_status"], "waiting_for_all_arms")
+            self.assertEqual(report["provider_call_budget"], {"limit": 1, "used": 1})
+            self.assertNotIn("local-test-key", output.getvalue())
+            with SqliteRunStore(database, read_only=True) as store:
+                summary, = store.list_runs()
+                self.assertIs(summary.mode, RunMode.LIVE)
+
+    def test_live_cli_rejects_a_saved_run_group_before_provider_setup(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        clients = LiveProviderClients(
+            ProviderCallBudget(1),
+            GeminiClientConfig("local-test-key", model="gemini-test", max_output_tokens=256),
+            TypeSafeClientConfig("local-test-key", model="jev-test"),
+            model_client_override=profile.assembly.model_client_for,
+            typesafe_client_override=profile.assembly.typesafe_client_for,
+        )
+        arguments = [
+            "phishing-corpus", "--mode", RunMode.LIVE.value,
+            "--confirm-live-provider-calls", "--max-provider-calls", "1",
+            "--run-group", "credential-live-duplicate-1", "--profile", str(PROFILE_PATH),
+            "--scenario", "frontier-phishing-credential-001",
+            "--arm", ExperimentArm.API_LLM.value,
+        ]
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main([*arguments, "--database", str(database)]), 0)
+
+            with patch("soc_demo.cli.create_live_provider_clients") as create_clients:
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    main([*arguments, "--database", str(database)])
+
+            self.assertEqual(result.exception.code, 2)
+            create_clients.assert_not_called()
 
 
 if __name__ == "__main__":

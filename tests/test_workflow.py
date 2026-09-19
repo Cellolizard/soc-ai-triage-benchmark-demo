@@ -359,9 +359,12 @@ class WorkflowTest(unittest.TestCase):
                 configuration=make_configuration(arm=ExperimentArm.API_LLM),
             )
 
-    def test_live_mode_is_rejected_until_a_live_provider_exists(self) -> None:
-        with self.assertRaisesRegex(WorkflowError, "MOCK and REPLAY"):
-            make_spec(make_scenario(), configuration=make_configuration(mode=RunMode.LIVE))
+    def test_api_only_run_can_be_marked_live_without_a_model_provider(self) -> None:
+        spec = make_spec(
+            make_scenario(), configuration=make_configuration(mode=RunMode.LIVE),
+        )
+
+        self.assertIs(spec.configuration.mode, RunMode.LIVE)
 
     def test_warm_cache_is_replayed_with_no_enrichment_charge(self) -> None:
         scenario = make_scenario()

@@ -49,8 +49,8 @@ class WorkflowSpec(ExperimentSpec):
         ExperimentSpec.__post_init__(self)
         if self.configuration.arm is not ExperimentArm.API_ONLY:
             raise WorkflowError("WorkflowSpec requires the API_ONLY experiment arm")
-        if self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY}:
-            raise WorkflowError("API-only workflow supports MOCK and REPLAY modes")
+        if self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY, RunMode.LIVE}:
+            raise WorkflowError("API-only workflow requires a supported RunMode")
         _require_nonnegative_integer(self.policy_latency_ms, "policy_latency_ms")
 
 

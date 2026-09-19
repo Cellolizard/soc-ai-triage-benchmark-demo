@@ -79,9 +79,9 @@ class CorpusRunFactory:
             raise WorkflowError("arm must be an ExperimentArm value")
         if (
             not isinstance(self.configuration.mode, RunMode)
-            or self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY}
+            or self.configuration.mode not in {RunMode.MOCK, RunMode.REPLAY, RunMode.LIVE}
         ):
-            raise WorkflowError("corpus configuration supports MOCK and REPLAY modes")
+            raise WorkflowError("corpus configuration requires a supported RunMode")
         if not isinstance(self.configuration.cache_mode, CacheMode):
             raise WorkflowError("cache_mode must be a CacheMode value")
         if _SETTINGS_KEY in self.configuration.settings:

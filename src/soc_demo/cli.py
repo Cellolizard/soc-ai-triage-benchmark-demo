@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
@@ -15,7 +16,8 @@ from .bec_replay import bec_replay_report, run_bec_replay
 from .comparison import compare_runs
 from .comparison_records import ComparisonPair
 from .demo import DEMO_VERSION, run_demo
-from .domain import ExperimentArm, SchemaError, to_dict
+from .domain import ExperimentArm, RunMode, SchemaError, to_dict
+from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
 from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
@@ -53,9 +55,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=Path("profiles/frontier-bank/phishing-mock-v1.json"),
     )
     corpus.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
+    corpus.add_argument("--mode", choices=(RunMode.MOCK.value, RunMode.LIVE.value),
+                        default=RunMode.MOCK.value)
     corpus.add_argument(
         "--scenario", action="append", dest="scenario_ids",
         help="Scenario ID to run; repeat to select multiple cases (default: all)",
+    )
+    corpus.add_argument(
+        "--arm", action="append", choices=tuple(arm.value for arm in ExperimentArm),
+        help="Experiment arm to run; repeat to select multiple arms (default: all)",
+    )
+    corpus.add_argument("--run-group", help="Run group for this saved experiment")
+    corpus.add_argument(
+        "--max-provider-calls", type=int,
+        help="Required live-run request budget; set it to the reported upper bound",
+    )
+    corpus.add_argument(
+        "--confirm-live-provider-calls", action="store_true",
+        help="Allow direct Gemini or TypeSafe requests for the selected live arms",
     )
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
@@ -81,7 +98,70 @@ def main(argv: Sequence[str] | None = None) -> int:
             exit_code = int(run.triage_result.failure is not None)
         elif args.command == "phishing-corpus":
             profile = load_phishing_experiment_profile(args.profile)
-            runs = profile.run(scenario_ids=args.scenario_ids)
+            mode = RunMode(args.mode)
+            selected_arms = tuple(
+                ExperimentArm(value) for value in args.arm
+            ) if args.arm else tuple(ExperimentArm)
+            live_clients = None
+            if mode is RunMode.LIVE:
+                if not args.confirm_live_provider_calls:
+                    parser.error("--mode live requires --confirm-live-provider-calls")
+                if not args.scenario_ids:
+                    parser.error("--mode live requires at least one --scenario")
+                if not args.arm:
+                    parser.error("--mode live requires at least one --arm")
+                if not args.run_group:
+                    parser.error("--mode live requires an explicit --run-group")
+                if args.max_provider_calls is None or args.max_provider_calls < 0:
+                    parser.error("--mode live requires a non-negative --max-provider-calls")
+                by_id = {entry.scenario.scenario_id: entry for entry in profile.entries}
+                unknown_scenarios = set(args.scenario_ids) - set(by_id)
+                if unknown_scenarios:
+                    parser.error(
+                        "unknown scenario ID: " + ", ".join(sorted(unknown_scenarios))
+                    )
+                expected_calls = maximum_provider_calls(
+                    selected_arms, len(set(args.scenario_ids)),
+                    profile.assembly.max_mcp_tool_calls,
+                )
+                if args.max_provider_calls != expected_calls:
+                    parser.error(
+                        f"--max-provider-calls must equal the calculated upper bound "
+                        f"of {expected_calls} for the selected cases and arms"
+                    )
+                existing_pairs = _saved_live_run_pairs(args.database, args.run_group)
+                selected_pairs = {
+                    (scenario_id, arm)
+                    for scenario_id in set(args.scenario_ids)
+                    for arm in selected_arms
+                }
+                if existing_pairs & selected_pairs:
+                    parser.error(
+                        "this run group already contains a selected live case and arm; "
+                        "choose a new --run-group before making provider calls"
+                    )
+                print(
+                    f"Live preflight: at most {expected_calls} provider requests; "
+                    "enrichment and MCP calls remain mocked.",
+                    file=sys.stderr,
+                )
+                live_clients = create_live_provider_clients(
+                    selected_arms, args.max_provider_calls,
+                )
+                profile = replace(
+                    profile,
+                    assembly=replace(
+                        profile.assembly, live_provider_clients=live_clients,
+                    ),
+                )
+            elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
+                parser.error("live-provider flags require --mode live")
+            runs = profile.run(
+                scenario_ids=args.scenario_ids,
+                arms=selected_arms,
+                mode=mode,
+                run_group=args.run_group,
+            )
             snapshots = tuple(capture_run(
                 run.experiment_input,
                 run.triage_result,
@@ -93,22 +173,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_ids_by_scenario.setdefault(scenario_id, {})[
                     snapshot.summary.arm
                 ] = snapshot.summary.run_id
+            complete_scenarios = {
+                scenario_id for scenario_id, run_ids in run_ids_by_scenario.items()
+                if set(run_ids) == set(ExperimentArm)
+            }
             pairs = tuple(
                 ComparisonPair(
                     scenario_id,
                     tuple(run_ids_by_scenario[scenario_id][arm] for arm in ExperimentArm),
                 )
-                for scenario_id in sorted(run_ids_by_scenario)
+                for scenario_id in sorted(complete_scenarios)
             )
             with SqliteRunStore(args.database) as store:
                 store.save_many(snapshots)
-                comparison = compare_runs(
-                    store, pairs, baseline_arm=ExperimentArm.API_ONLY,
+                comparison = (
+                    compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
+                    if pairs else None
                 )
             report = {
                 "profile_id": profile.profile_id,
                 "profile_version": profile.version,
-                "run_group": next(iter(profile.factories.values())).run_group,
+                "mode": mode.value,
+                "run_group": args.run_group or next(
+                    iter(profile.factories.values())
+                ).run_group,
                 "scenario_count": len(run_ids_by_scenario),
                 "run_count": len(snapshots),
                 "saved": True,
@@ -116,8 +204,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "snapshot_hashes": {
                     snapshot.summary.run_id: snapshot.content_hash for snapshot in snapshots
                 },
-                "comparison": to_dict(comparison),
+                "comparison": to_dict(comparison) if comparison is not None else None,
+                "comparison_status": (
+                    "complete" if len(complete_scenarios) == len(run_ids_by_scenario)
+                    else "waiting_for_all_arms"
+                ),
             }
+            if live_clients is not None:
+                report["provider_call_budget"] = {
+                    "limit": live_clients.budget.maximum_calls,
+                    "used": live_clients.budget.calls,
+                }
             exit_code = int(any(run.triage_result.failure is not None for run in runs))
         else:
             with SqliteRunStore(args.database) as store:
@@ -162,6 +259,28 @@ def _launch_dashboard(database: Path, port: int) -> int:
     except OSError:
         print("Error: Could not start the dashboard server.", file=sys.stderr)
         return 1
+
+
+def _saved_live_run_pairs(database: Path, run_group: str) -> set[tuple[str, ExperimentArm]]:
+    """Return live case-arm pairs already recorded under a run-group prefix."""
+    if not database.exists():
+        return set()
+    if not database.is_file():
+        raise RunStoreError("Live run database path must be a file")
+    prefix = f"{run_group}-"
+    pairs = set()
+    with SqliteRunStore(database, read_only=True) as store:
+        offset = 0
+        while True:
+            summaries = store.list_runs(mode=RunMode.LIVE, limit=1000, offset=offset)
+            pairs.update(
+                (summary.scenario_id, summary.arm)
+                for summary in summaries
+                if summary.run_id.startswith(prefix)
+            )
+            if len(summaries) < 1000:
+                return pairs
+            offset += len(summaries)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ from .models import ModelClient, ModelRequest, ModelResponseStatus
 from .provider_calls import record_provider_call
 
 
+DEFAULT_MAX_TOOL_ROUNDS = 3
+
+
 class LlmOnlyInvestigationComponent:
     """Request model-directed evidence and decide from each released context.
 
@@ -48,7 +51,7 @@ class LlmOnlyInvestigationComponent:
         model_reference: ModelReference,
         mode: RunMode,
         cost_model: LlmCostModel | None = None,
-        max_tool_rounds: int = 3,
+        max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
         system_instruction: str = (
             "Investigate the alert and case using only the available tools. "
             "Return the required structured decision after investigation."

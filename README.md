@@ -12,9 +12,10 @@ Standalone, synthetic, Google SecOps-shaped research harness for evaluating wher
 
 ## Configuration
 
-Use [`.env.example`](.env.example) as the environment-variable reference. 
+Use [`.env.example`](.env.example) as the environment-variable reference.
 
-`SOC_DEMO_MODE=mock` is the required safe default. Provider-specific credentials and model identifiers are optional and should be configured only for an explicitly selected experiment arm.
+Provider credentials alone never enable external requests. Live corpus runs require
+an explicit mode, confirmation, case, arm, run group, and provider-call bound.
 
 ## Frontier Bank procedures
 
@@ -49,9 +50,9 @@ The LLM-only arm uses resumable model/MCP turns. Its saved run records requested
 tools, normalized results, and when those results become available to the next
 model turn. The other arms retain their existing run paths.
 
-This command always uses scripted providers. It does not read `.env` files or
-provider environment variables, even if `SOC_DEMO_MODE=live` is set. The model
-identifiers `gemini-scripted` and `jev-scripted` identify fixtures, not live models.
+This command always uses scripted providers and ignores provider environment
+variables. The model identifiers `gemini-scripted` and `jev-scripted` identify
+fixtures, not live models.
 The JSON report and saved configurations record illustrative cost and timing
 assumptions. Results validate the workflow wiring; they do not measure accuracy,
 SOP compliance, regulatory compliance, or real-world provider performance.
@@ -69,8 +70,27 @@ The command saves one snapshot per case and arm, then prints paired comparisons.
 The versioned profile in `profiles/frontier-bank/phishing-mock-v1.json` pins
 scripted responses, model usage, prices, analyst rates, review timing, and trial
 controls. These values are synthetic assumptions; revise and version the profile
-before interpreting results. The command always uses mocks and does not read
-provider credentials.
+before interpreting results. Mock mode is the default and does not read provider
+credentials.
+
+Live mode sends only the selected decision-model requests. Enrichment and MCP calls
+remain mocked, and response actions are never executed. A live run requires one or
+more explicit scenarios and arms, a new run group, and the exact calculated
+provider-call upper bound. API-only runs make no provider requests. Example:
+
+```sh
+soc-demo phishing-corpus --mode live --confirm-live-provider-calls \
+  --profile profiles/frontier-bank/phishing-mock-v1.json \
+  --database data/live.sqlite3 --run-group credential-live-001 \
+  --scenario frontier-phishing-credential-001 --arm api_llm \
+  --max-provider-calls 1
+```
+
+The LLM-only arm is bounded to four requests per case, API+LLM and API+TypeSafe to
+one each, and API+LLM+TypeSafe to two. All selected runs share one command-level
+budget. Token usage is retained; provider USD cost remains unknown unless both
+per-1,000-token rates are configured. Unit tests use injected clients and make no
+provider requests.
 
 To select a database or a run ID prefix, use:
 

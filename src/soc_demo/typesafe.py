@@ -282,8 +282,8 @@ class TypeSafeClient(Protocol):
 class TypeSafeClientConfig:
     """Configure a TypeSafe System One client."""
 
-    api_key: str
-    base_url: str = "https://api.typesafe.ai"
+    api_key: str = field(repr=False)
+    base_url: str = field(default="https://api.typesafe.ai", repr=False)
     timeout_seconds: float = 60.0
     model: str = "jev-latest"
 

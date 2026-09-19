@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from .experiment import (
     ScriptedResolution,
 )
 from .llm_decision import LlmCostModel
+from .live_providers import LiveProviderClients
 from .phishing_corpus import PhishingCorpusAssembly
 from .phishing_decision import phishing_decision_contract
 from .phishing_mock_scripts import PhishingMockClientFactory, load_phishing_mock_scripts
@@ -55,7 +56,7 @@ _TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
 
 @dataclass(frozen=True, slots=True)
 class PhishingExperimentProfile:
-    """Contain the loaded inputs and controls for one offline phishing profile."""
+    """Contain the loaded inputs and controls for one phishing experiment profile."""
 
     profile_id: str
     version: str
@@ -78,8 +79,34 @@ class PhishingExperimentProfile:
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "factories", dict(self.factories))
 
-    def run(self, *, scenario_ids: Iterable[str] | None = None) -> tuple[CorpusRun, ...]:
-        """Run selected phishing cases through all five configured arms."""
+    def run(
+        self,
+        *,
+        scenario_ids: Iterable[str] | None = None,
+        arms: Iterable[ExperimentArm] | None = None,
+        mode: RunMode = RunMode.MOCK,
+        run_group: str | None = None,
+    ) -> tuple[CorpusRun, ...]:
+        """Run selected phishing cases through the selected experiment arms."""
+        if not isinstance(mode, RunMode) or mode not in {RunMode.MOCK, RunMode.LIVE}:
+            raise WorkflowError("phishing profiles support MOCK and LIVE modes")
+        if arms is None:
+            selected_arms = tuple(ExperimentArm)
+        else:
+            try:
+                requested_arms = tuple(arms)
+            except TypeError as error:
+                raise WorkflowError("arms must be iterable") from error
+            if not requested_arms or any(
+                not isinstance(item, ExperimentArm) for item in requested_arms
+            ):
+                raise WorkflowError("arms must contain ExperimentArm values")
+            if len(set(requested_arms)) != len(requested_arms):
+                raise WorkflowError("arms must not contain duplicates")
+            selected_arm_set = set(requested_arms)
+            selected_arms = tuple(
+                arm for arm in ExperimentArm if arm in selected_arm_set
+            )
         if scenario_ids is None:
             selected = self.entries
         else:
@@ -101,7 +128,56 @@ class PhishingExperimentProfile:
             selected = tuple(
                 entry for entry in self.entries if entry.scenario.scenario_id in selected_ids
             )
-        return self.assembly.run(selected, self.factories)
+        if run_group is not None:
+            _identifier(run_group, "run_group")
+        if mode is RunMode.LIVE and run_group is None:
+            raise WorkflowError("live profiles require an explicit run_group")
+
+        live_clients = self.assembly.live_provider_clients
+        if mode is RunMode.LIVE:
+            if live_clients is not None and not live_clients.supports(selected_arms):
+                raise WorkflowError("live provider clients do not support the selected arms")
+            if any(arm in _LLM_ARMS for arm in selected_arms) and (
+                live_clients is None or live_clients.llm_model_reference is None
+            ):
+                raise WorkflowError("Gemini is required for the selected live arms")
+            if any(arm in _TYPESAFE_ARMS for arm in selected_arms) and (
+                live_clients is None or live_clients.typesafe_model_reference is None
+            ):
+                raise WorkflowError("TypeSafe is required for the selected live arms")
+
+        profile_run_group = run_group or self.factories[selected_arms[0]].run_group
+        factories = {}
+        for arm in selected_arms:
+            factory = self.factories[arm]
+            configuration = factory.configuration
+            if mode is RunMode.LIVE:
+                live_settings = (
+                    live_clients.settings if live_clients is not None else {
+                        "provider_call_budget": 0,
+                        "llm_rate_card_usd_per_1k": {"input": None, "output": None},
+                        "typesafe_rate_card_usd_per_1k": {"input": None, "output": None},
+                    }
+                )
+                configuration = replace(
+                    configuration,
+                    mode=mode,
+                    llm_model=(
+                        live_clients.llm_model_reference
+                        if arm in _LLM_ARMS and live_clients is not None else None
+                    ),
+                    typesafe_model=(
+                        live_clients.typesafe_model_reference
+                        if arm in _TYPESAFE_ARMS and live_clients is not None else None
+                    ),
+                    settings={**configuration.settings, "live_provider": live_settings},
+                )
+            factories[arm] = replace(
+                factory,
+                run_group=profile_run_group,
+                configuration=configuration,
+            )
+        return self.assembly.run(selected, factories)
 
 
 def load_phishing_experiment_profile(

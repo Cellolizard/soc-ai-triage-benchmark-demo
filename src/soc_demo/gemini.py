@@ -27,8 +27,10 @@ from .models import (
 class GeminiClientConfig:
     """Configures a Gemini Interactions API client."""
 
-    api_key: str
-    base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    api_key: str = field(repr=False)
+    base_url: str = field(
+        default="https://generativelanguage.googleapis.com/v1beta", repr=False,
+    )
     timeout_seconds: float = 60.0
     model: str | None = None
     max_output_tokens: int | None = None

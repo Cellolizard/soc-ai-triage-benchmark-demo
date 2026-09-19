@@ -252,8 +252,6 @@ class CorpusConfigurationTest(unittest.TestCase):
     def test_rejects_incomplete_or_unrecordable_controls(self):
         cases = (
             ({"review_timing": self.factory.review_timing[:1]}, "every analyst tier"),
-            ({"configuration": replace(self.factory.configuration, mode=RunMode.LIVE)},
-             "MOCK and REPLAY"),
             ({"configuration": replace(self.factory.configuration,
                                        settings={"corpus_execution": {}})}, "reserved key"),
             ({"configuration": replace(self.factory.configuration,
@@ -264,6 +262,16 @@ class CorpusConfigurationTest(unittest.TestCase):
         for change, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(WorkflowError, message):
                 replace(self.factory, **change)
+
+    def test_live_mode_is_pinned_in_corpus_input(self):
+        factory = replace(
+            self.factory,
+            configuration=replace(self.factory.configuration, mode=RunMode.LIVE),
+        )
+
+        experiment_input = factory(self.entries[0])
+
+        self.assertIs(experiment_input.spec.configuration.mode, RunMode.LIVE)
 
 
 if __name__ == "__main__":

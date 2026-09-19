@@ -11,11 +11,19 @@ from .api_only import ApiOnlyDecisionComponent
 from .api_typesafe import ApiTypeSafeDecisionComponent
 from .corpus_configuration import CorpusRunFactory
 from .default_enrichment import DefaultEnrichmentPlanner
-from .domain import AnalystTier, ExperimentArm, RunConfiguration, ScenarioFamily, TypeSafePlacement
+from .domain import (
+    AnalystTier,
+    ExperimentArm,
+    RunConfiguration,
+    RunMode,
+    ScenarioFamily,
+    TypeSafePlacement,
+)
 from .enrichment_plan import InvestigationLayer
 from .errors import WorkflowError
 from .experiment import ExperimentInput, ExperimentRunner, ReviewStep
 from .investigation import InvestigationConfig
+from .live_providers import LiveProviderClients
 from .llm_decision import LlmCostModel
 from .llm_only_investigation import LlmOnlyInvestigationComponent
 from .lookup_catalog import mcp_tools
@@ -35,7 +43,7 @@ from .typesafe_decision import ContractQuestionPlanner, TypeSafeCostModel, TypeS
 
 @dataclass(frozen=True, slots=True)
 class PhishingCorpusAssembly:
-    """Wire the five phishing arms without creating model or TypeSafe answers."""
+    """Wire shared phishing workflows and architecture arms."""
 
     catalog: SopBundleCatalog
     model_client_for: Callable[[ExperimentInput], ModelClient]
@@ -46,6 +54,7 @@ class PhishingCorpusAssembly:
     llm_cost_model: LlmCostModel
     typesafe_cost_model: TypeSafeCostModel
     investigation_planning_ms: int = 0
+    live_provider_clients: LiveProviderClients | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.catalog, SopBundleCatalog):
@@ -67,24 +76,38 @@ class PhishingCorpusAssembly:
             raise WorkflowError("llm_cost_model must be a LlmCostModel value")
         if not isinstance(self.typesafe_cost_model, TypeSafeCostModel):
             raise WorkflowError("typesafe_cost_model must be a TypeSafeCostModel value")
+        if self.live_provider_clients is not None and not isinstance(
+            self.live_provider_clients, LiveProviderClients
+        ):
+            raise WorkflowError("live_provider_clients must be a LiveProviderClients value")
 
     def run(
         self,
         entries: Iterable[ScenarioCorpusEntry],
         factories: Mapping[ExperimentArm, CorpusRunFactory],
     ) -> tuple[CorpusRun, ...]:
-        """Run each selected case through every arm with explicit mock clients."""
+        """Run selected phishing cases with their configured provider clients."""
         selected = tuple(entries)
         if not selected or any(entry.scenario.family is not ScenarioFamily.PHISHING
                                for entry in selected):
             raise WorkflowError("phishing corpus runs require phishing entries")
-        if not isinstance(factories, Mapping) or set(factories) != set(ExperimentArm):
-            raise WorkflowError("phishing corpus runs require one factory per arm")
+        if not isinstance(factories, Mapping) or not factories:
+            raise WorkflowError("phishing corpus runs require at least one arm factory")
+        if any(not isinstance(arm, ExperimentArm) for arm in factories):
+            raise WorkflowError("factory keys must be ExperimentArm values")
         if any(not isinstance(factory, CorpusRunFactory)
                or factory.configuration.arm is not arm for arm, factory in factories.items()):
             raise WorkflowError("corpus factory arm does not match its key")
         for factory in factories.values():
             _require_typesafe_placement(factory.configuration)
+        selected_arms = tuple(arm for arm in ExperimentArm if arm in factories)
+        if (
+            self.live_provider_clients is not None
+            and any(factory.configuration.mode is RunMode.LIVE
+                    for factory in factories.values())
+            and not self.live_provider_clients.supports(selected_arms)
+        ):
+            raise WorkflowError("live provider clients do not support the selected arms")
 
         def shared_controls(factory: CorpusRunFactory) -> tuple[object, ...]:
             postprocessors = factory.configuration.settings.get("decision_postprocessors", ())
@@ -98,10 +121,11 @@ class PhishingCorpusAssembly:
                 else postprocessors,
             )
 
-        if any(shared_controls(factory) != shared_controls(factories[ExperimentArm.API_ONLY])
+        reference_factory = factories[selected_arms[0]]
+        if any(shared_controls(factory) != shared_controls(reference_factory)
                for factory in factories.values()):
             raise WorkflowError("phishing arms require shared trial controls")
-        configured_postprocessors = factories[ExperimentArm.API_ONLY].configuration.settings.get(
+        configured_postprocessors = reference_factory.configuration.settings.get(
             "decision_postprocessors", (),
         )
         if not isinstance(configured_postprocessors, (list, tuple)):
@@ -123,7 +147,7 @@ class PhishingCorpusAssembly:
         )
         return tuple(
             run
-            for arm in ExperimentArm
+            for arm in selected_arms
             for run in runner.run(
                 selected, factories[arm], self.component_for,
                 CorpusRunFactory.analyst_for,
@@ -141,6 +165,26 @@ class PhishingCorpusAssembly:
             raise WorkflowError("phishing assembly requires a resolved SOP bundle")
         _require_typesafe_placement(experiment_input.spec.configuration)
         arm = experiment_input.spec.configuration.arm
+        live_mode = experiment_input.spec.configuration.mode is RunMode.LIVE
+        live_clients = self.live_provider_clients if live_mode else None
+        if live_mode and live_clients is None and arm is not ExperimentArm.API_ONLY:
+            raise WorkflowError("live provider clients are required for this arm")
+        model_client_for = (
+            live_clients.model_for if live_mode and live_clients is not None
+            else self.model_client_for
+        )
+        typesafe_client_for = (
+            live_clients.typesafe_for if live_mode and live_clients is not None
+            else self.typesafe_client_for
+        )
+        llm_cost_model = (
+            live_clients.llm_cost_model if live_mode and live_clients is not None
+            else self.llm_cost_model
+        )
+        typesafe_cost_model = (
+            live_clients.typesafe_cost_model if live_mode and live_clients is not None
+            else self.typesafe_cost_model
+        )
         layers = (InvestigationLayer(
             "phishing", PhishingInvestigationPlanner(), self.investigation_planning_ms,
         ),)
@@ -154,23 +198,23 @@ class PhishingCorpusAssembly:
             )
         if arm is ExperimentArm.LLM_ONLY:
             return LlmOnlyInvestigationComponent(
-                self.model_client_for(experiment_input),
+                model_client_for(experiment_input),
                 experiment_input.spec.configuration.llm_model,
                 experiment_input.spec.configuration.mode,
-                self.llm_cost_model,
+                llm_cost_model,
             )
         planner = DefaultEnrichmentPlanner()
         if arm is ExperimentArm.API_TYPESAFE:
             return ApiTypeSafeDecisionComponent(
-                self.typesafe_client_for(experiment_input), planner,
+                typesafe_client_for(experiment_input), planner,
                 ContractQuestionPlanner(experiment_input.decision_contract),
                 PhishingTypeSafeAssessmentPolicy(
                     experiment_input.sop_bundle, review_step=self.review_step,
                 ),
-                self.typesafe_cost_model, investigation_layers=layers,
+                typesafe_cost_model, investigation_layers=layers,
             )
         llm = ApiLlmDecisionComponent(
-            self.model_client_for(experiment_input), planner, self.llm_cost_model,
+            model_client_for(experiment_input), planner, llm_cost_model,
             investigation_layers=layers,
         )
         if arm is ExperimentArm.API_LLM:
@@ -179,8 +223,8 @@ class PhishingCorpusAssembly:
             return ApiLlmTypeSafeDecisionComponent(
                 llm,
                 TypeSafeDecisionStage(
-                    self.typesafe_client_for(experiment_input), PhishingSopCheckQuestions(),
-                    self.typesafe_cost_model,
+                    typesafe_client_for(experiment_input), PhishingSopCheckQuestions(),
+                    typesafe_cost_model,
                 ),
                 PhishingSopCheckPolicy(experiment_input.sop_bundle, self.review_step),
             )

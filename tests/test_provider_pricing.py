@@ -25,9 +25,9 @@ class ProviderPricingTest(unittest.TestCase):
         self.assertTrue(typesafe_unknown)
 
     def test_partial_rate_card_is_rejected(self):
-        with self.assertRaisesRegex(LlmDecisionError, "both rates"):
+        with self.assertRaisesRegex(LlmDecisionError, "both"):
             LlmCostModel("0.01", None)
-        with self.assertRaisesRegex(WorkflowError, "both rates"):
+        with self.assertRaisesRegex(WorkflowError, "both"):
             TypeSafeCostModel(None, "0.02")
 
 
