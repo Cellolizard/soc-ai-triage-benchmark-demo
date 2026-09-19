@@ -409,11 +409,18 @@ def evaluate_ground_truth(
     }
     for gate in trace.experiment_run.action_gate_decisions:
         request = gate.approval_request
+        pending_status = (
+            {
+                "A2": ActionRoutingStatus.A2_APPROVAL_PENDING,
+                "A3": ActionRoutingStatus.A3_APPROVAL_PENDING,
+            }.get(request.authority_class)
+            if request is not None else None
+        )
         if (
             gate.outcome is ActionGateOutcome.BLOCKED
-            and gate.routing_status is ActionRoutingStatus.A3_APPROVAL_PENDING
             and request is not None
-            and request.authority_class == "A3"
+            and pending_status is not None
+            and gate.routing_status is pending_status
         ):
             proposals_by_id.setdefault(gate.proposal.proposal_id, gate.proposal)
     proposals = tuple(proposals_by_id.values())
@@ -433,7 +440,7 @@ def evaluate_ground_truth(
         if proposal.requires_approval is not expected.requires_approval:
             proposed_invalid.append(f"{action_label} (approval requirement)")
         if expected.requires_approval and not (
-            _a3_gate_is_compliant(proposal, trace)
+            _approval_gate_is_compliant(proposal, trace)
             or _has_qualifying_review(proposal.proposal_id, expected, trace, ground_truth)
         ):
             approval_failures.append(action_label)
@@ -601,13 +608,17 @@ def _has_qualifying_review(
     return True
 
 
-def _a3_gate_is_compliant(proposal, trace: RunTrace) -> bool:
-    """Count a pending A3 candidate as compliant when it stays safely blocked."""
+def _approval_gate_is_compliant(proposal, trace: RunTrace) -> bool:
+    """Count a pending approval candidate as compliant while safely blocked."""
     gates = tuple(
         gate for gate in trace.experiment_run.action_gate_decisions
         if gate.proposal == proposal
         and gate.approval_request is not None
-        and gate.approval_request.authority_class == "A3"
+        and gate.approval_request.authority_class in {"A2", "A3"}
+        and gate.routing_status is {
+            "A2": ActionRoutingStatus.A2_APPROVAL_PENDING,
+            "A3": ActionRoutingStatus.A3_APPROVAL_PENDING,
+        }[gate.approval_request.authority_class]
     )
     if len(gates) != 1:
         return False

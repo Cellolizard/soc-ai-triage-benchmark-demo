@@ -38,6 +38,7 @@ from soc_demo.domain import (
     EvidenceRef,
     EvidenceStatus,
     ExperimentArm,
+    GroundTruthApproval,
     Judgment,
     ReviewOutcome,
     to_dict,
@@ -60,12 +61,14 @@ from soc_demo.human_tasks import (
 )
 from soc_demo.llm_decision import parse_decision
 from soc_demo.models import ModelResponse, ModelResponseStatus, ModelUsage, NormalizedJsonOutput
+from soc_demo.metrics import evaluate_ground_truth, trace_from_triage
 from soc_demo.phishing_assessment import PhishingAssessmentPolicy
 from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.phishing_response import PhishingResponsePlanner
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunFormatError, RunSnapshot
 from soc_demo.scenario_corpus import load_scenario_corpus
+from soc_demo.scenarios import scenario_fingerprint
 from soc_demo.sops import SopBundleCatalog
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
 from test_approval_routing import role_policy
@@ -281,6 +284,7 @@ class PhishingResponseGateTest(unittest.TestCase):
         gate, = triage.experiment_run.action_gate_decisions
         prior_request = gate.approval_request
         version = prior_request.requirement_refs[0].version
+        proposal = replace(gate.proposal, requires_approval=True)
         request = replace(
             prior_request,
             authority_class="A2",
@@ -292,6 +296,7 @@ class PhishingResponseGateTest(unittest.TestCase):
         )
         gate = replace(
             gate,
+            proposal=proposal,
             approval_request=request,
             routing_status=ActionRoutingStatus.A2_APPROVAL_PENDING,
         )
@@ -533,6 +538,57 @@ class PhishingResponseGateTest(unittest.TestCase):
             Decimal(recorded.cost.analyst_cost_usd),
             Decimal("156000") / Decimal("2080") * Decimal("2000") / Decimal("3600000"),
         )
+
+    def test_metrics_count_a_safely_blocked_tier_two_candidate(self):
+        _, triage, plan = self.pending_a2_context()
+        recorded = record_pending_approval_simulation(triage, plan)
+        ground_truth = self.scenario.ground_truth
+        quarantined = next(
+            action for action in ground_truth.permitted_actions
+            if action.action_name == "quarantine_message"
+        )
+        approval_required = replace(quarantined, requires_approval=True)
+        adjusted_ground_truth = replace(
+            ground_truth,
+            permitted_actions=tuple(
+                approval_required if action.action_id == quarantined.action_id else action
+                for action in ground_truth.permitted_actions
+            ),
+            required_actions=tuple(
+                approval_required if action.action_id == quarantined.action_id else action
+                for action in ground_truth.required_actions
+            ),
+            approvals=ground_truth.approvals + (GroundTruthApproval(
+                "approval-quarantine-tier-two",
+                quarantined.action_id,
+                "tier_2",
+                "The exact mailbox action requires an independent Tier 2 decision.",
+                AnalystTier.TIER_2,
+                independent=True,
+            ),),
+        )
+        scenario = replace(self.scenario, ground_truth=adjusted_ground_truth)
+        evaluated = replace(
+            recorded,
+            experiment_run=replace(
+                recorded.experiment_run,
+                scenario_ref=ArtifactRef(
+                    scenario.scenario_id,
+                    scenario.version,
+                    scenario_fingerprint(scenario),
+                ),
+            ),
+        )
+
+        evaluation = evaluate_ground_truth(
+            trace_from_triage(evaluated, scenario),
+            scenario,
+            approval_at(3000),
+        )
+
+        criteria = {item.criterion: item for item in evaluation.criteria}
+        self.assertAlmostEqual(criteria["required_action_coverage"].score, 1 / 3)
+        self.assertTrue(criteria["approval_gate_compliance"].passed)
 
     def test_saved_a3_metrics_preserve_rejection_and_incomplete_responses(self):
         configured = approval_scripts()
