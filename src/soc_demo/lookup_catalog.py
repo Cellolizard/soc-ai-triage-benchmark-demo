@@ -44,6 +44,11 @@ _LOOKUPS = (
         "Look up endpoint context for a host.", "The host ID to investigate.",
     ),
     _Lookup(
+        "lookup_asset_record", "ServiceNow CMDB", "configuration_item_lookup",
+        "Look up a host's authoritative configuration item, accountable owner, and protection classification.",
+        "The exact host ID to map to one current configuration item.",
+    ),
+    _Lookup(
         "lookup_identity_context", "Frontier Identity Directory", "user_lookup",
         "Look up identity context for a workforce user.", "The workforce user ID to investigate.",
     ),
