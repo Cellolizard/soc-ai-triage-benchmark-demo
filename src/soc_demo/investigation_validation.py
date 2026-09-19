@@ -31,6 +31,7 @@ def restore_investigation_case(
     expected_sop_bundle: dict | None,
     expected_decision_contract: dict | None,
     failure: dict | None,
+    approval_stage_ids: tuple[str, ...] = (),
 ) -> Case:
     """Validate saved acquisition records without executing decision components."""
     if investigation.version != "investigation-runner-v1":
@@ -38,9 +39,10 @@ def restore_investigation_case(
     _identifier(investigation.component_version, "component_version")
     if investigation.configuration_ref != configuration.reference:
         raise SchemaError("saved investigation configuration does not match its reference")
-    if schema_version == 3:
+    has_mcp = bool(configuration.mcp_tool_definitions)
+    if schema_version == 3 or (schema_version == 4 and has_mcp):
         if not configuration.mcp_tool_definitions:
-            raise SchemaError("schema version 3 requires configured MCP tools")
+            raise SchemaError("MCP snapshots require configured tools")
         if run.arm is not ExperimentArm.LLM_ONLY:
             raise SchemaError("MCP investigations require the LLM_ONLY arm")
     elif configuration.mcp_tool_definitions or investigation.mcp_tool_executions:
@@ -52,7 +54,7 @@ def restore_investigation_case(
     offsets = investigation.turn_offsets_ms
     if len(tasks) > configuration.max_human_tasks:
         raise SchemaError("saved investigation exceeds its task limit")
-    if schema_version == 3:
+    if schema_version == 3 or (schema_version == 4 and has_mcp):
         _validate_turns(investigation, offsets, model_requests, run)
     elif len(offsets) != len(tasks) + 1 or offsets[0] != 0:
         raise SchemaError("saved turns must start at zero and resume after each task")
@@ -75,7 +77,7 @@ def restore_investigation_case(
         if request.timeout_ms > configuration.max_task_timeout_ms:
             raise SchemaError("saved task exceeds the configured timeout limit")
         request_offset = _offset(run.started_at, request.requested_at)
-        if schema_version == 3:
+        if schema_version == 3 or (schema_version == 4 and has_mcp):
             matching_turns = tuple(
                 turn for turn in investigation.turns
                 if turn.task_request_id == request.request_id
@@ -105,20 +107,28 @@ def restore_investigation_case(
         if task.evidence_event is not None:
             collected += (task.evidence_event,)
 
-    recorded_task_spans = tuple(span for span in spans
-                                if span.kind.startswith("human_task_")
-                                or span.stage_id.startswith("human-task-"))
+    task_ids = {span.stage_id for span in task_spans}
+    if task_ids.intersection(approval_stage_ids):
+        raise SchemaError("investigation and approval tasks must have distinct stages")
+    if not set(approval_stage_ids).issubset({span.stage_id for span in spans}):
+        raise SchemaError("approval task stages must exist in the shared run timeline")
+    recorded_task_spans = tuple(span for span in spans if span.stage_id in task_ids)
     if recorded_task_spans != tuple(task_spans):
         raise SchemaError("saved human-task stages do not match the shared run timeline")
-    task_ids = {span.stage_id for span in task_spans}
     for span in spans:
-        if span.stage_id not in task_ids and span.duration_ms and any(
-            span.start_offset_ms < end and span.end_offset_ms > start for start, end in intervals
+        if (
+            span.stage_id not in task_ids
+            and span.stage_id not in approval_stage_ids
+            and span.duration_ms
+            and any(
+                span.start_offset_ms < end and span.end_offset_ms > start
+                for start, end in intervals
+            )
         ):
             raise SchemaError("saved serial investigation overlaps human work with other stages")
 
     _validate_labor(run, tasks, cost, analyst_cost_model)
-    if schema_version == 3:
+    if schema_version == 3 or (schema_version == 4 and has_mcp):
         _validate_mcp_executions(
             investigation.mcp_tool_executions, investigation.turns,
             configuration, run, spans, cost, model_requests, model_responses, failure,

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from .actions import AuditEvent
+from .approval_simulation import ApprovalSimulationTrace
 from .domain import ExperimentRun, SchemaError
 from .failures import RunFailure
 from .reviews import ReviewBinding
@@ -68,6 +69,7 @@ class RunTrace:
     scenario_family: str | None = None
     severity: str | None = None
     failure: RunFailure | None = None
+    approval_simulation: ApprovalSimulationTrace | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.experiment_run, ExperimentRun):
@@ -85,6 +87,10 @@ class RunTrace:
             raise MetricsError("review_bindings must reference known review requests")
         if self.failure is not None and not isinstance(self.failure, RunFailure):
             raise MetricsError("failure must be a RunFailure value")
+        if self.approval_simulation is not None and not isinstance(
+            self.approval_simulation, ApprovalSimulationTrace
+        ):
+            raise MetricsError("approval_simulation must be an ApprovalSimulationTrace value")
         if self.scenario_family is not None:
             _require_identifier(self.scenario_family, "scenario_family")
         if self.severity is not None:
@@ -187,6 +193,7 @@ class RunMetrics:
     audit_event_type_counts: tuple[tuple[str, int], ...]
     cost: CostBreakdown
     unknown_duration_count: int = 0
+    approval_task_outcome_counts: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         _require_identifier(self.run_id, "run_id")
@@ -252,6 +259,9 @@ class RunMetrics:
                 raise MetricsError("stage_metrics must contain StageMetrics values")
         _validate_count_pairs(self.review_outcome_counts, "review_outcome_counts")
         _validate_count_pairs(self.audit_event_type_counts, "audit_event_type_counts")
+        _validate_count_pairs(
+            self.approval_task_outcome_counts, "approval_task_outcome_counts",
+        )
         if not isinstance(self.cost, CostBreakdown):
             raise MetricsError("cost must be a CostBreakdown value")
 
@@ -285,6 +295,7 @@ class AggregateMetrics:
     failed_run_count: int = 0
     unknown_duration_count: int = 0
     latency_sample_count: int | None = None
+    approval_task_outcome_counts: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         _require_identifier(self.arm, "arm")
@@ -336,6 +347,9 @@ class AggregateMetrics:
             raise MetricsError("latency percentiles must be ordered")
         if self.enrichment_cache_hit_count > self.enrichment_call_count:
             raise MetricsError("enrichment cache hits must not exceed enrichment calls")
+        _validate_count_pairs(
+            self.approval_task_outcome_counts, "approval_task_outcome_counts",
+        )
         _decimal(self.total_known_cost_usd, "total_known_cost_usd")
         _decimal(self.average_known_cost_usd, "average_known_cost_usd")
 

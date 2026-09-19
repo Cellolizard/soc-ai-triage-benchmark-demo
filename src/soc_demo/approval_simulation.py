@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 
 from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness, check_pending_route_plan
 from .approvals import ApprovalError, ApprovalRecord, RoleApprovalPolicy, approval_binding_hash
@@ -19,6 +20,7 @@ from .human_tasks import (
     HumanTaskStatus,
     HumanTaskSubject,
     _fingerprint,
+    _decimal,
     _timestamp,
 )
 
@@ -74,6 +76,72 @@ class ApprovalSimulationResult:
     approval_records: tuple[ApprovalRecord, ...]
     in_flight_requirement_ids: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.readiness, RoutePlanReadiness):
+            raise ApprovalError("readiness must be a RoutePlanReadiness value")
+        for name, values, record_type in (
+            ("receipts", self.receipts, HumanTaskReceipt),
+            ("task_results", self.task_results, HumanTaskResult),
+            ("approval_records", self.approval_records, ApprovalRecord),
+        ):
+            if not isinstance(values, tuple) or any(
+                not isinstance(value, record_type) for value in values
+            ):
+                raise ApprovalError(f"{name} must contain {record_type.__name__} values")
+        if not isinstance(self.in_flight_requirement_ids, tuple) or any(
+            not isinstance(item, str) or not item for item in self.in_flight_requirement_ids
+        ):
+            raise ApprovalError("in_flight_requirement_ids must contain identifiers")
+        if len(set(self.in_flight_requirement_ids)) != len(self.in_flight_requirement_ids):
+            raise ApprovalError("in_flight_requirement_ids must be unique")
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalSimulationPlan:
+    """Pin the synthetic identities and responses for one pending approval route."""
+
+    policy: RoleApprovalPolicy
+    owner_bindings: tuple[OwnerIdentityBinding, ...]
+    scripts: tuple[ApprovalResponseScript, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, RoleApprovalPolicy):
+            raise ApprovalError("policy must be a RoleApprovalPolicy value")
+        if not isinstance(self.owner_bindings, tuple) or any(
+            not isinstance(item, OwnerIdentityBinding) for item in self.owner_bindings
+        ):
+            raise ApprovalError("owner_bindings must contain OwnerIdentityBinding values")
+        if not isinstance(self.scripts, tuple) or any(
+            not isinstance(item, ApprovalResponseScript) for item in self.scripts
+        ):
+            raise ApprovalError("scripts must contain ApprovalResponseScript values")
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalSimulationTrace:
+    """Bind synthetic approval work to its route and accounting baseline."""
+
+    gate_id: str
+    plan: ApprovalSimulationPlan
+    as_of: str
+    result: ApprovalSimulationResult
+    base_ended_at: str
+    base_analyst_cost_usd: str
+    base_unknown_charge_count: int
+    base_stage_span_count: int
+
+    def __post_init__(self) -> None:
+        _identifier(self.gate_id, "gate_id")
+        if not isinstance(self.plan, ApprovalSimulationPlan):
+            raise ApprovalError("plan must be an ApprovalSimulationPlan value")
+        _timestamp(self.as_of)
+        _timestamp(self.base_ended_at)
+        if not isinstance(self.result, ApprovalSimulationResult):
+            raise ApprovalError("result must be an ApprovalSimulationResult value")
+        _decimal(self.base_analyst_cost_usd, "base_analyst_cost_usd")
+        _duration(self.base_unknown_charge_count, "base_unknown_charge_count")
+        _duration(self.base_stage_span_count, "base_stage_span_count")
+
 
 def simulate_pending_approvals(
     run_id: str,
@@ -82,6 +150,8 @@ def simulate_pending_approvals(
     owner_bindings: tuple[OwnerIdentityBinding, ...],
     scripts: tuple[ApprovalResponseScript, ...],
     as_of: str,
+    *,
+    run_started_at: str | None = None,
 ) -> ApprovalSimulationResult:
     """Release only completed synthetic decisions at the specified logical time."""
     _identifier(run_id, "run_id")
@@ -136,7 +206,10 @@ def simulate_pending_approvals(
         "approval_request", request.request_id,
         _fingerprint((run_id, gate, policy, readiness.owner_binding)),
     )
-    service = HumanTaskService(run_id, request.requested_at, tuple(
+    service_started_at = request.requested_at if run_started_at is None else run_started_at
+    if _timestamp(service_started_at) > requested_at:
+        raise ApprovalError("run_started_at must not follow the pending request")
+    service = HumanTaskService(run_id, service_started_at, tuple(
         _task_script(by_requirement[item.requirement_id], subject)
         for item in plan.requirements
     ))
@@ -179,6 +252,92 @@ def simulate_pending_approvals(
     )
 
 
+def record_pending_approval_simulation(
+    triage_result: TriageResult,
+    plan: ApprovalSimulationPlan,
+) -> TriageResult:
+    """Add terminal A3 work to the run timeline and labor cost.
+
+    Args:
+        triage_result: Completed triage containing one pending A3 gate.
+        plan: Explicit role identities, owner bindings, and response scripts.
+
+    Returns:
+        TriageResult: A copy containing the approval trace and updated accounting.
+
+    Raises:
+        ApprovalError: The run has no unique pending A3 route or the plan is invalid.
+    """
+    from .experiment import TriageResult
+
+    if not isinstance(triage_result, TriageResult):
+        raise ApprovalError("triage_result must be a TriageResult value")
+    if not isinstance(plan, ApprovalSimulationPlan):
+        raise ApprovalError("plan must be an ApprovalSimulationPlan value")
+    if triage_result.approval_simulation is not None:
+        raise ApprovalError("triage_result already contains an approval simulation")
+    run = triage_result.experiment_run
+    pending = tuple(
+        gate for gate in run.action_gate_decisions
+        if gate.approval_request is not None
+        and gate.approval_request.authority_class == "A3"
+    )
+    if len(pending) != 1:
+        raise ApprovalError("triage_result must contain one pending A3 route")
+    gate = pending[0]
+    as_of = _scheduled_cutoff(gate, plan.scripts)
+    simulation = simulate_pending_approvals(
+        run.run_id, gate, plan.policy, plan.owner_bindings, plan.scripts, as_of,
+        run_started_at=run.started_at,
+    )
+    if simulation.in_flight_requirement_ids:
+        raise ApprovalError("scheduled A3 responses must reach a terminal state")
+
+    task_spans = tuple(
+        span for result in simulation.task_results for span in result.stage_spans
+    )
+    existing_span_ids = {span.stage_id for span in triage_result.stage_spans}
+    if any(span.stage_id in existing_span_ids for span in task_spans):
+        raise ApprovalError("approval task stages must not repeat existing stage IDs")
+    labor_costs = tuple(
+        Decimal(result.labor_cost_usd)
+        for result in simulation.task_results
+        if result.labor_cost_usd is not None
+    )
+    unknown_charges = sum(result.unknown_charge_count for result in simulation.task_results)
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        labor_cost = sum(labor_costs, Decimal(0))
+        analyst_cost = Decimal(triage_result.cost.analyst_cost_usd) + labor_cost
+    completed_at = max(
+        (_timestamp(run.ended_at), *(
+            _timestamp(result.completed_at) for result in simulation.task_results
+        )),
+    ).astimezone(timezone.utc).isoformat()
+    trace = ApprovalSimulationTrace(
+        gate.gate_id,
+        plan,
+        as_of,
+        simulation,
+        run.ended_at,
+        triage_result.cost.analyst_cost_usd,
+        triage_result.cost.unknown_charge_count,
+        len(triage_result.stage_spans),
+    )
+    return replace(
+        triage_result,
+        experiment_run=replace(run, ended_at=completed_at),
+        stage_spans=triage_result.stage_spans + task_spans,
+        cost=replace(
+            triage_result.cost,
+            analyst_cost_usd=format(analyst_cost, "f"),
+            unknown_charge_count=(
+                triage_result.cost.unknown_charge_count + unknown_charges
+            ),
+        ),
+        approval_simulation=trace,
+    )
+
+
 def _task_script(script: ApprovalResponseScript, subject: HumanTaskSubject) -> HumanTaskScript:
     observation = None if script.decision is None else {
         "decision": script.decision.value,
@@ -195,6 +354,24 @@ def _task_script(script: ApprovalResponseScript, subject: HumanTaskSubject) -> H
 
 def _task_type(requirement_id: str) -> str:
     return f"approval_{requirement_id}"
+
+
+def _scheduled_cutoff(
+    gate: ActionGateDecision,
+    scripts: tuple[ApprovalResponseScript, ...],
+) -> str:
+    request = gate.approval_request
+    if request is None:
+        raise ApprovalError("gate must contain a pending approval request")
+    finish_offsets = tuple(
+        script.request_offset_ms + min(
+            sum(phase.duration_ms for phase in script.phases), script.timeout_ms,
+        )
+        for script in scripts
+    )
+    if not finish_offsets:
+        raise ApprovalError("scripts must not be empty")
+    return _at(_timestamp(request.requested_at), max(finish_offsets)).isoformat()
 
 
 def _identifier(value: object, name: str) -> None:

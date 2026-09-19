@@ -87,7 +87,10 @@ class DefaultEnrichmentTest(unittest.TestCase):
                                                 for item in attempts})
                     missing = [item for item in attempts
                                if item.evidence_status is EvidenceStatus.MISSING]
-                    self.assertTrue(missing)
+                    if entry.scenario.scenario_id == "frontier-phishing-cloud-privileged-001":
+                        self.assertEqual(missing, [])
+                    else:
+                        self.assertTrue(missing)
                     self.assertTrue(all(item.response is None and item.cost_usd is None
                                         for item in missing))
                     self.assertEqual(result.cost.unknown_charge_count,

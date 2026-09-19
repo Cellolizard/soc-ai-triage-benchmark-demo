@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from .api_llm import ApiLlmDecisionComponent
 from .api_llm_typesafe import ApiLlmTypeSafeDecisionComponent
 from .api_only import ApiOnlyDecisionComponent
 from .api_typesafe import ApiTypeSafeDecisionComponent
+from .approval_simulation import ApprovalSimulationPlan, record_pending_approval_simulation
 from .corpus_configuration import CorpusRunFactory
 from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import (
@@ -18,6 +20,7 @@ from .domain import (
     RunMode,
     ScenarioFamily,
     TypeSafePlacement,
+    to_json,
 )
 from .enrichment_plan import InvestigationLayer
 from .errors import WorkflowError
@@ -55,6 +58,7 @@ class PhishingCorpusAssembly:
     typesafe_cost_model: TypeSafeCostModel
     investigation_planning_ms: int = 0
     live_provider_clients: LiveProviderClients | None = None
+    approval_simulations: Mapping[str, ApprovalSimulationPlan] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.catalog, SopBundleCatalog):
@@ -80,6 +84,16 @@ class PhishingCorpusAssembly:
             self.live_provider_clients, LiveProviderClients
         ):
             raise WorkflowError("live_provider_clients must be a LiveProviderClients value")
+        if not isinstance(self.approval_simulations, Mapping):
+            raise WorkflowError("approval_simulations must map scenario IDs to plans")
+        approval_simulations = dict(self.approval_simulations)
+        if any(
+            not isinstance(scenario_id, str) or not scenario_id.strip()
+            or not isinstance(plan, ApprovalSimulationPlan)
+            for scenario_id, plan in approval_simulations.items()
+        ):
+            raise WorkflowError("approval_simulations must map scenario IDs to plans")
+        object.__setattr__(self, "approval_simulations", approval_simulations)
 
     def run(
         self,
@@ -100,7 +114,10 @@ class PhishingCorpusAssembly:
             raise WorkflowError("corpus factory arm does not match its key")
         for factory in factories.values():
             _require_typesafe_placement(factory.configuration)
+            if "approval_simulation_plan_ref" in factory.configuration.settings:
+                raise WorkflowError("approval_simulation_plan_ref is reserved")
         selected_arms = tuple(arm for arm in ExperimentArm if arm in factories)
+        configured_factories = dict(factories)
         if (
             self.live_provider_clients is not None
             and any(factory.configuration.mode is RunMode.LIVE
@@ -121,9 +138,9 @@ class PhishingCorpusAssembly:
                 else postprocessors,
             )
 
-        reference_factory = factories[selected_arms[0]]
+        reference_factory = configured_factories[selected_arms[0]]
         if any(shared_controls(factory) != shared_controls(reference_factory)
-               for factory in factories.values()):
+               for factory in configured_factories.values()):
             raise WorkflowError("phishing arms require shared trial controls")
         configured_postprocessors = reference_factory.configuration.settings.get(
             "decision_postprocessors", (),
@@ -145,15 +162,47 @@ class PhishingCorpusAssembly:
             ),
             sop_catalog=self.catalog,
         )
-        return tuple(
-            run
-            for arm in selected_arms
-            for run in runner.run(
-                selected, factories[arm], self.component_for,
-                CorpusRunFactory.analyst_for,
-                investigation_factory=self.investigation_for,
+        runs = []
+        for arm in selected_arms:
+            for entry in selected:
+                factory = configured_factories[arm]
+                plan = self.approval_simulations.get(entry.scenario.scenario_id)
+                if plan is not None:
+                    settings = dict(factory.configuration.settings)
+                    plan_ref = hashlib.sha256(to_json(plan).encode("utf-8")).hexdigest()
+                    factory = replace(
+                        factory,
+                        configuration=replace(
+                            factory.configuration,
+                            settings={
+                                **settings,
+                                "approval_simulation_plan_ref": plan_ref,
+                            },
+                        ),
+                    )
+                runs.extend(runner.run(
+                    (entry,), factory, self.component_for,
+                    CorpusRunFactory.analyst_for,
+                    investigation_factory=self.investigation_for,
+                ))
+        recorded_runs = []
+        for run in runs:
+            plan = self.approval_simulations.get(run.entry.scenario.scenario_id)
+            has_pending_a3_route = any(
+                gate.approval_request is not None
+                and gate.approval_request.authority_class == "A3"
+                for gate in run.triage_result.experiment_run.action_gate_decisions
             )
-        )
+            recorded_runs.append(
+                replace(
+                    run,
+                    triage_result=record_pending_approval_simulation(
+                        run.triage_result, plan,
+                    ),
+                )
+                if plan is not None and has_pending_a3_route else run
+            )
+        return tuple(recorded_runs)
 
     def component_for(self, experiment_input: ExperimentInput):
         """Build the decision component for one contract-bound phishing run."""

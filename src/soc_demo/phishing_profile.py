@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .approval_profile import load_approval_simulation_plans
 from .corpus_configuration import CorpusRunFactory
 from .domain import (
     AnalystTier,
@@ -193,16 +194,22 @@ def load_phishing_experiment_profile(
         )
     except (OSError, ValueError) as error:
         raise WorkflowError("cannot load phishing experiment profile") from error
-    required = {
+    schema_one_fields = {
         "schema_version", "profile_id", "version", "run_group", "seed", "trial_index",
         "workflow_version", "policy_version", "configuration_version", "analyst_version",
         "scenario_directory", "sop_catalog", "mock_scripts", "payment_max_age_ms",
         "max_mcp_tool_calls", "policy_latency_ms", "cache_latency_ms", "provider_calls",
         "analyst_rates", "review_timing", "analyst_responses",
     }
-    if not isinstance(document, Mapping) or set(document) != required:
-        raise WorkflowError("phishing profile fields do not match schema version 1")
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+    if not isinstance(document, Mapping) or type(document.get("schema_version")) is not int:
+        raise WorkflowError("phishing profile must declare an integer schema_version")
+    schema_version = document["schema_version"]
+    required = schema_one_fields | (
+        {"approval_simulation_scripts"} if schema_version == 2 else set()
+    )
+    if set(document) != required:
+        raise WorkflowError(f"phishing profile fields do not match schema version {schema_version}")
+    if schema_version not in {1, 2}:
         raise WorkflowError("unsupported phishing profile schema version")
 
     profile_id = _identifier(document["profile_id"], "profile_id")
@@ -236,6 +243,12 @@ def load_phishing_experiment_profile(
     scenario_ids = {entry.scenario.scenario_id for entry in entries}
     if set(scripts) != scenario_ids:
         raise WorkflowError("mock scripts must define exactly the profile scenarios")
+    approval_simulations = (
+        load_approval_simulation_plans(resolve_path("approval_simulation_scripts"))
+        if schema_version == 2 else {}
+    )
+    if not set(approval_simulations).issubset(scenario_ids):
+        raise WorkflowError("approval simulation scripts reference an unknown scenario")
 
     cost_model = _analyst_cost_model(document["analyst_rates"], analyst_version)
     review_timing = _review_timing(document["review_timing"])
@@ -302,6 +315,7 @@ def load_phishing_experiment_profile(
         max_mcp_tool_calls=settings["max_mcp_tool_calls"],
         llm_cost_model=llm_cost,
         typesafe_cost_model=typesafe_cost,
+        approval_simulations=approval_simulations,
     )
     return PhishingExperimentProfile(profile_id, version, entries, factories, assembly)
 

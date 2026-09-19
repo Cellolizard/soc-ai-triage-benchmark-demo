@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Protocol
 
 from .action_gates import evaluate_action_gates
+from .approval_simulation import ApprovalSimulationTrace
 from .decision_contracts import DecisionContract, DecisionContractError
 from .domain import (
     ActionGateDecision,
@@ -642,12 +643,17 @@ class TriageResult:
     typesafe_responses: tuple[TypeSafeResponse, ...] = ()
     failure: RunFailure | None = None
     investigation: InvestigationTrace | None = field(default=None, kw_only=True)
+    approval_simulation: ApprovalSimulationTrace | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.investigation is not None and not isinstance(
             self.investigation, InvestigationTrace
         ):
             raise WorkflowError("investigation must be an InvestigationTrace value")
+        if self.approval_simulation is not None and not isinstance(
+            self.approval_simulation, ApprovalSimulationTrace
+        ):
+            raise WorkflowError("approval_simulation must be an ApprovalSimulationTrace value")
         if not isinstance(self.experiment_run, ExperimentRun):
             raise WorkflowError("experiment_run must be an ExperimentRun value")
         if self.status not in {status.value for status in TriageStatus}:

@@ -64,8 +64,8 @@ def capture_run(
         triage_document["investigation"].pop("mcp_tool_executions", None)
     document = {
         "schema_version": (
-            3 if mcp_enabled else 2 if investigation_config is not None
-            else 1
+            4 if triage_result.approval_simulation is not None
+            else 3 if mcp_enabled else 2 if investigation_config is not None else 1
         ),
         "experiment_input": _serialize(experiment_input),
         "triage_result": triage_document,

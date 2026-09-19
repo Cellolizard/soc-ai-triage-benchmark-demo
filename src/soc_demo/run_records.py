@@ -147,36 +147,44 @@ def _validate_document(document: Any) -> None:
     if not isinstance(document, dict):
         raise RunFormatError("snapshot must be a JSON object")
     version = document.get("schema_version")
-    if type(version) is not int or version not in {1, 2, 3}:
+    if type(version) is not int or version not in {1, 2, 3, 4}:
         raise RunFormatError("snapshot schema version is not supported")
     expected = {
         "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
     }
-    if version in {2, 3}:
+    triage = document["triage_result"]
+    investigation = triage.get("investigation")
+    has_investigation = investigation is not None
+    if has_investigation:
         expected.add("investigation_config")
     if set(document) != expected:
         raise RunFormatError("snapshot fields do not match the supported schema")
+    if version in {2, 3} and not has_investigation:
+        raise RunFormatError("snapshot schema version requires an investigation trace")
+    if version == 1 and has_investigation:
+        raise RunFormatError("investigation traces require snapshot schema version 2 or later")
+    approval_simulation = triage.get("approval_simulation")
+    if (version == 4) != (approval_simulation is not None):
+        raise RunFormatError("approval simulation traces require snapshot schema version 4")
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
-    triage = document["triage_result"]
-    if (triage.get("investigation") is not None) != (version in {2, 3}):
-        raise RunFormatError("investigation traces require snapshot schema version 2 or 3")
-    if version == 3:
+    if has_investigation:
         investigation = triage["investigation"]
-        if not isinstance(investigation, dict) or not {
-            "turns", "mcp_tool_executions",
-        }.issubset(investigation):
-            raise RunFormatError("schema version 3 requires complete MCP investigation records")
-        if not document["investigation_config"].get("mcp_tool_definitions"):
-            raise RunFormatError("schema version 3 requires configured MCP tools")
-    elif version == 2:
-        investigation = triage["investigation"]
-        if (
-            "turns" in investigation or "mcp_tool_executions" in investigation
-            or document["investigation_config"].get("mcp_tool_definitions")
-            or any(request.get("tools") for request in triage["model_requests"])
-        ):
-            raise RunFormatError("MCP investigation records require snapshot schema version 3")
+        investigation_configuration = document["investigation_config"]
+        has_mcp = bool(investigation_configuration.get("mcp_tool_definitions"))
+        if has_mcp and version not in {3, 4}:
+            raise RunFormatError("MCP investigation records require snapshot schema version 3 or 4")
+        if has_mcp:
+            if not isinstance(investigation, dict) or not {
+                "turns", "mcp_tool_executions",
+            }.issubset(investigation):
+                raise RunFormatError("MCP snapshots require complete investigation records")
+        else:
+            if version == 3 or (
+                "turns" in investigation or "mcp_tool_executions" in investigation
+                or any(request.get("tools") for request in triage["model_requests"])
+            ):
+                raise RunFormatError("MCP investigation records require schema version 3 or 4")
     triage_run = triage["experiment_run"]
     action = document["action_result"]
     run = action["experiment_run"] if action is not None else triage_run
@@ -223,7 +231,12 @@ def _load_metrics(value: dict[str, Any]) -> RunMetrics:
         values = dict(value)
         values["cost"] = CostBreakdown(**values["cost"])
         values["stage_metrics"] = tuple(StageMetrics(**stage) for stage in values["stage_metrics"])
-        for name in ("review_outcome_counts", "audit_event_type_counts"):
+        for name in (
+            "review_outcome_counts", "audit_event_type_counts",
+            "approval_task_outcome_counts",
+        ):
+            if name not in values:
+                continue
             values[name] = tuple(tuple(pair) for pair in values[name])
         return RunMetrics(**values)
     except (TypeError, ValueError, KeyError) as error:

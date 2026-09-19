@@ -4,10 +4,16 @@ import hashlib
 import json
 import unittest
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 from fault_support import make_harness
 from soc_demo.api_contracts import PolicyContext
+from soc_demo.approval_routing import OwnerIdentityBinding
+from soc_demo.approval_simulation import (
+    ApprovalSimulationPlan,
+    record_pending_approval_simulation,
+)
 from soc_demo.approvals import ApprovalRole
 from soc_demo.domain import (
     ActionGateConditionStatus,
@@ -48,6 +54,9 @@ from soc_demo.run_records import RunFormatError, RunSnapshot
 from soc_demo.scenario_corpus import load_scenario_corpus
 from soc_demo.sops import SopBundleCatalog
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
+from test_approval_routing import role_policy
+from test_approval_simulation import at as approval_at
+from test_approval_simulation import scripts as approval_scripts
 
 
 ROOT = Path(__file__).parents[1]
@@ -189,6 +198,70 @@ class PhishingResponseGateTest(unittest.TestCase):
         )
         return ExperimentRunner().run(inputs, CandidateComponent(result), harness.analyst)
 
+    def pending_a3_context(self, scripts=None):
+        candidate, evidence = self.make_candidate()
+        profile = replace(evidence["profile"], response={
+            **evidence["profile"].response,
+            "mailbox_type": "shared",
+            "accountable_owner_id": "mail-service-owner-1",
+        })
+        candidate = replace(candidate, enrichment_attempts=(
+            profile, evidence["scope"], evidence["reputation"],
+        ))
+        harness = make_harness(ExperimentArm.API_ONLY, self.scenario)
+        experiment_input = ExperimentInput(
+            replace(harness.experiment_input.spec, started_at=TIMESTAMP),
+            self.scenario,
+            self.sop_bundle,
+        )
+        triage = ExperimentRunner().run(
+            experiment_input, CandidateComponent(candidate), harness.analyst,
+        )
+        triage = replace(
+            triage,
+            cost=replace(
+                triage.cost,
+                unknown_charge_count=sum(
+                    attempt.cost_usd is None
+                    for attempt in triage.experiment_run.enrichment_attempts
+                ),
+            ),
+        )
+        gate, = triage.experiment_run.action_gate_decisions
+        policy = role_policy()
+        policy = replace(
+            policy,
+            scopes=(replace(
+                policy.scopes[0],
+                action_targets=((gate.proposal.action_name, gate.proposal.target),),
+            ),),
+            plans=(replace(policy.plans[0], proposal_id=gate.proposal.proposal_id),),
+        )
+        plan = ApprovalSimulationPlan(
+            policy=policy,
+            owner_bindings=(OwnerIdentityBinding(
+                "mail-service-owner-1", "owner-1", "directory-owner-binding-1",
+            ),),
+            scripts=scripts or approval_scripts(),
+        )
+        configuration = experiment_input.spec.configuration
+        experiment_input = replace(
+            experiment_input,
+            spec=replace(
+                experiment_input.spec,
+                configuration=replace(
+                    configuration,
+                    settings={
+                        **configuration.settings,
+                        "approval_simulation_plan_ref": hashlib.sha256(
+                            to_json(plan).encode("utf-8"),
+                        ).hexdigest(),
+                    },
+                ),
+            ),
+        )
+        return experiment_input, triage, plan
+
     def test_exact_a1_proposal_passes_the_shared_gate_for_every_arm(self):
         candidate, _ = self.make_candidate()
         proposal_free = replace(
@@ -301,6 +374,69 @@ class PhishingResponseGateTest(unittest.TestCase):
                         request_record["accountable_owner_id"] = "unrelated-owner"
                         with self.assertRaises(RunFormatError):
                             RunSnapshot(json.dumps(document))
+
+    def test_pending_a3_work_is_saved_and_counted_without_releasing_the_candidate(self):
+        experiment_input, triage, plan = self.pending_a3_context()
+
+        recorded = record_pending_approval_simulation(triage, plan)
+        snapshot = capture_run(experiment_input, recorded)
+        metrics = snapshot.metrics
+        gate, = recorded.experiment_run.action_gate_decisions
+        trace = recorded.approval_simulation
+        expected_labor = sum(
+            (Decimal(script.labor_rate.cost_for(handling_ms))
+             for script, handling_ms in zip(plan.scripts, (2000, 1000))),
+            Decimal(0),
+        )
+
+        self.assertEqual(recorded.status, "pending_review")
+        self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+        self.assertEqual(recorded.experiment_run.action_proposals, ())
+        self.assertEqual(recorded.experiment_run.action_attempts, ())
+        self.assertEqual(trace.result.in_flight_requirement_ids, ())
+        self.assertEqual(len(trace.result.approval_records), 2)
+        self.assertEqual(recorded.experiment_run.ended_at, approval_at(3500))
+        self.assertEqual(metrics.total_latency_ms, 3500)
+        self.assertEqual(metrics.human_queue_ms, 3000)
+        self.assertEqual(metrics.human_handling_ms, 3000)
+        self.assertEqual(Decimal(metrics.cost.analyst_cost_usd), expected_labor)
+        self.assertEqual(metrics.approval_task_outcome_counts, (("approved", 2),))
+        self.assertEqual(snapshot.schema_version, 4)
+
+        document = snapshot.to_dict()
+        document["triage_result"]["approval_simulation"]["result"][
+            "approval_records"][0]["outcome"] = "rejected"
+        with self.assertRaises(RunFormatError):
+            RunSnapshot(json.dumps(document))
+
+    def test_saved_a3_metrics_preserve_rejection_and_incomplete_responses(self):
+        configured = approval_scripts()
+        lead, owner = configured
+        variants = (
+            (replace(owner, decision=ReviewOutcome.REJECTED,
+                     reason="Rejected the bounded request."), "rejected"),
+            (replace(owner, decision=None, valid_for_ms=None, reason=None), "no_response"),
+            (replace(owner, timeout_ms=2500), "timed_out"),
+        )
+        for response, outcome in variants:
+            with self.subTest(outcome=outcome):
+                experiment_input, triage, plan = self.pending_a3_context((lead, response))
+                recorded = record_pending_approval_simulation(triage, plan)
+                snapshot = capture_run(experiment_input, recorded)
+
+                self.assertEqual(recorded.status, "pending_review")
+                self.assertIs(
+                    recorded.experiment_run.action_gate_decisions[0].outcome,
+                    ActionGateOutcome.BLOCKED,
+                )
+                self.assertEqual(recorded.experiment_run.action_proposals, ())
+                self.assertEqual(
+                    snapshot.metrics.approval_task_outcome_counts,
+                    (("approved", 1), (outcome, 1)),
+                )
+                self.assertGreater(
+                    Decimal(snapshot.metrics.cost.analyst_cost_usd), Decimal("0"),
+                )
 
     def test_ambiguous_or_unsupported_a1_failures_do_not_create_a3_requests(self):
         candidate, evidence = self.make_candidate()

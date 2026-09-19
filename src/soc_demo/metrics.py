@@ -29,6 +29,7 @@ from .domain import (
     to_json,
 )
 from .experiment import ExperimentCost, TriageResult
+from .human_tasks import HumanTaskStatus
 from .metric_records import (
     AggregateMetrics,
     CostBreakdown,
@@ -55,6 +56,7 @@ def trace_from_triage(
         cost=_cost_from_triage(result.cost),
         review_bindings=deepcopy(result.review_bindings),
         failure=deepcopy(result.failure),
+        approval_simulation=deepcopy(result.approval_simulation),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
     )
@@ -91,6 +93,7 @@ def trace_from_action(
         cost=_cost_from_triage(triage_result.cost),
         review_bindings=deepcopy(triage_result.review_bindings),
         audit_events=deepcopy(action_result.audit_events),
+        approval_simulation=deepcopy(triage_result.approval_simulation),
         scenario_family=scenario.family.value if scenario is not None else None,
         severity=scenario.severity.value if scenario is not None else None,
     )
@@ -148,6 +151,7 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
         for attempt in action_attempts
     )
     audit_types = Counter(event.event_type for event in trace.audit_events)
+    approval_outcomes = _approval_task_outcomes(trace)
     usage_units = sum(
         (Decimal(str(attempt.usage_units or 0)) for attempt in enrichment_attempts),
         Decimal(0),
@@ -205,6 +209,7 @@ def calculate_run_metrics(trace: RunTrace) -> RunMetrics:
         unknown_duration_count=int(
             trace.failure is not None and not trace.failure.duration_known
         ),
+        approval_task_outcome_counts=tuple(sorted(approval_outcomes.items())),
     )
 
 
@@ -225,6 +230,9 @@ def aggregate_metrics(metrics: Sequence[RunMetrics]) -> AggregateMetrics:
         (Decimal(metric.cost.total_known_cost_usd) for metric in metrics),
         Decimal(0),
     )
+    approval_outcomes: Counter[str] = Counter()
+    for metric in metrics:
+        approval_outcomes.update(dict(metric.approval_task_outcome_counts))
     return AggregateMetrics(
         arm=metrics[0].arm,
         run_count=len(metrics),
@@ -249,6 +257,7 @@ def aggregate_metrics(metrics: Sequence[RunMetrics]) -> AggregateMetrics:
         action_failure_count=sum(metric.action_failure_count for metric in metrics),
         action_blocked_count=sum(metric.action_blocked_count for metric in metrics),
         action_skipped_count=sum(metric.action_skipped_count for metric in metrics),
+        approval_task_outcome_counts=tuple(sorted(approval_outcomes.items())),
     )
 
 
@@ -591,6 +600,31 @@ def _cost_from_triage(cost: ExperimentCost) -> CostBreakdown:
         other_cost_usd=cost.other_cost_usd,
         unknown_charge_count=cost.unknown_charge_count,
     )
+
+
+def _approval_task_outcomes(trace: RunTrace) -> Counter[str]:
+    """Count terminal approval decisions and nonresponse states in one run."""
+    simulation = trace.approval_simulation
+    if simulation is None:
+        return Counter()
+    records = {item.requirement_id: item for item in simulation.result.approval_records}
+    outcomes: Counter[str] = Counter()
+    completed_requirements = set()
+    for task in simulation.result.task_results:
+        requirement_id = task.request.task_type.removeprefix("approval_")
+        if task.status is HumanTaskStatus.COMPLETED:
+            record = records.get(requirement_id)
+            if record is None:
+                raise MetricsError("completed approval task requires an approval record")
+            outcomes[record.outcome.value] += 1
+            completed_requirements.add(requirement_id)
+        else:
+            outcomes[task.status.value] += 1
+    if set(records) != completed_requirements:
+        raise MetricsError("approval records must match completed approval tasks")
+    if simulation.result.in_flight_requirement_ids:
+        outcomes["in_flight"] += len(simulation.result.in_flight_requirement_ids)
+    return outcomes
 
 
 def _stage_metrics(

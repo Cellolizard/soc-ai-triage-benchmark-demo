@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-phishing-cloud-privileged-001",
-  "version": "1.1",
+  "version": "1.2",
   "title": "Phishing-associated access to a privileged cloud identity",
   "family": "phishing",
   "severity": "critical",
@@ -36,7 +36,7 @@
         "source_namespace": "google-secops-synthetic",
         "event_type": "message_received",
         "occurred_at": "2026-09-18T15:12:00+00:00",
-        "payload": {"message_id": "message-cloud-001", "request": "review emergency deployment"}
+        "payload": {"message_id": "message-cloud-001", "recipient": "user-cloud-001", "request": "review emergency deployment"}
       },
       {
         "event_id": "event-cloud-consent",
@@ -117,6 +117,59 @@
       "cost_usd": 0
     },
     {
+      "fixture_id": "fixture-cloud-mailbox-profile",
+      "provider": "Frontier Messaging Directory",
+      "operation": "mailbox_profile_lookup",
+      "target": "user-cloud-001",
+      "observed_at": "2026-09-18T15:38:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 55,
+      "response": {
+        "record_id": "mailbox-profile-record-cloud-001",
+        "mailbox_id": "user-cloud-001",
+        "mailbox_type": "user",
+        "business_function": "ordinary_workforce",
+        "vip_status": "not_vip",
+        "privilege_status": "privileged",
+        "protection_status": "unrestricted",
+        "handling_restrictions": [],
+        "accountable_owner_id": "cloud-platform-owner-001",
+        "accountable_owner_record_id": "mailbox-owner-record-cloud-001",
+        "synthetic": true
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-cloud-message-containment-scope",
+      "provider": "Frontier Messaging Directory",
+      "operation": "message_containment_scope_lookup",
+      "target": "message-cloud-001",
+      "observed_at": "2026-09-18T15:39:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "record_id": "message-scope-record-cloud-001",
+        "message_id": "message-cloud-001",
+        "preview_performed": true,
+        "match_count": 1,
+        "matched_targets": [{"message_id": "message-cloud-001", "recipient_id": "user-cloud-001"}],
+        "preservation_status": "available",
+        "preservation_record_id": "message-preservation-record-cloud-001",
+        "restoration_status": "available",
+        "restoration_method": "restore the exact message-recipient state from the retained copy",
+        "effect_scope": "exact_message_recipient_only",
+        "incident_id": "case-frontier-phishing-cloud-privileged-001",
+        "incident_owner_id": "frontier-security-incident-lead-003",
+        "incident_record_id": "itsm-incident-FB-INC-2026-00412",
+        "verification_scope": "exact_message_recipient",
+        "verification_method": "confirm the message ID and recipient in the post-action messaging audit record",
+        "synthetic": true
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
       "fixture_id": "fixture-cloud-audit-context",
       "provider": "Google Cloud",
       "operation": "audit_log_lookup",
@@ -134,9 +187,9 @@
       "operation": "domain_lookup",
       "target": "deploy-review.example.invalid",
       "observed_at": "2026-09-18T16:00:00+00:00",
-      "evidence_status": "missing",
+      "evidence_status": "available",
       "modeled_latency_ms": 95,
-      "response": null,
+      "response": {"verdict": "malicious", "synthetic": true},
       "usage_units": 1,
       "cost_usd": null
     }

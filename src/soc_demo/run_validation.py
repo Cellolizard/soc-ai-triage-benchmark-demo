@@ -1,7 +1,11 @@
 """Reconcile saved metrics with their source run records."""
 
+import hashlib
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import fields
+from datetime import timezone
+from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
 from .actions import ActionExecutionResult, AuditEvent, AuthorizationDecision
@@ -17,6 +21,14 @@ from .approvals import (
     RoleGrant,
     check_role_approvals,
     validate_approval_records,
+)
+from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness
+from .approval_simulation import (
+    ApprovalResponseScript,
+    ApprovalSimulationPlan,
+    ApprovalSimulationResult,
+    ApprovalSimulationTrace,
+    simulate_pending_approvals,
 )
 from .decision_contracts import DecisionContract, DecisionQuestion, validate_evidence_references
 from .domain import (
@@ -48,12 +60,15 @@ from .domain import (
     ReviewResolution,
     RunMode,
     SchemaError,
+    to_json,
 )
 from .experiment import AnalystCostModel, AnalystRate, ExperimentInput, TriageResult
 from .failures import RunFailure
 from .human_tasks import (
-    HumanLaborRate, HumanTaskPhase, HumanTaskPhaseKind, HumanTaskRequest, HumanTaskResult,
-    HumanTaskScript, HumanTaskStatus, HumanTaskSubject,
+    HumanLaborRate, HumanTaskPhase, HumanTaskPhaseKind, HumanTaskReceipt,
+    HumanTaskRequest, HumanTaskResult, HumanTaskScript, HumanTaskStatus,
+    HumanTaskSubject,
+    _timestamp,
 )
 from .investigation import InvestigationConfig, InvestigationTrace, InvestigationTurn
 from .investigation_validation import restore_investigation_case
@@ -74,6 +89,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     _require_fields(TriageResult, triage)
     if action is not None:
         _require_fields(ActionExecutionResult, action)
+    triage_run = _record(ExperimentRun, triage["experiment_run"])
     run = _record(ExperimentRun, (action or triage)["experiment_run"])
     if action is not None:
         _validate_role_approvals(action, run)
@@ -82,6 +98,20 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     failure = _record(RunFailure, triage["failure"]) if triage["failure"] is not None else None
     spans = _records(StageSpan, triage["stage_spans"])
     cost = _record(CostBreakdown, triage["cost"])
+    approval_simulation = (
+        _record(ApprovalSimulationTrace, triage["approval_simulation"])
+        if triage.get("approval_simulation") is not None else None
+    )
+    analyst_cost_model = _record(AnalystCostModel, inputs["spec"]["analyst_cost_model"])
+    approval_stage_ids = _validate_approval_simulation(
+        approval_simulation,
+        triage,
+        triage_run,
+        spans,
+        cost,
+        inputs["spec"]["configuration"]["settings"],
+        analyst_cost_model,
+    )
     case = scenario.case
     investigation = triage.get("investigation")
     if investigation is not None:
@@ -89,7 +119,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             case, _record(ExperimentRun, triage["experiment_run"]),
             _record(InvestigationTrace, investigation),
             _record(InvestigationConfig, document["investigation_config"]), spans, cost,
-            _record(AnalystCostModel, inputs["spec"]["analyst_cost_model"]),
+            analyst_cost_model,
             schema_version=document["schema_version"],
             model_requests=triage["model_requests"],
             model_responses=triage["model_responses"],
@@ -101,8 +131,22 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
                 if inputs.get("decision_contract") is not None else None
             ),
             failure=triage["failure"],
+            approval_stage_ids=approval_stage_ids,
         )
     _validate_action_gate_evidence(run, case)
+    expected_task_stage_ids = set(approval_stage_ids)
+    if investigation is not None:
+        expected_task_stage_ids.update(
+            span.stage_id
+            for task in _records(HumanTaskResult, investigation["task_results"])
+            for span in task.stage_spans
+        )
+    recorded_task_stage_ids = {
+        span.stage_id for span in spans
+        if span.kind.startswith("human_task_") or span.stage_id.startswith("human-task-")
+    }
+    if recorded_task_stage_ids != expected_task_stage_ids:
+        raise SchemaError("saved human-task stages must belong to one recorded task trace")
     if inputs.get("decision_contract") is not None:
         contract = _record(DecisionContract, inputs["decision_contract"])
         for decision in run.decisions:
@@ -129,11 +173,160 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
         scenario_family=scenario.family.value,
         severity=scenario.severity.value,
         failure=failure,
+        approval_simulation=approval_simulation,
     )
     if metrics != calculate_run_metrics(trace):
         raise SchemaError("snapshot metrics do not match the source records")
     if any(span.end_offset_ms > metrics.total_latency_ms for span in spans):
         raise SchemaError("snapshot stage extends beyond the recorded run")
+
+
+def _validate_approval_simulation(
+    simulation, triage, run, spans, cost, settings, analyst_cost_model,
+):
+    """Reconcile recorded A3 work with its blocked route and accounting."""
+    if simulation is None:
+        return ()
+    if not isinstance(settings, Mapping):
+        raise SchemaError("approval simulation requires pinned configuration settings")
+    expected_plan_ref = settings.get("approval_simulation_plan_ref")
+    actual_plan_ref = hashlib.sha256(
+        to_json(simulation.plan).encode("utf-8"),
+    ).hexdigest()
+    if expected_plan_ref != actual_plan_ref:
+        raise SchemaError("approval simulation plan does not match the pinned configuration")
+    gates = tuple(gate for gate in run.action_gate_decisions if gate.gate_id == simulation.gate_id)
+    if len(gates) != 1:
+        raise SchemaError("approval simulation must identify one saved action gate")
+    gate = gates[0]
+    if gate.outcome is not ActionGateOutcome.BLOCKED or gate.approval_request is None:
+        raise SchemaError("approval simulation requires a blocked pending route")
+    if gate.approval_request.authority_class != "A3":
+        raise SchemaError("approval simulation must identify an A3 route")
+    if gate.proposal.proposal_id in {item.proposal_id for item in run.action_proposals}:
+        raise SchemaError("A3 candidate must remain outside actionable proposals")
+    replayed = simulate_pending_approvals(
+        run.run_id,
+        gate,
+        simulation.plan.policy,
+        simulation.plan.owner_bindings,
+        simulation.plan.scripts,
+        simulation.as_of,
+        run_started_at=run.started_at,
+    )
+    if replayed != simulation.result or replayed.in_flight_requirement_ids:
+        raise SchemaError("saved approval work does not match its pinned route scripts")
+
+    investigation = triage.get("investigation")
+    investigation_tasks = (
+        _records(HumanTaskResult, investigation["task_results"])
+        if investigation is not None else ()
+    )
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        minimum_base_cost = sum(
+            (Decimal(task.labor_cost_usd or "0") for task in investigation_tasks),
+            Decimal(0),
+        ) + sum(
+            (
+                analyst_cost_model.cost_for(
+                    request.analyst_tier, request.active_handling_time_ms,
+                )
+                for request in run.review_requests
+            ),
+            Decimal(0),
+        )
+    minimum_base_unknown_charges = sum(
+        task.unknown_charge_count for task in investigation_tasks
+    )
+    minimum_base_unknown_charges += sum(
+        attempt.cost_usd is None for attempt in run.enrichment_attempts
+    )
+    minimum_base_unknown_charges += _unknown_provider_charges(triage, settings)
+    if (
+        Decimal(simulation.base_analyst_cost_usd) < minimum_base_cost
+        or simulation.base_unknown_charge_count < minimum_base_unknown_charges
+    ):
+        raise SchemaError("approval baseline omits recorded investigation or review labor")
+
+    task_spans = tuple(
+        span for task in replayed.task_results for span in task.stage_spans
+    )
+    if simulation.base_stage_span_count + len(task_spans) != len(spans):
+        raise SchemaError("approval task stages do not match their recorded tasks")
+    if tuple(spans[simulation.base_stage_span_count:]) != task_spans:
+        raise SchemaError("approval task stages do not match the shared run timeline")
+    labor_costs = tuple(
+        Decimal(task.labor_cost_usd)
+        for task in replayed.task_results if task.labor_cost_usd is not None
+    )
+    unknown_charges = sum(task.unknown_charge_count for task in replayed.task_results)
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        expected_cost = Decimal(simulation.base_analyst_cost_usd) + sum(
+            labor_costs, Decimal(0),
+        )
+    if (
+        cost.analyst_cost_usd != format(expected_cost, "f")
+        or cost.unknown_charge_count
+        != simulation.base_unknown_charge_count + unknown_charges
+    ):
+        raise SchemaError("approval labor does not match the recorded run cost")
+    expected_ended_at = max(
+        (_timestamp(simulation.base_ended_at), *(
+            _timestamp(task.completed_at) for task in replayed.task_results
+        )),
+    ).astimezone(timezone.utc).isoformat()
+    if run.ended_at != expected_ended_at:
+        raise SchemaError("approval completion does not match the recorded run duration")
+    return tuple(span.stage_id for span in task_spans)
+
+
+def _unknown_provider_charges(triage, settings):
+    """Count provider requests whose recorded cost cannot be determined."""
+    live_settings = settings.get("live_provider")
+    mock_settings = settings.get("mock_provider_assumptions")
+    if isinstance(live_settings, Mapping):
+        rate_cards = {
+            "model": live_settings.get("llm_rate_card_usd_per_1k"),
+            "typesafe": live_settings.get("typesafe_rate_card_usd_per_1k"),
+        }
+    else:
+        mock_settings = mock_settings if isinstance(mock_settings, Mapping) else {}
+        rate_cards = {
+            "model": {
+                "input": mock_settings.get("model_input_cost_per_1k_usd"),
+                "output": mock_settings.get("model_output_cost_per_1k_usd"),
+            },
+            "typesafe": {
+                "input": mock_settings.get("typesafe_input_cost_per_1k_usd"),
+                "output": mock_settings.get("typesafe_output_cost_per_1k_usd"),
+            },
+        }
+    unknown = 0
+    for request_name, response_name, provider in (
+        ("model_requests", "model_responses", "model"),
+        ("typesafe_requests", "typesafe_responses", "typesafe"),
+    ):
+        responses = {
+            response.get("call_id"): response
+            for response in triage[response_name]
+        }
+        rates = rate_cards[provider]
+        rates_known = (
+            isinstance(rates, Mapping)
+            and rates.get("input") is not None
+            and rates.get("output") is not None
+        )
+        for request in triage[request_name]:
+            response = responses.get(request.get("call_id"))
+            usage = response.get("usage") if isinstance(response, Mapping) else None
+            if (
+                not rates_known
+                or not isinstance(usage, Mapping)
+                or usage.get("input_tokens") is None
+                or usage.get("output_tokens") is None
+            ):
+                unknown += 1
+    return unknown
 
 
 def _record(record_type, value):
@@ -149,7 +342,7 @@ def _require_fields(record_type, value):
     expected = {field.name for field in fields(record_type) if field.init}
     optional = {
         ExperimentInput: {"decision_contract"},
-        TriageResult: {"investigation"},
+        TriageResult: {"investigation", "approval_simulation"},
         InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
         InvestigationTrace: {"turns", "mcp_tool_executions"},
         McpToolExecution: {"model_call_id"},
@@ -255,6 +448,9 @@ _CONVERTERS = {
     },
     HumanTaskPhase: {"kind": HumanTaskPhaseKind},
     HumanTaskRequest: {"subject": lambda value: _record(HumanTaskSubject, value)},
+    HumanTaskReceipt: {
+        "request": lambda value: _record(HumanTaskRequest, value),
+    },
     HumanTaskResult: {
         "request": lambda value: _record(HumanTaskRequest, value),
         "script_ref": lambda value: _record(ArtifactRef, value),
@@ -262,6 +458,33 @@ _CONVERTERS = {
         "status": HumanTaskStatus,
         "stage_spans": lambda value: _records(StageSpan, value),
         "evidence_event": lambda value: _record(Event, value) if value is not None else None,
+    },
+    ApprovalResponseScript: {
+        "phases": lambda value: _records(HumanTaskPhase, value),
+        "labor_rate": lambda value: _record(HumanLaborRate, value),
+        "decision": lambda value: ReviewOutcome(value) if value is not None else None,
+    },
+    ApprovalSimulationPlan: {
+        "policy": lambda value: _record(RoleApprovalPolicy, value),
+        "owner_bindings": lambda value: _records(OwnerIdentityBinding, value),
+        "scripts": lambda value: _records(ApprovalResponseScript, value),
+    },
+    ApprovalSimulationResult: {
+        "readiness": lambda value: _record(RoutePlanReadiness, value),
+        "receipts": lambda value: _records(HumanTaskReceipt, value),
+        "task_results": lambda value: _records(HumanTaskResult, value),
+        "approval_records": lambda value: _records(ApprovalRecord, value),
+        "in_flight_requirement_ids": _tuple,
+    },
+    ApprovalSimulationTrace: {
+        "plan": lambda value: _record(ApprovalSimulationPlan, value),
+        "result": lambda value: _record(ApprovalSimulationResult, value),
+    },
+    RoutePlanReadiness: {
+        "plan": lambda value: _record(ApprovalPlan, value) if value is not None else None,
+        "owner_binding": lambda value: (
+            _record(OwnerIdentityBinding, value) if value is not None else None
+        ),
     },
     AnalystCostModel: {"rates": lambda value: _records(AnalystRate, value)},
     AnalystRate: {"tier": AnalystTier},

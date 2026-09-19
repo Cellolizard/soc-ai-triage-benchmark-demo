@@ -1,19 +1,20 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "profile_id": "frontier-bank-phishing-mock",
-  "version": "1",
-  "run_group": "frontier-phishing-mock-v1",
+  "version": "2",
+  "run_group": "frontier-phishing-mock-v2",
   "seed": 7,
   "trial_index": 0,
-  "workflow_version": "phishing-corpus-v1",
+  "workflow_version": "phishing-corpus-v2",
   "policy_version": "phishing-assessment-v3",
-  "configuration_version": "1",
-  "analyst_version": "scripted-analyst-v1",
+  "configuration_version": "2",
+  "analyst_version": "scripted-analyst-v2",
   "scenario_directory": "../../scenarios/frontier-bank/phishing",
   "sop_catalog": "../../sops/frontier-bank/requirements.json",
-  "mock_scripts": "../../mock_scripts/frontier-bank/phishing-v1.json",
+  "mock_scripts": "../../mock_scripts/frontier-bank/phishing-v2.json",
+  "approval_simulation_scripts": "../../mock_scripts/frontier-bank/phishing-approval-v1.json",
   "payment_max_age_ms": 3600000,
-  "max_mcp_tool_calls": 3,
+  "max_mcp_tool_calls": 4,
   "policy_latency_ms": 10,
   "cache_latency_ms": 5,
   "provider_calls": {
@@ -64,7 +65,7 @@
       "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
     },
     "frontier-phishing-cloud-privileged-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
+      "phishing-assessment-review-tier_2": {"outcome": "completed", "response": "malicious"},
       "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
     },
     "frontier-phishing-undetermined-001": {

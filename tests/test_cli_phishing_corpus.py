@@ -18,7 +18,7 @@ from soc_demo.typesafe import TypeSafeClientConfig
 
 
 ROOT = Path(__file__).parents[1]
-PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v1.json"
+PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v2.json"
 
 
 class PhishingCorpusCliTest(unittest.TestCase):

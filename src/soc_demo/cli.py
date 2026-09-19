@@ -52,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     corpus.add_argument(
         "--profile", type=Path,
-        default=Path("profiles/frontier-bank/phishing-mock-v1.json"),
+        default=Path("profiles/frontier-bank/phishing-mock-v2.json"),
     )
     corpus.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     corpus.add_argument("--mode", choices=(RunMode.MOCK.value, RunMode.LIVE.value),

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from .api_typesafe import TypeSafePolicyContext
 from .decision_contracts import DecisionContract
-from .domain import AnalystTier
+from .domain import AnalystTier, DecisionRecord, EntityType, EvidenceRef
 from .errors import WorkflowError
 from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .phishing_assessment import PHISHING_REVIEW_EVIDENCE
@@ -19,7 +19,7 @@ PHISHING_TYPESAFE_POLICY_VERSION = "phishing-typesafe-assessment-v1"
 
 
 class PhishingTypeSafeAssessmentPolicy:
-    """Add the phishing Tier 2 review required for unresolved findings."""
+    """Add message evidence references and review unresolved TypeSafe findings."""
 
     version = PHISHING_TYPESAFE_POLICY_VERSION
 
@@ -65,16 +65,18 @@ class PhishingTypeSafeAssessmentPolicy:
 
         Returns:
             A normalized assessment with an optional SOP-linked review request.
+            Malicious message findings include linked message and reputation records.
 
         Raises:
             WorkflowError: The TypeSafe context or answers are invalid.
         """
         assessment = self.assessment_policy.evaluate(context)
+        decision = _bind_message_assessment_evidence(assessment.decision, context)
         question_by_id = {
             question.question_id: question for question in self.contract.questions
         }
         unresolved = tuple(
-            judgment for judgment in assessment.decision.judgments
+            judgment for judgment in decision.judgments
             if judgment.value in {
                 question_by_id[judgment.question_id].uncertain_value,
                 "suspected",
@@ -95,7 +97,7 @@ class PhishingTypeSafeAssessmentPolicy:
                 requirement_refs=(self.review_requirement,),
             ),)
         decision = replace(
-            assessment.decision,
+            decision,
             abstained=bool(unresolved),
             escalated=bool(unresolved),
         )
@@ -106,3 +108,55 @@ class PhishingTypeSafeAssessmentPolicy:
             matched_rule_ids=assessment.matched_rule_ids,
             sop_requirement_refs=(self.review_requirement,),
         )
+
+
+def _bind_message_assessment_evidence(
+    decision: DecisionRecord,
+    context: TypeSafePolicyContext,
+) -> DecisionRecord:
+    """Bind malicious message findings to their related case and reputation records."""
+    judgments = []
+    for judgment in decision.judgments:
+        if judgment.question_id != "message_assessment" or judgment.value != "malicious":
+            judgments.append(judgment)
+            continue
+        refs = list(judgment.evidence_refs)
+        for event in context.case.events:
+            if event.event_type != "message_received":
+                continue
+            message_id = event.payload.get("message_id")
+            recipient = event.payload.get("recipient")
+            if not _identifier(message_id) or not _identifier(recipient):
+                continue
+            refs.append(EvidenceRef("event", event.event_id))
+            related_targets = {
+                entity.normalized_value
+                for alert in context.case.alerts
+                if alert.source_namespace == event.source_namespace
+                and event.event_id in alert.event_ids
+                for entity in context.case.entities
+                if entity.source_namespace == alert.source_namespace
+                and entity.entity_id in alert.entity_ids
+                and entity.entity_type in {EntityType.URL, EntityType.FILE_HASH}
+            }
+            refs.extend(
+                EvidenceRef("enrichment", attempt.attempt_id)
+                for attempt in context.evidence_by_step.values()
+                if attempt.target in related_targets
+                and attempt.provider in {"Google Threat Intelligence", "VirusTotal"}
+                and attempt.operation in {"url_lookup", "domain_lookup", "file_hash_lookup"}
+            )
+        judgments.append(replace(
+            judgment, evidence_refs=tuple(dict.fromkeys(refs)),
+        ))
+    references = tuple(dict.fromkeys(
+        (*decision.evidence_refs,
+         *(ref for judgment in judgments for ref in judgment.evidence_refs))
+    ))
+    return replace(decision, judgments=tuple(judgments), evidence_refs=references)
+
+
+def _identifier(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and not any(
+        character.isspace() for character in value
+    )

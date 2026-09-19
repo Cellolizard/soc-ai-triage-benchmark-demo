@@ -7,6 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
+from soc_demo.approval_profile import load_approval_simulation_plans
 from soc_demo.corpus_configuration import CorpusRunFactory
 from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, TypeSafePlacement, to_dict
 from soc_demo.experiment import ReviewStep, ScriptedResolution
@@ -150,7 +151,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
             scenario_ids=("frontier-phishing-bec-pending-001",)
         )[0]
         scripts = load_phishing_mock_scripts(
-            ROOT / "mock_scripts/frontier-bank/phishing-v1.json"
+            ROOT / "mock_scripts/frontier-bank/phishing-v2.json"
         )
         clients = PhishingMockClientFactory(
             scripts, model_latency_ms=5, typesafe_latency_ms=5,
@@ -178,7 +179,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
         ),))
         entries = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries
         scripts = load_phishing_mock_scripts(
-            ROOT / "mock_scripts/frontier-bank/phishing-v1.json"
+            ROOT / "mock_scripts/frontier-bank/phishing-v2.json"
         )
         self.assertEqual(set(scripts), {entry.scenario.scenario_id for entry in entries})
         clients = PhishingMockClientFactory(
@@ -189,7 +190,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
             catalog=catalog, model_client_for=clients.model_for,
             typesafe_client_for=clients.typesafe_for,
             review_step=ReviewStep(AnalystTier.TIER_2, 100, 144_000),
-            payment_max_age_ms=3_600_000, max_mcp_tool_calls=3,
+            payment_max_age_ms=3_600_000, max_mcp_tool_calls=4,
             llm_cost_model=LlmCostModel("1", "2"),
             typesafe_cost_model=TypeSafeCostModel("1", "2"),
         )
@@ -225,7 +226,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
         self.assertEqual(finding("frontier-phishing-multibranch-001", ExperimentArm.LLM_ONLY,
                                  "message_assessment").value, "undetermined")
         self.assertEqual(finding("frontier-phishing-cloud-privileged-001", ExperimentArm.API_LLM,
-                                 "privileged_access_exposure").value, "unknown")
+                                 "privileged_access_exposure").value, "confirmed")
         self.assertEqual(finding("frontier-phishing-undetermined-001", ExperimentArm.LLM_ONLY,
                                  "message_assessment").value, "undetermined")
         for run in runs:
@@ -285,6 +286,36 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
         self.assertEqual(len(by_case_arm[("frontier-phishing-legitimate-001",
                                           ExperimentArm.API_LLM_TYPESAFE)]
                              .triage_result.experiment_run.review_requests), 0)
+
+    def test_approval_simulation_is_skipped_when_no_a3_candidate_exists(self):
+        entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").select(
+            scenario_ids=("frontier-phishing-cloud-privileged-001",)
+        )[0]
+        catalog = SopBundleCatalog((load_sop_markdown_bundle_file(
+            ROOT / "sops/frontier-bank/requirements.json"
+        ),))
+        plan = load_approval_simulation_plans(
+            ROOT / "mock_scripts/frontier-bank/phishing-approval-v1.json"
+        )[entry.scenario.scenario_id]
+        assembly = PhishingCorpusAssembly(
+            catalog=catalog,
+            model_client_for=lambda _: ConservativeModel(),
+            typesafe_client_for=lambda _: ConservativeTypeSafe(),
+            review_step=ReviewStep(AnalystTier.TIER_2, 100, 144_000),
+            payment_max_age_ms=3_600_000,
+            max_mcp_tool_calls=4,
+            llm_cost_model=LlmCostModel("1", "2"),
+            typesafe_cost_model=TypeSafeCostModel("1", "2"),
+            approval_simulations={entry.scenario.scenario_id: plan},
+        )
+
+        runs = assembly.run((entry,), make_factories((entry,)))
+
+        self.assertEqual(len(runs), len(ExperimentArm))
+        for run in runs:
+            self.assertIsNone(run.triage_result.failure)
+            self.assertIsNone(run.triage_result.approval_simulation)
+            self.assertEqual(run.triage_result.experiment_run.action_gate_decisions, ())
 
     def test_all_cases_run_through_five_arms_without_ground_truth_in_provider_context(self):
         catalog = SopBundleCatalog((load_sop_markdown_bundle_file(

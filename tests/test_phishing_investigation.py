@@ -42,7 +42,11 @@ EXPECTED_INVESTIGATION = {
     },
     "frontier-phishing-undetermined-001": set(),
     "frontier-phishing-multibranch-001": {("payment_lookup", "payment-multi-001")},
-    "frontier-phishing-cloud-privileged-001": {("audit_log_lookup", "user-cloud-001")},
+    "frontier-phishing-cloud-privileged-001": {
+        ("audit_log_lookup", "user-cloud-001"),
+        ("mailbox_profile_lookup", "user-cloud-001"),
+        ("message_containment_scope_lookup", "message-cloud-001"),
+    },
 }
 
 
@@ -142,8 +146,14 @@ class PhishingInvestigationTest(unittest.TestCase):
                         })
                         self.assertEqual(attempt.response["business_function"],
                                          "ordinary_workforce")
-                        self.assertEqual(attempt.response["privilege_status"],
-                                         "not_privileged")
+                        expected_privilege = (
+                            "privileged"
+                            if scenario.scenario_id == "frontier-phishing-cloud-privileged-001"
+                            else "not_privileged"
+                        )
+                        self.assertEqual(
+                            attempt.response["privilege_status"], expected_privilege,
+                        )
                         self.assertIsInstance(attempt.response["handling_restrictions"], list)
                         self.assertTrue(attempt.response["accountable_owner_id"])
                         self.assertTrue(attempt.response["record_id"])

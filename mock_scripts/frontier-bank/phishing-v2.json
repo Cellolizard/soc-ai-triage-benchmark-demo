@@ -1,5 +1,5 @@
 {
-  "version": "phishing-mock-v1",
+  "version": "phishing-mock-v2",
   "cases": {
     "frontier-phishing-bec-pending-001": {
       "tools": [
@@ -147,23 +147,65 @@
     "frontier-phishing-cloud-privileged-001": {
       "tools": [
         {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
-        {"name": "lookup_cloud_activity", "target": "user-cloud-001"}
+        {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
+        {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
+        {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
       ],
       "llm_only": {
         "message_assessment": {
           "value": "malicious",
           "events": ["event-cloud-message"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"}]
+          "lookups": [
+            {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
+            {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
+            {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
+            {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
+          ]
+        },
+        "credential_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-message", "event-cloud-api-use"]
+        },
+        "application_access_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-consent", "event-cloud-api-use"]
+        },
+        "payload_execution": {"value": "not_observed", "events": ["event-cloud-message"]},
+        "financial_exposure": {"value": "not_observed"},
+        "instruction_verification": {"value": "not_applicable"},
+        "privileged_access_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-api-use"]
         }
       },
       "api": {
         "message_assessment": {
           "value": "malicious",
           "events": ["event-cloud-message"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"}]
+          "lookups": [
+            {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
+            {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
+            {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
+            {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
+          ]
+        },
+        "credential_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-message", "event-cloud-api-use"]
+        },
+        "application_access_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-consent", "event-cloud-api-use"]
+        },
+        "payload_execution": {"value": "not_observed", "events": ["event-cloud-message"]},
+        "financial_exposure": {"value": "not_observed"},
+        "instruction_verification": {"value": "not_applicable"},
+        "privileged_access_exposure": {
+          "value": "confirmed",
+          "events": ["event-cloud-api-use"]
         }
       },
-      "sop_check": "unknown"
+      "sop_check": "supported"
     },
     "frontier-phishing-undetermined-001": {
       "tools": [

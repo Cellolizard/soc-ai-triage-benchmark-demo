@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "scenarios": {
+    "frontier-phishing-cloud-privileged-001": {
+      "policy": {
+        "version": "frontier-cloud-mail-a3-policy-v1",
+        "principals": [
+          {
+            "principal_id": "phishing-response-planner-v1",
+            "human": false,
+            "person_id": null,
+            "grants": []
+          },
+          {
+            "principal_id": "frontier-security-incident-lead-003",
+            "human": true,
+            "person_id": "frontier-person-incident-lead-003",
+            "grants": [
+              {"role": "incident_lead_tier_3", "scope": "cloud-message-quarantine-exact-001"}
+            ]
+          },
+          {
+            "principal_id": "frontier-cloud-service-owner-001",
+            "human": true,
+            "person_id": "frontier-person-cloud-owner-001",
+            "grants": [
+              {"role": "service_owner", "scope": "cloud-message-quarantine-exact-001"}
+            ]
+          }
+        ],
+        "scopes": [
+          {
+            "scope_id": "cloud-message-quarantine-exact-001",
+            "action_targets": [
+              {"action_name": "quarantine_message", "target": "message-cloud-001"}
+            ]
+          }
+        ],
+        "plans": [
+          {
+            "proposal_id": "proposal-quarantine-message-bfa902ad6ef3152171e2",
+            "requester_id": "phishing-response-planner-v1",
+            "requirements": [
+              {
+                "requirement_id": "cloud-incident-lead-approval",
+                "authority": {
+                  "role": "incident_lead_tier_3",
+                  "scope": "cloud-message-quarantine-exact-001"
+                }
+              },
+              {
+                "requirement_id": "cloud-service-owner-approval",
+                "authority": {
+                  "role": "service_owner",
+                  "scope": "cloud-message-quarantine-exact-001"
+                }
+              }
+            ],
+            "independent": true,
+            "distinct_approvers": true
+          }
+        ]
+      },
+      "owner_bindings": [
+        {
+          "source_owner_id": "cloud-platform-owner-001",
+          "principal_id": "frontier-cloud-service-owner-001",
+          "record_id": "owner-directory-binding-record-cloud-001"
+        }
+      ],
+      "responses": [
+        {
+          "script_id": "cloud-incident-lead-approval-v1",
+          "version": "1",
+          "requirement_id": "cloud-incident-lead-approval",
+          "approver_id": "frontier-security-incident-lead-003",
+          "request_offset_ms": 0,
+          "timeout_ms": 3600000,
+          "phases": [
+            {"kind": "human_task_queue", "duration_ms": 900000},
+            {"kind": "human_task_handling", "duration_ms": 300000}
+          ],
+          "labor_rate": {
+            "role": "incident_lead_tier_3",
+            "annual_loaded_cost_usd": "208000",
+            "annual_workable_hours": "2080"
+          },
+          "decision": "approved",
+          "valid_for_ms": 86400000,
+          "reason": "Approved exact-message containment after reviewing the case and preservation scope."
+        },
+        {
+          "script_id": "cloud-service-owner-approval-v1",
+          "version": "1",
+          "requirement_id": "cloud-service-owner-approval",
+          "approver_id": "frontier-cloud-service-owner-001",
+          "request_offset_ms": 0,
+          "timeout_ms": 3600000,
+          "phases": [
+            {"kind": "human_task_queue", "duration_ms": 1800000},
+            {"kind": "human_task_handling", "duration_ms": 300000}
+          ],
+          "labor_rate": {
+            "role": "service_owner",
+            "annual_loaded_cost_usd": "180000",
+            "annual_workable_hours": "2080"
+          },
+          "decision": "approved",
+          "valid_for_ms": 86400000,
+          "reason": "Approved the exact mailbox action within the production service owner's authority."
+        }
+      ]
+    }
+  }
+}

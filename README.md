@@ -67,11 +67,15 @@ PYTHONPATH=src python3 -m soc_demo phishing-corpus
 ```
 
 The command saves one snapshot per case and arm, then prints paired comparisons.
-The versioned profile in `profiles/frontier-bank/phishing-mock-v1.json` pins
+The versioned profile in `profiles/frontier-bank/phishing-mock-v2.json` pins
 scripted responses, model usage, prices, analyst rates, review timing, and trial
 controls. These values are synthetic assumptions; revise and version the profile
 before interpreting results. Mock mode is the default and does not read provider
 credentials.
+
+The privileged cloud case records a timed Tier 3 and service-owner approval
+simulation. Both decisions remain auditable, and quarantine remains blocked
+pending a separate release check.
 
 Live mode sends only the selected decision-model requests. Enrichment and MCP calls
 remain mocked, and response actions are never executed. A live run requires one or
@@ -80,7 +84,7 @@ provider-call upper bound. API-only runs make no provider requests. Example:
 
 ```sh
 soc-demo phishing-corpus --mode live --confirm-live-provider-calls \
-  --profile profiles/frontier-bank/phishing-mock-v1.json \
+  --profile profiles/frontier-bank/phishing-mock-v2.json \
   --database data/live.sqlite3 --run-group credential-live-001 \
   --scenario frontier-phishing-credential-001 --arm api_llm \
   --max-provider-calls 1
