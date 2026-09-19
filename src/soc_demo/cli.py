@@ -12,8 +12,11 @@ from pathlib import Path
 
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
 from .bec_replay import bec_replay_report, run_bec_replay
+from .comparison import compare_runs
+from .comparison_records import ComparisonPair
 from .demo import DEMO_VERSION, run_demo
-from .domain import SchemaError, to_dict
+from .domain import ExperimentArm, SchemaError, to_dict
+from .phishing_profile import load_phishing_experiment_profile
 from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
 from .sqlite_runs import SqliteRunStore
@@ -42,6 +45,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--database", type=Path,
         help="Save the investigation to this SQLite file (default: report only)",
     )
+    corpus = commands.add_parser(
+        "phishing-corpus", help="Run selected phishing cases through all five mock arms",
+    )
+    corpus.add_argument(
+        "--profile", type=Path,
+        default=Path("profiles/frontier-bank/phishing-mock-v1.json"),
+    )
+    corpus.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
+    corpus.add_argument(
+        "--scenario", action="append", dest="scenario_ids",
+        help="Scenario ID to run; repeat to select multiple cases (default: all)",
+    )
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     dashboard.add_argument("--port", type=int, default=8501)
@@ -64,6 +79,46 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report.update(saved=True, database=str(args.database),
                               snapshot_hash=snapshot.content_hash)
             exit_code = int(run.triage_result.failure is not None)
+        elif args.command == "phishing-corpus":
+            profile = load_phishing_experiment_profile(args.profile)
+            runs = profile.run(scenario_ids=args.scenario_ids)
+            snapshots = tuple(capture_run(
+                run.experiment_input,
+                run.triage_result,
+                investigation_config=run.investigation_config,
+            ) for run in runs)
+            run_ids_by_scenario = {}
+            for snapshot in snapshots:
+                scenario_id = snapshot.summary.scenario_id
+                run_ids_by_scenario.setdefault(scenario_id, {})[
+                    snapshot.summary.arm
+                ] = snapshot.summary.run_id
+            pairs = tuple(
+                ComparisonPair(
+                    scenario_id,
+                    tuple(run_ids_by_scenario[scenario_id][arm] for arm in ExperimentArm),
+                )
+                for scenario_id in sorted(run_ids_by_scenario)
+            )
+            with SqliteRunStore(args.database) as store:
+                store.save_many(snapshots)
+                comparison = compare_runs(
+                    store, pairs, baseline_arm=ExperimentArm.API_ONLY,
+                )
+            report = {
+                "profile_id": profile.profile_id,
+                "profile_version": profile.version,
+                "run_group": next(iter(profile.factories.values())).run_group,
+                "scenario_count": len(run_ids_by_scenario),
+                "run_count": len(snapshots),
+                "saved": True,
+                "database": str(args.database),
+                "snapshot_hashes": {
+                    snapshot.summary.run_id: snapshot.content_hash for snapshot in snapshots
+                },
+                "comparison": to_dict(comparison),
+            }
+            exit_code = int(any(run.triage_result.failure is not None for run in runs))
         else:
             with SqliteRunStore(args.database) as store:
                 demo_report = run_demo(store, run_group=args.run_group)

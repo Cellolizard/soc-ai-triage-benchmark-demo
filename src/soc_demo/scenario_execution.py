@@ -35,6 +35,7 @@ class CorpusRun:
     entry: ScenarioCorpusEntry
     experiment_input: ExperimentInput
     triage_result: TriageResult
+    investigation_config: InvestigationConfig | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry, ScenarioCorpusEntry):
@@ -47,6 +48,17 @@ class CorpusRun:
             raise WorkflowError("experiment_input does not match the corpus entry")
         if self.triage_result.experiment_run.run_id != self.experiment_input.spec.run_id:
             raise WorkflowError("triage_result does not match experiment_input")
+        if self.triage_result.investigation is not None and self.investigation_config is None:
+            raise WorkflowError("investigation_config is required for investigation traces")
+        if self.investigation_config is not None:
+            if not isinstance(self.investigation_config, InvestigationConfig):
+                raise WorkflowError("investigation_config must be an InvestigationConfig value")
+            if (
+                self.triage_result.investigation is None
+                or self.investigation_config.reference
+                != self.triage_result.investigation.configuration_ref
+            ):
+                raise WorkflowError("investigation_config does not match triage_result")
 
 
 @dataclass(slots=True)
@@ -115,7 +127,7 @@ class CorpusExperimentRunner:
             result = self.experiment_runner.run(
                 experiment_input, component, analyst, investigation=investigation,
             )
-            runs.append(CorpusRun(entry, experiment_input, result))
+            runs.append(CorpusRun(entry, experiment_input, result, investigation))
         return tuple(runs)
 
     def _attach_sop_bundle(

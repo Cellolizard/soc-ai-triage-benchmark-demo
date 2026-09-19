@@ -56,6 +56,22 @@ The JSON report and saved configurations record illustrative cost and timing
 assumptions. Results validate the workflow wiring; they do not measure accuracy,
 SOP compliance, regulatory compliance, or real-world provider performance.
 
+## Run the phishing corpus
+
+Run all eight synthetic phishing cases through the five mock arms, or select cases
+with repeated `--scenario` flags:
+
+```sh
+PYTHONPATH=src python3 -m soc_demo phishing-corpus
+```
+
+The command saves one snapshot per case and arm, then prints paired comparisons.
+The versioned profile in `profiles/frontier-bank/phishing-mock-v1.json` pins
+scripted responses, model usage, prices, analyst rates, review timing, and trial
+controls. These values are synthetic assumptions; revise and version the profile
+before interpreting results. The command always uses mocks and does not read
+provider credentials.
+
 To select a database or a run ID prefix, use:
 
 ```sh

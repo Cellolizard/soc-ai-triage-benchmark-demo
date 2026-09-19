@@ -42,6 +42,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             if run.experiment_input.spec.configuration.arm is ExperimentArm.LLM_ONLY
         )
         self.assertTrue(llm_only.triage_result.investigation.mcp_tool_executions)
+        self.assertTrue(llm_only.investigation_config.mcp_tool_definitions)
 
     def test_profile_rejects_unknown_scenario_ids_before_running(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)
