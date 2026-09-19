@@ -101,7 +101,7 @@ class LlmOnlyTest(unittest.TestCase):
             {
                 "llm-decision": ModelResponse(
                     call_id="llm-decision",
-                    response_id="response-1",
+                    response_id=None,
                     provider="google",
                     model="gemini-test",
                     status=ModelResponseStatus.REQUIRES_ACTION,
@@ -120,7 +120,7 @@ class LlmOnlyTest(unittest.TestCase):
                 ),
                 "llm-decision-round-1": ModelResponse(
                     call_id="llm-decision-round-1",
-                    response_id="response-2",
+                    response_id=None,
                     provider="google",
                     model="gemini-test",
                     status=ModelResponseStatus.COMPLETED,
@@ -163,6 +163,7 @@ class LlmOnlyTest(unittest.TestCase):
 
         first_request, second_request = client.calls
         self.assertEqual(set(first_request.input), {"case", "tool_results"})
+        self.assertEqual(second_request.input["previous_call_id"], "llm-decision")
         self.assertEqual(first_request.input["tool_results"], [])
         self.assertEqual(
             second_request.input["tool_results"][0]["output"]["evidence_status"],

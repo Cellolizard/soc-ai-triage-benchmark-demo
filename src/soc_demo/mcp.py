@@ -92,7 +92,7 @@ class McpToolResult:
 class McpToolExecution:
     """Link a model-requested call to its normalized result and timeline."""
 
-    response_id: str
+    response_id: str | None
     turn_index: int
     call_ordinal: int
     start_offset_ms: int
@@ -103,9 +103,15 @@ class McpToolExecution:
     attempt_id: str | None = None
     error_code: str | None = None
     released_to_model: bool = False
+    model_call_id: str | None = None
 
     def __post_init__(self) -> None:
-        _require_identifier(self.response_id, "response_id")
+        if self.response_id is not None:
+            _require_identifier(self.response_id, "response_id")
+        if self.model_call_id is not None:
+            _require_identifier(self.model_call_id, "model_call_id")
+        if self.response_id is None and self.model_call_id is None:
+            raise McpError("MCP execution requires a model call or response ID")
         for name in ("turn_index", "call_ordinal", "start_offset_ms", "end_offset_ms"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:

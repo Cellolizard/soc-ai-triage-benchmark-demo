@@ -143,6 +143,7 @@ class InvestigationContext:
         mcp_tool_definitions: Tool capabilities configured for this run.
         mcp_tool_results: Completed MCP results from earlier turns.
         previous_model_response_id: Response ID associated with those tool calls.
+        previous_model_call_id: Local request ID associated with those tool calls.
 
     The context does not expose the source scenario, task scripts, fixtures, or
     enrichment service. The case includes only evidence available at this turn.
@@ -161,6 +162,7 @@ class InvestigationContext:
     mcp_tool_definitions: tuple[McpToolDefinition, ...] = ()
     mcp_tool_results: tuple[McpToolResult, ...] = ()
     previous_model_response_id: str | None = None
+    previous_model_call_id: str | None = None
 
 
 class ResumableDecisionComponent(Protocol):

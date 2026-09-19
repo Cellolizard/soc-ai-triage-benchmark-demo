@@ -90,6 +90,7 @@ class LlmOnlyInvestigationComponent:
         self._pending_calls = ()
         self._completed_call_ids = ()
         self._response_id = None
+        self._model_call_id = None
         self._seen_call_ids: set[str] = set()
         self._finished = False
 
@@ -117,8 +118,8 @@ class LlmOnlyInvestigationComponent:
         model_input["tool_results"] = [
             result.as_model_input() for result in context.mcp_tool_results
         ]
-        if context.previous_model_response_id is not None:
-            model_input["previous_response_id"] = context.previous_model_response_id
+        if context.previous_model_call_id is not None:
+            model_input["previous_call_id"] = context.previous_model_call_id
         request = ModelRequest(
             run_id=context.run_id,
             call_id=call_id,
@@ -171,6 +172,7 @@ class LlmOnlyInvestigationComponent:
             self._seen_call_ids.update(item.call_id for item in response.tool_calls)
             self._pending_calls = response.tool_calls
             self._response_id = response.response_id
+            self._model_call_id = response.call_id
             return DecisionResult(
                 decision=None, mcp_tool_calls=response.tool_calls, **common,
             )
@@ -233,6 +235,8 @@ class LlmOnlyInvestigationComponent:
             raise WorkflowError("resumed MCP results do not match the issued calls")
         if context.previous_model_response_id != self._response_id:
             raise WorkflowError("resumed model response does not match the issued MCP calls")
+        if context.previous_model_call_id != self._model_call_id:
+            raise WorkflowError("resumed model call does not match the issued MCP calls")
         if tuple(result.enrichment_attempt for result in context.mcp_tool_results) != (
             context.enrichment_attempts
         ):

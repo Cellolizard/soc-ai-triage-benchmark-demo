@@ -86,6 +86,9 @@ class GeminiInteractionClient:
     config: GeminiClientConfig
     transport: JsonTransport = field(default_factory=UrllibJsonTransport)
     provider: str = "google"
+    _history_by_call: dict[tuple[str, str], tuple[dict[str, Any], ...]] = field(
+        default_factory=dict, init=False, repr=False,
+    )
     _history_by_response: dict[tuple[str, str], tuple[dict[str, Any], ...]] = field(
         default_factory=dict, init=False, repr=False,
     )
@@ -122,13 +125,18 @@ class GeminiInteractionClient:
             history = tuple(payload["input"]) + tuple(
                 dict(step) for step in steps if isinstance(step, Mapping)
             )
-            self._history_by_response[(request.run_id, normalized.response_id)] = history
+            self._history_by_call[(request.run_id, request.call_id)] = history
+            if normalized.response_id is not None:
+                self._history_by_response[(request.run_id, normalized.response_id)] = history
         return normalized
 
     def _history_for_request(self, request: ModelRequest) -> tuple[dict[str, Any], ...]:
         state = request.input
-        previous_id = state.get("previous_response_id") if isinstance(state, Mapping) else None
-        if previous_id is None:
+        previous_call_id = state.get("previous_call_id") if isinstance(state, Mapping) else None
+        previous_response_id = (
+            state.get("previous_response_id") if isinstance(state, Mapping) else None
+        )
+        if previous_call_id is None and previous_response_id is None:
             content = state if isinstance(state, str) else json.dumps(
                 state, sort_keys=True, ensure_ascii=True, allow_nan=False,
             )
@@ -136,11 +144,35 @@ class GeminiInteractionClient:
                 "type": "user_input",
                 "content": [{"type": "text", "text": content}],
             },)
-        if not isinstance(previous_id, str) or not previous_id:
+        if previous_call_id is not None and (
+            not isinstance(previous_call_id, str) or not previous_call_id
+        ):
+            raise ModelError("previous_call_id must be a non-empty string")
+        if previous_response_id is not None and (
+            not isinstance(previous_response_id, str) or not previous_response_id
+        ):
             raise ModelError("previous_response_id must be a non-empty string")
-        prior = self._history_by_response.get((request.run_id, previous_id))
+        prior_by_call = (
+            self._history_by_call.get((request.run_id, previous_call_id))
+            if previous_call_id is not None else None
+        )
+        prior_by_response = (
+            self._history_by_response.get((request.run_id, previous_response_id))
+            if previous_response_id is not None else None
+        )
+        if (
+            previous_call_id is not None and prior_by_call is None
+            or previous_response_id is not None and prior_by_response is None
+        ):
+            raise ModelError("Gemini stateless history is unavailable for this call")
+        if (
+            prior_by_call is not None and prior_by_response is not None
+            and prior_by_call != prior_by_response
+        ):
+            raise ModelError("Gemini continuation identifiers reference different history")
+        prior = prior_by_call or prior_by_response
         if prior is None:
-            raise ModelError("Gemini stateless history is unavailable for this response")
+            raise ModelError("Gemini stateless history is unavailable for this call")
         history = list(prior)
         completed_ids = {
             step.get("call_id") for step in history
@@ -214,8 +246,8 @@ def _normalize_gemini_response(
     response_id = body.get("id")
     model = body.get("model", request.model)
     status = body.get("status")
-    if not isinstance(response_id, str) or not response_id:
-        raise ModelError("Gemini response is missing id")
+    if response_id is not None and (not isinstance(response_id, str) or not response_id):
+        raise ModelError("Gemini response id must be a non-empty string when present")
     if not isinstance(model, str) or not model:
         raise ModelError("Gemini response is missing model")
     try:

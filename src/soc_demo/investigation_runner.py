@@ -82,6 +82,7 @@ def run_investigation(
     turns: list[InvestigationTurn] = []
     mcp_call_ids: set[str] = set()
     previous_model_response_id = None
+    previous_model_call_id = None
     offsets = []
     elapsed_ms = 0
     version = "unversioned-component"
@@ -143,6 +144,7 @@ def run_investigation(
             mcp_tool_definitions=configuration.mcp_tool_definitions,
             mcp_tool_results=tuple(mcp_tool_results),
             previous_model_response_id=previous_model_response_id,
+            previous_model_call_id=previous_model_call_id,
         )
         offsets.append(elapsed_ms)
         try:
@@ -171,7 +173,9 @@ def run_investigation(
                 return fail("mcp_tool_limit", WorkflowError(), case)
             if len(set(call_ids)) != len(call_ids) or mcp_call_ids.intersection(call_ids):
                 return fail("mcp_tool_call_reused", WorkflowError(), case)
-            previous_model_response_id = step.model_responses[-1].response_id
+            issuing_response = step.model_responses[-1]
+            previous_model_response_id = issuing_response.response_id
+            previous_model_call_id = issuing_response.call_id
             execution_start = len(mcp_tool_executions)
             for call_ordinal, tool_call in enumerate(step.mcp_tool_calls):
                 call_start = elapsed_ms
@@ -191,6 +195,7 @@ def run_investigation(
                         previous_model_response_id, active_turn_index, call_ordinal,
                         call_start, call_start, tool_call, McpToolExecutionStatus.FAILED,
                         error_code="tool_execution_failed",
+                        model_call_id=previous_model_call_id,
                     ))
                     return fail("mcp_tool_error", error, case)
                 mcp_call_ids.add(tool_call.call_id)
@@ -212,6 +217,7 @@ def run_investigation(
                     previous_model_response_id, active_turn_index, call_ordinal,
                     call_start, elapsed_ms, tool_call, McpToolExecutionStatus.COMPLETED,
                     output=result.output, attempt_id=attempt.attempt_id,
+                    model_call_id=previous_model_call_id,
                 ))
                 if _source_time(attempt.observed_at) > _source_time(
                     _timestamp_at(spec.started_at, elapsed_ms)

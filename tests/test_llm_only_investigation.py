@@ -61,12 +61,16 @@ class ToolThenDecisionClient:
 
     version = "scripted-llm-investigation-v1"
 
-    def __init__(self, *, calls=None, extra_arguments=None, final_evidence_ref=None):
+    def __init__(
+        self, *, calls=None, extra_arguments=None, final_evidence_ref=None,
+        include_response_ids=True,
+    ):
         self.calls = calls or (
             ("lookup-1", "https://example.invalid/login"),
         )
         self.extra_arguments = extra_arguments or {}
         self.final_evidence_ref = final_evidence_ref
+        self.include_response_ids = include_response_ids
         self.requests = []
 
     def generate(self, request):
@@ -80,7 +84,7 @@ class ToolThenDecisionClient:
         if round_number == 0:
             response = ModelResponse(
                 call_id=request.call_id,
-                response_id=response_id,
+                response_id=response_id if self.include_response_ids else None,
                 provider=request.provider,
                 model=request.model,
                 status=ModelResponseStatus.REQUIRES_ACTION,
@@ -112,7 +116,7 @@ class ToolThenDecisionClient:
             }
             response = ModelResponse(
                 call_id=request.call_id,
-                response_id=response_id,
+                response_id=response_id if self.include_response_ids else None,
                 provider=request.provider,
                 model=request.model,
                 status=ModelResponseStatus.COMPLETED,
@@ -149,7 +153,7 @@ class LlmOnlyInvestigationTest(unittest.TestCase):
         self.assertEqual(first.input["tool_results"], [])
         self.assertNotIn("scenario", first.input)
         self.assertNotIn("enrichment_fixtures", first.input)
-        self.assertEqual(second.input["previous_response_id"], "response-1")
+        self.assertEqual(second.input["previous_call_id"], "llm-decision")
         self.assertEqual(
             second.input["tool_results"][0]["output"]["evidence_status"], "available",
         )
@@ -168,6 +172,32 @@ class LlmOnlyInvestigationTest(unittest.TestCase):
         ))
         snapshot = capture_run(experiment_input, result, investigation_config=configuration)
         self.assertEqual(snapshot.schema_version, 3)
+
+    def test_idless_model_turns_keep_mcp_links_and_snapshot_validation(self):
+        from soc_demo.llm_only_investigation import run_llm_only_investigation
+
+        experiment_input = make_llm_input()
+        configuration = investigation_config()
+        client = ToolThenDecisionClient(include_response_ids=False)
+        result = run_llm_only_investigation(
+            experiment_input, client, ScriptedAnalyst({}), configuration,
+        )
+
+        self.assertIsNone(result.failure)
+        self.assertEqual(client.requests[1].input["previous_call_id"], "llm-decision")
+        self.assertIsNone(result.model_responses[0].response_id)
+        execution = result.investigation.mcp_tool_executions[0]
+        self.assertEqual(execution.model_call_id, "llm-decision")
+        self.assertIsNone(execution.response_id)
+        snapshot = capture_run(
+            experiment_input, result, investigation_config=configuration,
+        )
+        saved = snapshot.to_dict()["triage_result"]
+        self.assertEqual(
+            saved["investigation"]["mcp_tool_executions"][0]["model_call_id"],
+            "llm-decision",
+        )
+        self.assertIsNone(saved["model_responses"][0]["response_id"])
 
     def test_decision_cannot_cite_an_event_outside_the_visible_case(self):
         from soc_demo.llm_only_investigation import run_llm_only_investigation

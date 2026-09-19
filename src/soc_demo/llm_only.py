@@ -247,7 +247,7 @@ def _model_input(
 ) -> dict[str, object]:
     value = deepcopy(base_input)
     if previous_response is not None:
-        value["previous_response_id"] = previous_response.response_id
+        value["previous_call_id"] = previous_response.call_id
     value["tool_results"] = [result.as_model_input() for result in tool_results]
     return value
 

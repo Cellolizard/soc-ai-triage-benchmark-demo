@@ -152,6 +152,7 @@ def _require_fields(record_type, value):
         TriageResult: {"investigation"},
         InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
         InvestigationTrace: {"turns", "mcp_tool_executions"},
+        McpToolExecution: {"model_call_id"},
         Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
         AuthorizationDecision: {"approval_record_ids"},

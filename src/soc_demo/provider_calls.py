@@ -80,16 +80,21 @@ def record_provider_call(
         duration_known = True
     trusted_response = response is not None and _matches_request(response, request)
     kind = "llm_call" if isinstance(request, ModelRequest) else "typesafe_call"
-    stage_id = (
-        f"{request.call_id}-{response.response_id}"
-        if trusted_response else f"{request.call_id}-failed"
-    )
+    if trusted_response:
+        stage_id = f"{request.call_id}-{response.response_id or 'local'}"
+        record_ids = (
+            (response.response_id,) if response.response_id is not None
+            else (response.call_id,)
+        )
+    else:
+        stage_id = f"{request.call_id}-failed"
+        record_ids = (request.call_id,)
     span = StageSpan(
         stage_id=stage_id,
         kind=kind,
         start_offset_ms=start_offset_ms,
         duration_ms=duration_ms,
-        record_ids=(response.response_id,) if response else (request.call_id,),
+        record_ids=record_ids,
     )
     failure = (
         RunFailure(stage_id, failure_code, exception_type, duration_known)

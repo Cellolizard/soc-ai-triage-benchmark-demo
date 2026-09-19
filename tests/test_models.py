@@ -169,6 +169,73 @@ class ModelsTest(unittest.TestCase):
         )
         self.assertIsNone(response.normalized_output)
 
+    def test_stateless_continuation_uses_local_call_id_without_provider_response_ids(self):
+        transport = QueuedTransport((
+            HttpJsonResponse(200, {
+                "model": "gemini-test",
+                "status": "requires_action",
+                "steps": [{
+                    "type": "function_call",
+                    "id": "tool-call-1",
+                    "name": "lookup_identity",
+                    "arguments": {"user": "alice"},
+                }],
+                "usage": {},
+            }),
+            HttpJsonResponse(200, {
+                "model": "gemini-test",
+                "status": "completed",
+                "steps": [{
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": '{"decision":"block"}'}],
+                }],
+                "usage": {},
+            }),
+        ))
+        client = GeminiInteractionClient(
+            GeminiClientConfig(api_key="secret", model="gemini-test"), transport,
+        )
+        first_request = make_request()
+
+        first_response = client.generate(first_request)
+        cross_run_request = ModelRequest(
+            run_id="run-2",
+            call_id="call-2",
+            provider="google",
+            model="gemini-test",
+            input={"previous_call_id": first_response.call_id, "tool_results": []},
+            requested_at=TIMESTAMP,
+        )
+        with self.assertRaisesRegex(ModelError, "history is unavailable"):
+            client.generate(cross_run_request)
+        self.assertEqual(len(transport.calls), 1)
+        second_response = client.generate(ModelRequest(
+            run_id="run-1",
+            call_id="call-2",
+            provider="google",
+            model="gemini-test",
+            input={
+                "previous_call_id": first_response.call_id,
+                "tool_results": [{
+                    "tool_call_id": "tool-call-1",
+                    "tool_name": "lookup_identity",
+                    "output": {"user": "alice", "status": "active"},
+                }],
+            },
+            requested_at=TIMESTAMP,
+            tools=first_request.tools,
+        ))
+
+        self.assertIsNone(first_response.response_id)
+        self.assertIsNone(second_response.response_id)
+        self.assertEqual(second_response.call_id, "call-2")
+        payload = transport.calls[1][2]
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["input"][0]["type"], "user_input")
+        self.assertEqual(payload["input"][1]["type"], "function_call")
+        self.assertEqual(payload["input"][2]["type"], "function_result")
+        self.assertEqual(payload["input"][2]["call_id"], "tool-call-1")
+
     def test_stateless_tool_followup_preserves_exact_steps_and_caps_output(self) -> None:
         thought = {"type": "thought", "signature": "signed-context", "content": "plan"}
         function_call = {

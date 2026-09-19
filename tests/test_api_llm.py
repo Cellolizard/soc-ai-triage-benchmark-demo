@@ -99,7 +99,7 @@ class ApiLlmTest(unittest.TestCase):
             {
                 "api-llm-decision": ModelResponse(
                     call_id="api-llm-decision",
-                    response_id="response-api-llm-1",
+                    response_id=None,
                     provider="google",
                     model="gemini-test",
                     status=ModelResponseStatus.COMPLETED,
@@ -141,6 +141,9 @@ class ApiLlmTest(unittest.TestCase):
             tuple(span.kind for span in result.stage_spans),
             ("enrichment", "llm_call", "human_queue", "human_handling"),
         )
+        model_span = next(span for span in result.stage_spans if span.kind == "llm_call")
+        self.assertEqual(model_span.stage_id, "api-llm-decision-local")
+        self.assertEqual(model_span.record_ids, ("api-llm-decision",))
         self.assertEqual(result.cost.enrichment_cost_usd, "0.01")
         self.assertEqual(result.cost.llm_cost_usd, "0.27")
         self.assertEqual(result.status, "ready_for_action")

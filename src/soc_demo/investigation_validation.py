@@ -454,12 +454,20 @@ def _validate_mcp_executions(
     if len(executions) > configuration.max_mcp_tool_calls:
         raise SchemaError("saved MCP executions exceed the configured call limit")
     requests = {request["call_id"]: request for request in model_requests}
-    responses_by_id = {response["response_id"]: response for response in model_responses}
-    if len(responses_by_id) != len(model_responses):
-        raise SchemaError("saved model responses must have unique response IDs")
-    response_call_ids = tuple(response["call_id"] for response in model_responses)
-    if len(set(response_call_ids)) != len(model_responses):
-        raise SchemaError("saved model responses must have unique request IDs")
+    responses_by_id = {}
+    responses_by_call_id = {}
+    for response in model_responses:
+        response_id = response.get("response_id")
+        if response_id is not None:
+            if not isinstance(response_id, str) or not response_id:
+                raise SchemaError("saved model response ID must be non-empty when present")
+            if response_id in responses_by_id:
+                raise SchemaError("saved model responses must have unique response IDs")
+            responses_by_id[response_id] = response
+        call_id = response.get("call_id")
+        if not isinstance(call_id, str) or not call_id or call_id in responses_by_call_id:
+            raise SchemaError("saved model responses must have unique request IDs")
+        responses_by_call_id[call_id] = response
     for response in model_responses:
         request = requests.get(response["call_id"])
         matching_turns = tuple(
@@ -507,9 +515,15 @@ def _validate_mcp_executions(
     for execution in executions:
         if execution.turn_index >= len(turns):
             raise SchemaError("saved MCP execution references an unknown turn")
-        response = responses_by_id.get(execution.response_id)
+        if execution.model_call_id is not None:
+            response = responses_by_call_id.get(execution.model_call_id)
+            if response is not None and execution.response_id != response.get("response_id"):
+                raise SchemaError("saved MCP execution changed its provider response ID")
+        else:
+            response = responses_by_id.get(execution.response_id)
         if response is None or response["status"] != ModelResponseStatus.REQUIRES_ACTION.value:
             raise SchemaError("saved MCP execution requires its issuing model response")
+        response_call_id = response["call_id"]
         request = requests.get(response["call_id"])
         if (
             request is None
@@ -555,7 +569,7 @@ def _validate_mcp_executions(
             if (
                 stage.record_ids != (execution.tool_call.call_id,)
                 or execution.call_ordinal != len(execution_by_response.get(
-                    execution.response_id, (),
+                    response_call_id, (),
                 ))
             ):
                 raise SchemaError("failed MCP execution does not match its stage record")
@@ -577,7 +591,7 @@ def _validate_mcp_executions(
             ):
                 raise SchemaError("saved MCP result differs from its enrichment attempt")
             attempt_cost += Decimal(str(attempt.cost_usd or 0))
-        execution_by_response.setdefault(execution.response_id, []).append(execution)
+        execution_by_response.setdefault(response_call_id, []).append(execution)
 
     mcp_stage_ids = {span.stage_id for span in spans if span.kind == "mcp_tool"}
     if mcp_stage_ids != {f"mcp-{call_id}" for call_id in execution_ids}:
@@ -599,9 +613,9 @@ def _validate_mcp_executions(
     for response in model_responses:
         if response["status"] != ModelResponseStatus.REQUIRES_ACTION.value:
             continue
-        response_id = response["response_id"]
+        call_id = response["call_id"]
         requested_calls = response["tool_calls"]
-        completed = execution_by_response.get(response_id, [])
+        completed = execution_by_response.get(call_id, [])
         if tuple(item.call_ordinal for item in completed) != tuple(range(len(completed))):
             raise SchemaError("saved MCP executions must be a prefix of the requested calls")
         for ordinal, execution in enumerate(completed):
@@ -654,9 +668,23 @@ def _validate_mcp_executions(
             model_input = request["input"]
             if tuple(model_input.get("tool_results", ())) != expected_results:
                 raise SchemaError("saved MCP results differ from resumed model context")
-            expected_response_id = prior[-1].response_id if prior else None
-            if model_input.get("previous_response_id") != expected_response_id:
-                raise SchemaError("saved model continuation changed its prior response")
+            if "previous_call_id" in model_input:
+                expected_call_id = None
+                if prior:
+                    prior_response = (
+                        responses_by_call_id.get(prior[-1].model_call_id)
+                        if prior[-1].model_call_id is not None
+                        else responses_by_id.get(prior[-1].response_id)
+                    )
+                    if prior_response is None:
+                        raise SchemaError("saved MCP execution has no issuing model call")
+                    expected_call_id = prior_response["call_id"]
+                if model_input.get("previous_call_id") != expected_call_id:
+                    raise SchemaError("saved model continuation changed its prior call")
+            else:
+                expected_response_id = prior[-1].response_id if prior else None
+                if model_input.get("previous_response_id") != expected_response_id:
+                    raise SchemaError("saved model continuation changed its prior response")
 
     for execution in executions:
         if execution.released_to_model and execution.turn_index == final_turn_index:

@@ -64,6 +64,7 @@ class InvestigationSnapshotTest(unittest.TestCase):
         self.assertEqual(execution["attempt_id"], attempt["attempt_id"])
         self.assertEqual(execution["output"]["attempt_id"], attempt["attempt_id"])
         self.assertEqual(execution["response_id"], "response-1")
+        self.assertEqual(execution["model_call_id"], "llm-decision")
         self.assertEqual(execution["turn_index"], 0)
         self.assertEqual(execution["call_ordinal"], 0)
         self.assertTrue(execution["released_to_model"])
@@ -91,6 +92,7 @@ class InvestigationSnapshotTest(unittest.TestCase):
             ),
             lambda execution: execution["output"].update(response={"status": "changed"}),
             lambda execution: execution.update(response_id="missing-response"),
+            lambda execution: execution.update(model_call_id="missing-call"),
             lambda execution: execution.update(attempt_id="missing-attempt"),
             lambda execution: execution.update(turn_index=99),
             lambda execution: execution.update(released_to_model=False),
@@ -100,6 +102,19 @@ class InvestigationSnapshotTest(unittest.TestCase):
             change(document["triage_result"]["investigation"]["mcp_tool_executions"][0])
             with self.subTest(change=change), self.assertRaises(RunFormatError):
                 RunSnapshot(json.dumps(document))
+
+    def test_schema_three_snapshot_without_model_call_id_remains_readable(self):
+        snapshot, _ = mcp_snapshot()
+        document = snapshot.to_dict()
+        execution = document["triage_result"]["investigation"]["mcp_tool_executions"][0]
+        execution.pop("model_call_id", None)
+        second_request = document["triage_result"]["model_requests"][1]
+        second_request["input"]["previous_response_id"] = "response-1"
+        second_request["input"].pop("previous_call_id")
+
+        restored = RunSnapshot(json.dumps(document))
+
+        self.assertEqual(restored.schema_version, 3)
 
     def test_mcp_snapshot_requires_every_executed_attempt_to_be_linked(self):
         snapshot, _ = mcp_snapshot()

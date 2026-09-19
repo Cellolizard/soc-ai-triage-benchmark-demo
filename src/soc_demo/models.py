@@ -142,7 +142,7 @@ class ModelResponse:
     """Contains a normalized response from a model provider."""
 
     call_id: str
-    response_id: str
+    response_id: str | None
     provider: str
     model: str
     status: ModelResponseStatus
@@ -158,11 +158,12 @@ class ModelResponse:
     def __post_init__(self) -> None:
         for name, value in (
             ("call_id", self.call_id),
-            ("response_id", self.response_id),
             ("provider", self.provider),
             ("model", self.model),
         ):
             _require_identifier(value, name)
+        if self.response_id is not None:
+            _require_identifier(self.response_id, "response_id")
         if not isinstance(self.status, ModelResponseStatus):
             raise ModelError("status must be a ModelResponseStatus value")
         if self.output_text is not None:
