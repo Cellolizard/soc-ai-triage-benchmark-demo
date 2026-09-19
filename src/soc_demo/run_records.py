@@ -147,7 +147,7 @@ def _validate_document(document: Any) -> None:
     if not isinstance(document, dict):
         raise RunFormatError("snapshot must be a JSON object")
     version = document.get("schema_version")
-    if type(version) is not int or version not in {1, 2, 3, 4, 5}:
+    if type(version) is not int or version not in {1, 2, 3, 4, 5, 6}:
         raise RunFormatError("snapshot schema version is not supported")
     expected = {
         "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
@@ -164,22 +164,26 @@ def _validate_document(document: Any) -> None:
     if version == 1 and has_investigation:
         raise RunFormatError("investigation traces require snapshot schema version 2 or later")
     approval_simulation = triage.get("approval_simulation")
-    if (version in {4, 5}) != (approval_simulation is not None):
+    if (version in {4, 5, 6}) != (approval_simulation is not None):
         raise RunFormatError("approval simulation traces require snapshot schema version 4")
     release_decision = (
         approval_simulation.get("release_decision")
         if isinstance(approval_simulation, dict) else None
     )
-    if (version == 5) != (release_decision is not None):
-        raise RunFormatError("approval release decisions require snapshot schema version 5")
+    if (version in {5, 6}) != (release_decision is not None):
+        raise RunFormatError(
+            "approval release decisions require snapshot schema version 5 or later"
+        )
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
     if has_investigation:
         investigation = triage["investigation"]
         investigation_configuration = document["investigation_config"]
         has_mcp = bool(investigation_configuration.get("mcp_tool_definitions"))
-        if has_mcp and version not in {3, 4, 5}:
-            raise RunFormatError("MCP investigation records require snapshot schema version 3 or later")
+        if has_mcp and version not in {3, 4, 5, 6}:
+            raise RunFormatError(
+                "MCP investigation records require snapshot schema version 3 or later"
+            )
         if has_mcp:
             if not isinstance(investigation, dict) or not {
                 "turns", "mcp_tool_executions",
@@ -193,6 +197,24 @@ def _validate_document(document: Any) -> None:
                 raise RunFormatError("MCP investigation records require schema version 3 or later")
     triage_run = triage["experiment_run"]
     action = document["action_result"]
+    release_proposal = (
+        release_decision.get("proposal")
+        if isinstance(release_decision, dict) else None
+    )
+    has_endpoint_release_checks = any(
+        attempt.get("operation") in {
+            "configuration_item_release_check",
+            "host_state_release_check",
+        }
+        for attempt in triage_run.get("enrichment_attempts", [])
+    )
+    if (
+        version == 5
+        and isinstance(release_proposal, dict)
+        and release_proposal.get("action_name") == "isolate_endpoint"
+        and has_endpoint_release_checks
+    ):
+        raise RunFormatError("endpoint release checks require snapshot schema version 6")
     run = action["experiment_run"] if action is not None else triage_run
     for name in ("run_id", "scenario_ref", "sop_bundle_ref", "configuration_ref", "started_at"):
         if spec[name] != triage_run[name] or spec[name] != run[name]:
@@ -227,7 +249,7 @@ def _validate_document(document: Any) -> None:
             or action["status"] != run["terminal_outcome"]
         ):
             raise RunFormatError("action result does not match its experiment run")
-    if version == 5 and release_decision["outcome"] == "allowed" and action is None:
+    if version in {5, 6} and release_decision["outcome"] == "allowed" and action is None:
         raise RunFormatError("an allowed approval release requires a simulated action result")
     if not isinstance(run["terminal_outcome"], str) or not run["terminal_outcome"]:
         raise RunFormatError("snapshot requires a terminal outcome")

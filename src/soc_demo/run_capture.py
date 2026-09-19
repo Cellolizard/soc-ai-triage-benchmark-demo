@@ -53,6 +53,21 @@ def capture_run(
         mcp_enabled = False
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):
         raise RunFormatError("action_result must be an ActionExecutionResult value")
+    approval_release = (
+        triage_result.approval_simulation.release_decision
+        if triage_result.approval_simulation is not None else None
+    )
+    has_release_rechecks = approval_release is not None and any(
+        condition.condition_id.startswith("post_approval_")
+        for condition in approval_release.conditions
+    )
+    has_release_rechecks = has_release_rechecks or any(
+        attempt.operation in {
+            "configuration_item_release_check",
+            "host_state_release_check",
+        }
+        for attempt in triage_result.experiment_run.enrichment_attempts
+    )
     trace = (
         trace_from_triage(triage_result, experiment_input.scenario)
         if action_result is None
@@ -64,10 +79,8 @@ def capture_run(
         triage_document["investigation"].pop("mcp_tool_executions", None)
     document = {
         "schema_version": (
-            5 if (
-                triage_result.approval_simulation is not None
-                and triage_result.approval_simulation.release_decision is not None
-            ) else 4 if triage_result.approval_simulation is not None
+            6 if has_release_rechecks else 5 if approval_release is not None
+            else 4 if triage_result.approval_simulation is not None
             else 3 if mcp_enabled else 2 if investigation_config is not None else 1
         ),
         "experiment_input": _serialize(experiment_input),

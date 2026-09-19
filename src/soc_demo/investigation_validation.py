@@ -40,7 +40,7 @@ def restore_investigation_case(
     if investigation.configuration_ref != configuration.reference:
         raise SchemaError("saved investigation configuration does not match its reference")
     has_mcp = bool(configuration.mcp_tool_definitions)
-    if schema_version == 3 or (schema_version in {4, 5} and has_mcp):
+    if schema_version == 3 or (schema_version in {4, 5, 6} and has_mcp):
         if not configuration.mcp_tool_definitions:
             raise SchemaError("MCP snapshots require configured tools")
         if run.arm is not ExperimentArm.LLM_ONLY:
@@ -54,7 +54,7 @@ def restore_investigation_case(
     offsets = investigation.turn_offsets_ms
     if len(tasks) > configuration.max_human_tasks:
         raise SchemaError("saved investigation exceeds its task limit")
-    if schema_version == 3 or (schema_version in {4, 5} and has_mcp):
+    if schema_version == 3 or (schema_version in {4, 5, 6} and has_mcp):
         _validate_turns(investigation, offsets, model_requests, run)
     elif len(offsets) != len(tasks) + 1 or offsets[0] != 0:
         raise SchemaError("saved turns must start at zero and resume after each task")
@@ -77,7 +77,7 @@ def restore_investigation_case(
         if request.timeout_ms > configuration.max_task_timeout_ms:
             raise SchemaError("saved task exceeds the configured timeout limit")
         request_offset = _offset(run.started_at, request.requested_at)
-        if schema_version == 3 or (schema_version in {4, 5} and has_mcp):
+        if schema_version == 3 or (schema_version in {4, 5, 6} and has_mcp):
             matching_turns = tuple(
                 turn for turn in investigation.turns
                 if turn.task_request_id == request.request_id

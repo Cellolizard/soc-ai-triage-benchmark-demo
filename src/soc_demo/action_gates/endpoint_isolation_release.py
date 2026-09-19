@@ -23,7 +23,10 @@ from ..domain import (
     EnrichmentAttempt,
 )
 from ..sops import ResolvedSopBundle
-from .endpoint_isolation import routing_matches_gate
+from .endpoint_isolation import (
+    evaluate_endpoint_release_rechecks,
+    routing_matches_gate,
+)
 
 
 ENDPOINT_ISOLATION_RELEASE_POLICY_VERSION = "endpoint-isolation-release-v1"
@@ -41,6 +44,8 @@ def evaluate_endpoint_isolation_release(
     decision: DecisionRecord,
     attempts: tuple[EnrichmentAttempt, ...],
     sop_bundle: ResolvedSopBundle | None,
+    *,
+    approval_completed_at: str | None = None,
 ) -> ActionReleaseDecision:
     """Evaluate a release gate for one blocked endpoint-isolation candidate.
 
@@ -56,6 +61,7 @@ def evaluate_endpoint_isolation_release(
         decision: Shared assessment record used by the original gate.
         attempts: Enrichment records used to establish current endpoint state.
         sop_bundle: Resolved requirements that authorize the pending route.
+        approval_completed_at: Time when every required approval completed.
 
     Returns:
         An allowed or blocked release decision tied to the exact approval gate.
@@ -77,6 +83,10 @@ def evaluate_endpoint_isolation_release(
         raise ApprovalError("sop_bundle must be a ResolvedSopBundle value")
     if action_script is not None and not isinstance(action_script, ActionSimulationScript):
         raise ApprovalError("action_script must be an ActionSimulationScript value")
+    if approval_completed_at is not None and (
+        not isinstance(approval_completed_at, str) or not approval_completed_at.strip()
+    ):
+        raise ApprovalError("approval_completed_at must be a timestamp")
 
     request = gate.approval_request
     authority_roles = {
@@ -108,6 +118,10 @@ def evaluate_endpoint_isolation_release(
         "original_prerequisites_verified"
         if evidence_matches else "original_prerequisites_changed_or_incomplete",
     ))
+    if approval_completed_at is not None:
+        conditions.extend(evaluate_endpoint_release_rechecks(
+            gate, attempts, approval_completed_at, evaluated_at,
+        ))
     readiness = check_pending_route_plan(gate, policy, owner_bindings)
     evidence_refs = request.evidence_refs if request is not None else ()
     conditions.append(ActionGateCondition(

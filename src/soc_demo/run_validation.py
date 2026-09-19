@@ -4,7 +4,7 @@ import hashlib
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields
-from datetime import timezone
+from datetime import timedelta
 from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
@@ -158,6 +158,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     if approval_simulation is not None and approval_simulation.release_decision is not None:
         _validate_approval_release(
             approval_simulation, triage_run, case, sop_bundle,
+            document["schema_version"],
         )
     _validate_action_gate_evidence(run, case, sop_bundle)
     expected_task_stage_ids = set(approval_stage_ids)
@@ -243,11 +244,11 @@ def _validate_approval_simulation(
     )
     if replayed != simulation.result or replayed.in_flight_requirement_ids:
         raise SchemaError("saved approval work does not match its pinned route scripts")
-    if schema_version == 5:
+    if schema_version in {5, 6}:
         if authority_class not in {"A2", "A3"}:
             raise SchemaError("saved releases require a supported approval route")
     elif simulation.release_decision is not None:
-        raise SchemaError("approval releases require snapshot schema version 5")
+        raise SchemaError("approval releases require snapshot schema version 5 or later")
 
     investigation = triage.get("investigation")
     investigation_tasks = (
@@ -267,11 +268,15 @@ def _validate_approval_simulation(
             ),
             Decimal(0),
         )
+    base_enrichment_attempts = tuple(
+        attempt for attempt in run.enrichment_attempts
+        if _timestamp(attempt.attempted_at) <= _timestamp(simulation.base_ended_at)
+    )
     minimum_base_unknown_charges = sum(
         task.unknown_charge_count for task in investigation_tasks
     )
     minimum_base_unknown_charges += sum(
-        attempt.cost_usd is None for attempt in run.enrichment_attempts
+        attempt.cost_usd is None for attempt in base_enrichment_attempts
     )
     minimum_base_unknown_charges += _unknown_provider_charges(triage, settings)
     if (
@@ -283,15 +288,57 @@ def _validate_approval_simulation(
     task_spans = tuple(
         span for task in replayed.task_results for span in task.stage_spans
     )
-    if simulation.base_stage_span_count + len(task_spans) != len(spans):
+    approval_span_end = simulation.base_stage_span_count + len(task_spans)
+    if approval_span_end > len(spans):
         raise SchemaError("approval task stages do not match their recorded tasks")
-    if tuple(spans[simulation.base_stage_span_count:]) != task_spans:
+    if tuple(spans[simulation.base_stage_span_count:approval_span_end]) != task_spans:
         raise SchemaError("approval task stages do not match the shared run timeline")
+    release_spans = tuple(spans[approval_span_end:])
+    if schema_version == 6:
+        release_attempts = tuple(
+            attempt for attempt in run.enrichment_attempts
+            if attempt.operation in {
+                "configuration_item_release_check",
+                "host_state_release_check",
+            }
+        )
+        span_attempt_ids = tuple(
+            record_id for span in release_spans for record_id in span.record_ids
+        )
+        if (
+            any(span.kind != "enrichment" for span in release_spans)
+            or sorted(span_attempt_ids)
+            != sorted(attempt.attempt_id for attempt in release_attempts)
+        ):
+            raise SchemaError("release lookup stages must match their recorded attempts")
+        approval_end = _timestamp(simulation.as_of)
+        if any(
+            _timestamp(attempt.attempted_at) < approval_end
+            or _timestamp(attempt.observed_at) < approval_end
+            for attempt in release_attempts
+        ):
+            raise SchemaError("release lookups must follow approval completion")
+        if any(
+            _timestamp(run.started_at) + timedelta(milliseconds=span.start_offset_ms)
+            != approval_end
+            for span in release_spans
+        ):
+            raise SchemaError("release lookups must start after approval completes")
+    elif release_spans:
+        raise SchemaError("release lookup stages require snapshot schema version 6")
     labor_costs = tuple(
         Decimal(task.labor_cost_usd)
         for task in replayed.task_results if task.labor_cost_usd is not None
     )
     unknown_charges = sum(task.unknown_charge_count for task in replayed.task_results)
+    release_check_unknown_charges = sum(
+        attempt.cost_usd is None
+        and attempt.operation in {
+            "configuration_item_release_check",
+            "host_state_release_check",
+        }
+        for attempt in run.enrichment_attempts
+    )
     with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
         expected_cost = Decimal(simulation.base_analyst_cost_usd) + sum(
             labor_costs, Decimal(0),
@@ -299,20 +346,27 @@ def _validate_approval_simulation(
     if (
         cost.analyst_cost_usd != format(expected_cost, "f")
         or cost.unknown_charge_count
-        != simulation.base_unknown_charge_count + unknown_charges
+        != (
+            simulation.base_unknown_charge_count
+            + unknown_charges
+            + release_check_unknown_charges
+        )
     ):
         raise SchemaError("approval labor does not match the recorded run cost")
     expected_ended_at = max(
         (_timestamp(simulation.base_ended_at), *(
             _timestamp(task.completed_at) for task in replayed.task_results
+        ), *(
+            _timestamp(run.started_at) + timedelta(milliseconds=span.end_offset_ms)
+            for span in release_spans
         )),
-    ).astimezone(timezone.utc).isoformat()
-    if run.ended_at != expected_ended_at:
+    )
+    if _timestamp(run.ended_at) != expected_ended_at:
         raise SchemaError("approval completion does not match the recorded run duration")
     return tuple(span.stage_id for span in task_spans)
 
 
-def _validate_approval_release(simulation, run, case, sop_bundle):
+def _validate_approval_release(simulation, run, case, sop_bundle, schema_version):
     """Reconcile a saved release against its gate, evidence, and approval records."""
     gate, = (
         item for item in run.action_gate_decisions
@@ -326,12 +380,15 @@ def _validate_approval_release(simulation, run, case, sop_bundle):
             simulation.plan.policy,
             simulation.plan.owner_bindings,
             simulation.result.approval_records,
-            simulation.as_of,
+            simulation.release_decision.evaluated_at,
             simulation.plan.action_script,
             case,
             decision,
             run.enrichment_attempts,
             sop_bundle,
+            approval_completed_at=(
+                simulation.as_of if schema_version == 6 else None
+            ),
         )
     else:
         expected = evaluate_a3_release(

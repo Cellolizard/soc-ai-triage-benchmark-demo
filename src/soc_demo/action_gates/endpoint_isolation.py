@@ -31,8 +31,10 @@ GATE_ID = "endpoint-isolation-approval"
 GATE_VERSION = "1"
 _ASSET_PROVIDER = "ServiceNow CMDB"
 _ASSET_OPERATION = "configuration_item_lookup"
+_ASSET_RELEASE_OPERATION = "configuration_item_release_check"
 _ENDPOINT_PROVIDER = "CrowdStrike"
 _ENDPOINT_OPERATION = "host_lookup"
+_ENDPOINT_RELEASE_OPERATION = "host_state_release_check"
 
 
 def evaluate_endpoint_isolation(
@@ -201,6 +203,193 @@ def routing_matches_gate(
         gate.evaluated_at,
     )
     return expected == gate
+
+
+def evaluate_endpoint_release_rechecks(
+    gate: ActionGateDecision,
+    attempts: tuple[EnrichmentAttempt, ...],
+    approval_completed_at: str,
+    evaluated_at: str,
+) -> tuple[ActionGateCondition, ActionGateCondition]:
+    """Evaluate release-time CMDB and endpoint evidence.
+
+    Args:
+        gate: Original blocked isolation proposal and approval route.
+        attempts: Original evidence and post-approval release lookups.
+        approval_completed_at: Time when all required approvals completed.
+        evaluated_at: Time when the release check runs.
+
+    Returns:
+        Two conditions for current asset ownership and endpoint state.
+    """
+    target = gate.proposal.target
+    request = gate.approval_request
+    initial_asset = _unique_attempt(
+        attempts, _ASSET_PROVIDER, _ASSET_OPERATION, target, gate.evaluated_at,
+    )
+    current_asset, asset_error = _release_attempt(
+        attempts, _ASSET_PROVIDER, _ASSET_RELEASE_OPERATION, target,
+        approval_completed_at, evaluated_at,
+    )
+    asset_condition = _recheck_asset_condition(
+        current_asset,
+        asset_error,
+        initial_asset,
+        request.accountable_owner_id if request is not None else None,
+        "ordinary" if request is not None and request.authority_class == "A2" else "protected",
+        target,
+        evaluated_at,
+    )
+
+    initial_endpoint = _unique_attempt(
+        attempts, _ENDPOINT_PROVIDER, _ENDPOINT_OPERATION, target, gate.evaluated_at,
+    )
+    current_endpoint, endpoint_error = _release_attempt(
+        attempts, _ENDPOINT_PROVIDER, _ENDPOINT_RELEASE_OPERATION, target,
+        approval_completed_at, evaluated_at,
+    )
+    endpoint_condition = _recheck_endpoint_condition(
+        current_endpoint,
+        endpoint_error,
+        initial_endpoint,
+        target,
+        evaluated_at,
+    )
+    return asset_condition, endpoint_condition
+
+
+def _release_attempt(
+    attempts: tuple[EnrichmentAttempt, ...],
+    provider: str,
+    operation: str,
+    target: str,
+    approval_completed_at: str,
+    evaluated_at: str,
+) -> tuple[EnrichmentAttempt | None, str | None]:
+    matches = tuple(
+        attempt for attempt in attempts
+        if (attempt.provider, attempt.operation, attempt.target)
+        == (provider, operation, target)
+    )
+    if len(matches) != 1:
+        return None, "release_check_missing_or_ambiguous"
+    attempt = matches[0]
+    if (
+        _timestamp(attempt.attempted_at) < _timestamp(approval_completed_at)
+        or _timestamp(attempt.attempted_at) > _timestamp(evaluated_at)
+        or _timestamp(attempt.observed_at) < _timestamp(approval_completed_at)
+        or _timestamp(attempt.observed_at) > _timestamp(evaluated_at)
+    ):
+        return attempt, "release_check_not_current"
+    return attempt, None
+
+
+def _recheck_asset_condition(
+    attempt: EnrichmentAttempt | None,
+    attempt_error: str | None,
+    initial_attempt: EnrichmentAttempt | None,
+    accountable_owner_id: str | None,
+    expected_classification: str,
+    target: str,
+    evaluated_at: str,
+) -> ActionGateCondition:
+    reference = _attempt_ref(attempt)
+    refs = (reference,) if reference is not None else ()
+    if attempt is None:
+        return _condition(
+            "post_approval_cmdb_state", ActionGateConditionStatus.UNKNOWN,
+            f"cmdb_{attempt_error}", refs,
+        )
+    if attempt_error is not None:
+        return _condition(
+            "post_approval_cmdb_state", ActionGateConditionStatus.UNKNOWN,
+            f"cmdb_{attempt_error}", refs,
+        )
+    if (
+        attempt.evidence_status is not EvidenceStatus.AVAILABLE
+        or not isinstance(attempt.response, Mapping)
+    ):
+        return _condition(
+            "post_approval_cmdb_state", ActionGateConditionStatus.UNKNOWN,
+            "cmdb_release_check_unavailable", refs,
+        )
+    state, classification, owner_id, legal_restriction = _asset_condition(
+        attempt, target, evaluated_at,
+    )
+    if state.status is not ActionGateConditionStatus.MET:
+        return _condition(
+            "post_approval_cmdb_state", ActionGateConditionStatus.UNKNOWN,
+            state.reason_code, refs,
+        )
+    unchanged = (
+        initial_attempt is not None
+        and isinstance(initial_attempt.response, Mapping)
+        and dict(attempt.response) == dict(initial_attempt.response)
+        and owner_id == accountable_owner_id
+        and classification == expected_classification
+        and legal_restriction is False
+    )
+    if not unchanged:
+        return _condition(
+            "post_approval_cmdb_state", ActionGateConditionStatus.NOT_MET,
+            "cmdb_record_changed_since_approval", refs,
+        )
+    return _condition(
+        "post_approval_cmdb_state", ActionGateConditionStatus.MET,
+        "cmdb_record_unchanged_after_approval", refs,
+    )
+
+
+def _recheck_endpoint_condition(
+    attempt: EnrichmentAttempt | None,
+    attempt_error: str | None,
+    initial_attempt: EnrichmentAttempt | None,
+    target: str,
+    evaluated_at: str,
+) -> ActionGateCondition:
+    reference = _attempt_ref(attempt)
+    refs = (reference,) if reference is not None else ()
+    if attempt is None:
+        return _condition(
+            "post_approval_endpoint_state", ActionGateConditionStatus.UNKNOWN,
+            f"crowdstrike_{attempt_error}", refs,
+        )
+    if attempt_error is not None:
+        return _condition(
+            "post_approval_endpoint_state", ActionGateConditionStatus.UNKNOWN,
+            f"crowdstrike_{attempt_error}", refs,
+        )
+    current, _ = _endpoint_condition(attempt, target, evaluated_at)
+    if current.status is not ActionGateConditionStatus.MET:
+        reason_code = (
+            "endpoint_state_changed_since_approval"
+            if current.status is ActionGateConditionStatus.NOT_MET
+            else current.reason_code
+        )
+        return _condition(
+            "post_approval_endpoint_state", current.status, reason_code, refs,
+        )
+    initial_response = (
+        initial_attempt.response if initial_attempt is not None else None
+    )
+    current_response = attempt.response
+    unchanged = (
+        isinstance(initial_response, Mapping)
+        and isinstance(current_response, Mapping)
+        and all(
+            initial_response.get(name) == current_response.get(name)
+            for name in ("host_id", "agent_online", "isolation_status")
+        )
+    )
+    if not unchanged:
+        return _condition(
+            "post_approval_endpoint_state", ActionGateConditionStatus.NOT_MET,
+            "endpoint_state_changed_since_approval", refs,
+        )
+    return _condition(
+        "post_approval_endpoint_state", ActionGateConditionStatus.MET,
+        "endpoint_state_unchanged_after_approval", refs,
+    )
 
 
 def _pending_request(
