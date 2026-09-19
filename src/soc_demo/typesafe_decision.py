@@ -153,17 +153,24 @@ def build_typesafe_state(
 class TypeSafeCostModel:
     """Calculate TypeSafe cost from reported token usage."""
 
-    input_cost_per_1k_usd: Decimal | int | float | str = 0
-    output_cost_per_1k_usd: Decimal | int | float | str = 0
+    input_cost_per_1k_usd: Decimal | int | float | str | None = None
+    output_cost_per_1k_usd: Decimal | int | float | str | None = None
 
     def __post_init__(self) -> None:
-        _decimal(self.input_cost_per_1k_usd, "input_cost_per_1k_usd")
-        _decimal(self.output_cost_per_1k_usd, "output_cost_per_1k_usd")
+        if (self.input_cost_per_1k_usd is None) != (self.output_cost_per_1k_usd is None):
+            raise WorkflowError(
+                "input and output prices must both be supplied or both be omitted"
+            )
+        if self.input_cost_per_1k_usd is not None:
+            _decimal(self.input_cost_per_1k_usd, "input_cost_per_1k_usd")
+            _decimal(self.output_cost_per_1k_usd, "output_cost_per_1k_usd")
 
     def cost_for(self, usage: TypeSafeUsage) -> tuple[Decimal, bool]:
         """Return the known cost and whether token usage was incomplete."""
         if not isinstance(usage, TypeSafeUsage):
             raise WorkflowError("usage must be a TypeSafeUsage value")
+        if self.input_cost_per_1k_usd is None:
+            return Decimal(0), True
         cost = (
             Decimal(usage.input_tokens)
             * _decimal(self.input_cost_per_1k_usd, "input_cost_per_1k_usd")

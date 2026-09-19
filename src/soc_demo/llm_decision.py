@@ -63,17 +63,20 @@ class LlmDecisionError(WorkflowError):
 class LlmCostModel:
     """Calculate model cost from provider-reported input and output tokens."""
 
-    input_cost_per_1k_usd: Decimal | int | float | str = 0
-    output_cost_per_1k_usd: Decimal | int | float | str = 0
+    input_cost_per_1k_usd: Decimal | int | float | str | None = None
+    output_cost_per_1k_usd: Decimal | int | float | str | None = None
 
     def __post_init__(self) -> None:
-        _decimal(self.input_cost_per_1k_usd, "input_cost_per_1k_usd")
-        _decimal(self.output_cost_per_1k_usd, "output_cost_per_1k_usd")
+        _validate_rate_pair(
+            self.input_cost_per_1k_usd, self.output_cost_per_1k_usd,
+        )
 
     def cost_for(self, usage: ModelUsage) -> tuple[Decimal, bool]:
         """Return the known cost and whether token usage was incomplete."""
         if not isinstance(usage, ModelUsage):
             raise LlmDecisionError("usage must be a ModelUsage value")
+        if self.input_cost_per_1k_usd is None:
+            return Decimal(0), True
         if usage.input_tokens is None or usage.output_tokens is None:
             return Decimal(0), True
         cost = (
@@ -236,6 +239,16 @@ def decimal_string(value: Decimal) -> str:
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text or "0"
+
+
+def _validate_rate_pair(input_rate: object, output_rate: object) -> None:
+    if (input_rate is None) != (output_rate is None):
+        raise LlmDecisionError(
+            "input and output prices must both be supplied or both be omitted"
+        )
+    if input_rate is not None:
+        _decimal(input_rate, "input_cost_per_1k_usd")
+        _decimal(output_rate, "output_cost_per_1k_usd")
 
 
 def _parse_judgments(

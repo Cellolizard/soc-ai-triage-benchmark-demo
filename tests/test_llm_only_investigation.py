@@ -226,7 +226,7 @@ class LlmOnlyInvestigationTest(unittest.TestCase):
         self.assertEqual(result.failure.code, "mcp_tool_error")
         self.assertEqual(result.experiment_run.enrichment_attempts, ())
         self.assertEqual(len(result.model_requests), 1)
-        self.assertEqual(result.cost.unknown_charge_count, 0)
+        self.assertEqual(result.cost.unknown_charge_count, 1)
 
     def test_pending_mcp_turn_cannot_also_return_a_decision(self):
         call = ToolCall("lookup-1", TOOL.name, {"target": "https://example.invalid/login"})
