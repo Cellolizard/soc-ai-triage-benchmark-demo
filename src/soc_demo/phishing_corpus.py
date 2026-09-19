@@ -14,7 +14,7 @@ from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import AnalystTier, ExperimentArm, RunConfiguration, ScenarioFamily, TypeSafePlacement
 from .enrichment_plan import InvestigationLayer
 from .errors import WorkflowError
-from .experiment import ExperimentInput, ReviewStep
+from .experiment import ExperimentInput, ExperimentRunner, ReviewStep
 from .investigation import InvestigationConfig
 from .llm_decision import LlmCostModel
 from .llm_only_investigation import LlmOnlyInvestigationComponent
@@ -23,6 +23,7 @@ from .models import ModelClient
 from .phishing_assessment import PhishingAssessmentPolicy
 from .phishing_decision import phishing_decision_contract
 from .phishing_investigation import PhishingInvestigationPlanner
+from .phishing_response import PhishingResponsePlanner
 from .phishing_sop_check import PhishingSopCheckPolicy, PhishingSopCheckQuestions
 from .phishing_typesafe import PhishingTypeSafeAssessmentPolicy
 from .scenario_corpus import ScenarioCorpusEntry
@@ -86,18 +87,40 @@ class PhishingCorpusAssembly:
             _require_typesafe_placement(factory.configuration)
 
         def shared_controls(factory: CorpusRunFactory) -> tuple[object, ...]:
+            postprocessors = factory.configuration.settings.get("decision_postprocessors", ())
             return (
                 factory.run_group, factory.trial_index, factory.configuration.seed,
                 factory.configuration.mode, factory.configuration.cache_mode,
                 factory.cache_seeds, factory.workflow_version,
                 factory.review_timing, factory.analyst_cost_model,
                 factory.analyst_version, factory.analyst_responses,
+                tuple(postprocessors) if isinstance(postprocessors, (list, tuple))
+                else postprocessors,
             )
 
         if any(shared_controls(factory) != shared_controls(factories[ExperimentArm.API_ONLY])
                for factory in factories.values()):
             raise WorkflowError("phishing arms require shared trial controls")
-        runner = CorpusExperimentRunner(sop_catalog=self.catalog)
+        configured_postprocessors = factories[ExperimentArm.API_ONLY].configuration.settings.get(
+            "decision_postprocessors", (),
+        )
+        if not isinstance(configured_postprocessors, (list, tuple)):
+            raise WorkflowError("decision_postprocessors must be a sequence")
+        supported_postprocessors = {
+            (), (PhishingResponsePlanner.version,),
+        }
+        if tuple(configured_postprocessors) not in supported_postprocessors:
+            raise WorkflowError("phishing corpus contains an unsupported decision postprocessor")
+        response_planner = PhishingResponsePlanner()
+        runner = CorpusExperimentRunner(
+            experiment_runner=ExperimentRunner(
+                decision_postprocessors=(
+                    (response_planner,)
+                    if configured_postprocessors else ()
+                ),
+            ),
+            sop_catalog=self.catalog,
+        )
         return tuple(
             run
             for arm in ExperimentArm

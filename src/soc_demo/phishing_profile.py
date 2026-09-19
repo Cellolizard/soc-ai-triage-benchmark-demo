@@ -35,6 +35,7 @@ from .llm_decision import LlmCostModel
 from .phishing_corpus import PhishingCorpusAssembly
 from .phishing_decision import phishing_decision_contract
 from .phishing_mock_scripts import PhishingMockClientFactory, load_phishing_mock_scripts
+from .phishing_response import PHISHING_RESPONSE_PLANNER_VERSION
 from .models import ModelUsage
 from .scenario_corpus import ScenarioCorpusEntry, load_scenario_corpus
 from .scenario_execution import CorpusRun
@@ -191,6 +192,7 @@ def load_phishing_experiment_profile(
         "max_mcp_tool_calls": _positive_integer(
             document["max_mcp_tool_calls"], "max_mcp_tool_calls",
         ),
+        "decision_postprocessors": [PHISHING_RESPONSE_PLANNER_VERSION],
     }
     factories = {
         arm: CorpusRunFactory(
