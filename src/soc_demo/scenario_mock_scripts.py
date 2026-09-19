@@ -66,15 +66,18 @@ class ScenarioMockScripts(Mapping[str, Mapping[str, Any]]):
                     raise WorkflowError(f"mock script {case_id} has invalid {arm} findings")
                 for question_id, finding in findings.items():
                     if not isinstance(finding, Mapping) or set(finding) - {
-                        "value", "events", "lookups",
+                        "value", "entities", "events", "lookups",
                     }:
                         raise WorkflowError(f"mock script {case_id} has an invalid finding")
                     if finding.get("value") not in questions[question_id].choices:
                         raise WorkflowError(f"mock script {case_id} has an invalid answer")
                     events = finding.get("events", [])
+                    entities = finding.get("entities", [])
                     lookups = finding.get("lookups", [])
                     if (not isinstance(events, list) or any(
                         not isinstance(item, str) or not item.strip() for item in events
+                    ) or not isinstance(entities, list) or any(
+                        not isinstance(item, str) or not item.strip() for item in entities
                     ) or not isinstance(lookups, list) or any(
                         not isinstance(item, Mapping) or set(item) != {"name", "target"}
                         or item["name"] not in tools or not isinstance(item["target"], str)
@@ -93,7 +96,7 @@ class ScenarioMockScripts(Mapping[str, Mapping[str, Any]]):
                     )
                 for question_id, finding in findings.items():
                     allowed_fields = (
-                        {"value", "events", "lookups"}
+                        {"value", "entities", "events", "lookups"}
                         if executor == "llm" else {"value"}
                     )
                     if (
@@ -107,10 +110,16 @@ class ScenarioMockScripts(Mapping[str, Mapping[str, Any]]):
                         )
                     if executor == "llm":
                         events = finding.get("events", [])
+                        entities = finding.get("entities", [])
                         lookups = finding.get("lookups", [])
                         if (
                             not isinstance(events, list)
                             or any(not isinstance(item, str) or not item.strip() for item in events)
+                            or not isinstance(entities, list)
+                            or any(
+                                not isinstance(item, str) or not item.strip()
+                                for item in entities
+                            )
                             or not isinstance(lookups, list)
                             or any(
                                 not isinstance(item, Mapping)

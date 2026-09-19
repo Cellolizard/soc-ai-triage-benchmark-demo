@@ -116,6 +116,10 @@ class ScenarioMockModelClient:
             item.get("event_id") for item in visible_case.get("events", ())
             if isinstance(item, Mapping)
         }
+        known_entities = {
+            item.get("entity_id") for item in visible_case.get("entities", ())
+            if isinstance(item, Mapping)
+        }
         definitions = {item.name: item for item in mcp_tools()}
         for question in contract.questions:
             finding = findings.get(question.question_id, {})
@@ -123,6 +127,13 @@ class ScenarioMockModelClient:
                     for event_id in finding.get("events", ())]
             if any(ref["reference_id"] not in known_events for ref in refs):
                 raise ModelError("mock finding cites an event outside the case")
+            entity_refs = [
+                {"source_type": "entity", "reference_id": entity_id}
+                for entity_id in finding.get("entities", ())
+            ]
+            if any(ref["reference_id"] not in known_entities for ref in entity_refs):
+                raise ModelError("mock finding cites an entity outside the case")
+            refs.extend(entity_refs)
             for lookup in finding.get("lookups", ()):
                 definition = definitions[lookup["name"]]
                 matches = tuple(item for item in evidence if (

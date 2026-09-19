@@ -10,7 +10,6 @@ from .api_llm import ApiLlmDecisionComponent
 from .api_only import ApiOnlyDecisionComponent
 from .decision_contracts import DecisionContract
 from .decision_routing import DecisionExecutor, TaskRoutingPlan
-from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import (
     Case,
     DecisionRecord,
@@ -133,7 +132,6 @@ def build_decision_component(
             decision_finalizer=policy.finalize_routed,
         )
 
-    enrichment_planner = DefaultEnrichmentPlanner()
     routing_value = configuration.settings.get("decision_routing")
     if not isinstance(routing_value, Mapping):
         raise WorkflowError("API-backed model arms require a versioned decision_routing plan")
@@ -150,6 +148,7 @@ def build_decision_component(
         DecisionExecutor.API_AUTOMATION, include_comparisons=True,
     )
     api_policy = policy_factory(api_questions)
+    enrichment_planner = api_policy
     llm_component = None
     if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
         llm_component = ApiLlmDecisionComponent(

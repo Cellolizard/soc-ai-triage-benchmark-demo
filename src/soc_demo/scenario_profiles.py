@@ -10,6 +10,7 @@ from typing import Any
 from .corpus_profile import CorpusExperimentProfile
 from .domain import ScenarioFamily
 from .errors import WorkflowError
+from .endpoint_malware_profile import load_endpoint_malware_experiment_profile
 from .phishing_profile import load_phishing_experiment_profile
 
 
@@ -42,9 +43,11 @@ def load_corpus_profile(path: str | Path) -> CorpusExperimentProfile:
             family = ScenarioFamily(family_value)
         except (TypeError, ValueError) as error:
             raise WorkflowError("corpus profile has an unsupported scenario_family") from error
-    if family is not ScenarioFamily.PHISHING:
-        raise WorkflowError(f"no loader is registered for {family.value}")
-    return load_phishing_experiment_profile(profile_path)
+    if family is ScenarioFamily.PHISHING:
+        return load_phishing_experiment_profile(profile_path)
+    if family is ScenarioFamily.ENDPOINT_MALWARE:
+        return load_endpoint_malware_experiment_profile(profile_path)
+    raise WorkflowError(f"no loader is registered for {family.value}")
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -31,17 +31,17 @@ class ScenarioProfileDispatchTest(unittest.TestCase):
         self.assertIs(profile.family, ScenarioFamily.PHISHING)
         self.assertEqual(profile.profile_id, legacy.profile_id)
 
-    def test_known_family_without_a_registered_loader_fails_explicitly(self) -> None:
+    def test_family_without_a_registered_loader_fails_explicitly(self) -> None:
         from soc_demo.scenario_profiles import load_corpus_profile
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "endpoint-profile.json"
             path.write_text(json.dumps({
                 "schema_version": 5,
-                "scenario_family": ScenarioFamily.ENDPOINT_MALWARE.value,
+                "scenario_family": ScenarioFamily.DLP_EXFILTRATION.value,
             }), encoding="utf-8")
 
-            with self.assertRaisesRegex(WorkflowError, "no loader.*endpoint_malware"):
+            with self.assertRaisesRegex(WorkflowError, "no loader.*dlp_exfiltration"):
                 load_corpus_profile(path)
 
     def test_new_schema_requires_an_explicit_family(self) -> None:
