@@ -244,10 +244,10 @@ def _validate_approval_simulation(
     if replayed != simulation.result or replayed.in_flight_requirement_ids:
         raise SchemaError("saved approval work does not match its pinned route scripts")
     if schema_version == 5:
-        if authority_class != "A3":
-            raise SchemaError("saved A2 releases require a supported release policy")
+        if authority_class not in {"A2", "A3"}:
+            raise SchemaError("saved releases require a supported approval route")
     elif simulation.release_decision is not None:
-        raise SchemaError("A3 release decisions require snapshot schema version 5")
+        raise SchemaError("approval releases require snapshot schema version 5")
 
     investigation = triage.get("investigation")
     investigation_tasks = (

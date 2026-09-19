@@ -79,21 +79,27 @@ def evaluate_endpoint_isolation_release(
         raise ApprovalError("action_script must be an ActionSimulationScript value")
 
     request = gate.approval_request
-    pending_a3 = (
+    authority_roles = {
+        "A2": (ApprovalRole.SECURITY_TIER_2,),
+        "A3": (ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER),
+    }
+    authority_class = request.authority_class if request is not None else None
+    expected_status = {
+        "A2": ActionRoutingStatus.A2_APPROVAL_PENDING,
+        "A3": ActionRoutingStatus.A3_APPROVAL_PENDING,
+    }.get(authority_class)
+    pending_route = (
         gate.outcome is ActionGateOutcome.BLOCKED
-        and gate.routing_status is ActionRoutingStatus.A3_APPROVAL_PENDING
+        and gate.routing_status is expected_status
         and request is not None
-        and request.authority_class == "A3"
-        and request.required_roles == (
-            ApprovalRole.INCIDENT_LEAD_TIER_3,
-            ApprovalRole.SERVICE_OWNER,
-        )
+        and request.required_roles == authority_roles.get(authority_class)
         and gate.proposal.action_name == "isolate_endpoint"
     )
+    gate_condition_id = f"pending_{(authority_class or 'unknown').lower()}_gate"
     conditions = [ActionGateCondition(
-        "pending_a3_gate",
-        _met(pending_a3),
-        "pending_a3_gate_verified" if pending_a3 else "pending_a3_gate_missing",
+        gate_condition_id,
+        _met(pending_route),
+        f"{gate_condition_id}_verified" if pending_route else f"{gate_condition_id}_missing",
     )]
     evidence_matches = routing_matches_gate(gate, case, decision, attempts, sop_bundle)
     conditions.append(ActionGateCondition(

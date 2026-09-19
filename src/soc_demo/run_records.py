@@ -171,7 +171,7 @@ def _validate_document(document: Any) -> None:
         if isinstance(approval_simulation, dict) else None
     )
     if (version == 5) != (release_decision is not None):
-        raise RunFormatError("A3 release decisions require snapshot schema version 5")
+        raise RunFormatError("approval release decisions require snapshot schema version 5")
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
     if has_investigation:
@@ -228,7 +228,7 @@ def _validate_document(document: Any) -> None:
         ):
             raise RunFormatError("action result does not match its experiment run")
     if version == 5 and release_decision["outcome"] == "allowed" and action is None:
-        raise RunFormatError("an allowed A3 release requires a simulated action result")
+        raise RunFormatError("an allowed approval release requires a simulated action result")
     if not isinstance(run["terminal_outcome"], str) or not run["terminal_outcome"]:
         raise RunFormatError("snapshot requires a terminal outcome")
     for name in ("model_responses", "typesafe_responses"):
@@ -241,7 +241,7 @@ def _validate_document(document: Any) -> None:
 
 
 def _validate_action_release_transition(triage, triage_run, action, action_run) -> bool:
-    """Allow one exact A3 candidate to enter action execution after release."""
+    """Allow one exact A2 or A3 candidate to enter action execution after release."""
     proposals_changed = action_run.get("action_proposals") != triage_run.get("action_proposals")
     releases = action_run.get("action_release_decisions", [])
     if not proposals_changed and not releases:
@@ -254,38 +254,48 @@ def _validate_action_release_transition(triage, triage_run, action, action_run) 
         or len(releases) != 1
         or releases[0] != release
     ):
-        raise RunFormatError("action proposals require a recorded A3 release decision")
+        raise RunFormatError("action proposals require a recorded approval release decision")
     gates = [
         gate for gate in triage_run.get("action_gate_decisions", [])
         if gate.get("gate_id") == release.get("gate_id")
     ]
     if len(gates) != 1:
-        raise RunFormatError("A3 release must identify one original action gate")
+        raise RunFormatError("approval release must identify one original action gate")
     gate = gates[0]
     request = gate.get("approval_request")
+    authority_class = (
+        request.get("authority_class") if isinstance(request, dict) else None
+    )
+    expected_status = {
+        "A2": "a2_approval_pending",
+        "A3": "a3_approval_pending",
+    }
     if (
         gate.get("outcome") != "blocked"
         or not isinstance(request, dict)
-        or request.get("authority_class") != "A3"
+        or not isinstance(authority_class, str)
+        or authority_class not in expected_status
+        or gate.get("routing_status")
+        != expected_status[authority_class]
         or request.get("request_id") != release.get("approval_request_id")
         or gate.get("proposal") != release.get("proposal")
     ):
-        raise RunFormatError("A3 release must match its blocked proposal and request")
+        raise RunFormatError("approval release must match its blocked proposal and request")
     expected_proposals = [
         *triage_run.get("action_proposals", []), gate["proposal"],
     ]
     if action_run.get("action_proposals") != expected_proposals:
-        raise RunFormatError("A3 release must add only its exact blocked proposal")
+        raise RunFormatError("approval release must add only its exact blocked proposal")
     approval_simulation = simulation.get("result", {})
     expected_records = approval_simulation.get("approval_records", [])
     if (
         action.get("approval_records", []) != expected_records
         or action.get("role_approval_policy") != simulation.get("plan", {}).get("policy")
     ):
-        raise RunFormatError("A3 action execution must preserve its approved identities")
+        raise RunFormatError("action execution must preserve its approved identities")
     expected_approval_ids = [record.get("approval_id") for record in expected_records]
     if release.get("approval_record_ids") != expected_approval_ids:
-        raise RunFormatError("A3 release must identify its complete approval records")
+        raise RunFormatError("approval release must identify its complete approval records")
     return True
 
 
