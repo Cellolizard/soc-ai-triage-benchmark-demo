@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Mapping, Sequence
@@ -30,10 +31,11 @@ class GeminiClientConfig:
     base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     timeout_seconds: float = 60.0
     model: str | None = None
+    max_output_tokens: int | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "GeminiClientConfig":
-        """Create configuration from the `GEMINI_API_KEY` environment variable."""
+        """Read Gemini credentials, model, and response limits from environment variables."""
         values = os.environ if environ is None else environ
         api_key = values.get("GEMINI_API_KEY", "")
         model = values.get("GEMINI_MODEL", "")
@@ -41,6 +43,13 @@ class GeminiClientConfig:
             raise ModelError("GEMINI_API_KEY is required for a live Gemini client")
         if not model:
             raise ModelError("GEMINI_MODEL is required for a live Gemini client")
+        max_output_tokens = values.get("GEMINI_MAX_OUTPUT_TOKENS", "")
+        if not max_output_tokens:
+            raise ModelError("GEMINI_MAX_OUTPUT_TOKENS is required for a live Gemini client")
+        try:
+            output_limit = int(max_output_tokens)
+        except ValueError as error:
+            raise ModelError("GEMINI_MAX_OUTPUT_TOKENS must be a positive integer") from error
         return cls(
             api_key=api_key,
             base_url=values.get(
@@ -48,6 +57,7 @@ class GeminiClientConfig:
                 "https://generativelanguage.googleapis.com/v1beta",
             ),
             model=model,
+            max_output_tokens=output_limit,
         )
 
     def __post_init__(self) -> None:
@@ -59,6 +69,12 @@ class GeminiClientConfig:
             raise ModelError("timeout_seconds must be a number")
         if self.timeout_seconds <= 0:
             raise ModelError("timeout_seconds must be greater than zero")
+        if self.max_output_tokens is not None and (
+            not isinstance(self.max_output_tokens, int)
+            or isinstance(self.max_output_tokens, bool)
+            or self.max_output_tokens < 1
+        ):
+            raise ModelError("max_output_tokens must be a positive integer")
 
 
 @dataclass(slots=True)
@@ -68,6 +84,9 @@ class GeminiInteractionClient:
     config: GeminiClientConfig
     transport: JsonTransport = field(default_factory=UrllibJsonTransport)
     provider: str = "google"
+    _history_by_response: dict[tuple[str, str], tuple[dict[str, Any], ...]] = field(
+        default_factory=dict, init=False, repr=False,
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.config, GeminiClientConfig):
@@ -82,7 +101,9 @@ class GeminiInteractionClient:
             raise ModelError("request must be a ModelRequest value")
         if request.provider != self.provider:
             raise ModelError("request provider does not match the Gemini client")
-        payload = _gemini_request_payload(request)
+        payload = _gemini_request_payload(
+            request, self._history_for_request(request), self.config.max_output_tokens,
+        )
         started = time.monotonic()
         response = self.transport.post(
             f"{self.config.base_url.rstrip('/')}/interactions",
@@ -93,15 +114,83 @@ class GeminiInteractionClient:
         actual_latency_ms = int(round((time.monotonic() - started) * 1000))
         if response.status_code < 200 or response.status_code >= 300:
             raise ModelError(f"Gemini request failed with HTTP {response.status_code}")
-        return _normalize_gemini_response(request, response.body, actual_latency_ms)
+        normalized = _normalize_gemini_response(request, response.body, actual_latency_ms)
+        steps = response.body.get("steps", ())
+        if isinstance(steps, Sequence) and not isinstance(steps, (str, bytes)):
+            history = tuple(payload["input"]) + tuple(
+                dict(step) for step in steps if isinstance(step, Mapping)
+            )
+            self._history_by_response[(request.run_id, normalized.response_id)] = history
+        return normalized
+
+    def _history_for_request(self, request: ModelRequest) -> tuple[dict[str, Any], ...]:
+        state = request.input
+        previous_id = state.get("previous_response_id") if isinstance(state, Mapping) else None
+        if previous_id is None:
+            content = state if isinstance(state, str) else json.dumps(
+                state, sort_keys=True, ensure_ascii=True, allow_nan=False,
+            )
+            return ({
+                "type": "user_input",
+                "content": [{"type": "text", "text": content}],
+            },)
+        if not isinstance(previous_id, str) or not previous_id:
+            raise ModelError("previous_response_id must be a non-empty string")
+        prior = self._history_by_response.get((request.run_id, previous_id))
+        if prior is None:
+            raise ModelError("Gemini stateless history is unavailable for this response")
+        history = list(prior)
+        completed_ids = {
+            step.get("call_id") for step in history
+            if step.get("type") == "function_result"
+        }
+        function_calls = {
+            step.get("id"): step
+            for step in history if step.get("type") == "function_call"
+        }
+        tool_results = state.get("tool_results", ())
+        if not isinstance(tool_results, Sequence) or isinstance(tool_results, (str, bytes)):
+            raise ModelError("tool_results must be a sequence")
+        for result in tool_results:
+            if not isinstance(result, Mapping):
+                raise ModelError("tool result must be an object")
+            call_id = result.get("tool_call_id")
+            name = result.get("tool_name")
+            output = result.get("output")
+            if not isinstance(call_id, str) or not isinstance(name, str):
+                raise ModelError("tool result identity is invalid")
+            call = function_calls.get(call_id)
+            if call is None or call.get("name") != name:
+                raise ModelError("tool result does not match a prior Gemini function call")
+            if call_id in completed_ids:
+                continue
+            history.append({
+                "type": "function_result",
+                "name": name,
+                "call_id": call_id,
+                "result": [{
+                    "type": "text",
+                    "text": json.dumps(
+                        output, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                    ),
+                }],
+            })
+            completed_ids.add(call_id)
+        return tuple(history)
 
 
-def _gemini_request_payload(request: ModelRequest) -> dict[str, Any]:
+def _gemini_request_payload(
+    request: ModelRequest,
+    history: tuple[dict[str, Any], ...],
+    max_output_tokens: int | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": request.model,
-        "input": request.input,
+        "input": [dict(step) for step in history],
         "store": False,
     }
+    if max_output_tokens is not None:
+        payload["generation_config"] = {"max_output_tokens": max_output_tokens}
     if request.system_instruction is not None:
         payload["system_instruction"] = request.system_instruction
     if request.response_schema is not None:

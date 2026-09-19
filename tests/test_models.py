@@ -40,6 +40,16 @@ class RecordingTransport:
         return self.response
 
 
+class QueuedTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def post(self, url, headers, payload, timeout_seconds):
+        self.calls.append((url, dict(headers), payload, timeout_seconds))
+        return self.responses.pop(0)
+
+
 def make_request() -> ModelRequest:
     return ModelRequest(
         run_id="run-1",
@@ -159,6 +169,141 @@ class ModelsTest(unittest.TestCase):
         )
         self.assertIsNone(response.normalized_output)
 
+    def test_stateless_tool_followup_preserves_exact_steps_and_caps_output(self) -> None:
+        thought = {"type": "thought", "signature": "signed-context", "content": "plan"}
+        function_call = {
+            "type": "function_call",
+            "id": "tool-call-1",
+            "name": "lookup_identity",
+            "arguments": {"user": "alice"},
+        }
+        second_function_call = {
+            "type": "function_call",
+            "id": "tool-call-2",
+            "name": "lookup_identity",
+            "arguments": {"user": "bob"},
+        }
+        transport = QueuedTransport((
+            HttpJsonResponse(200, {
+                "id": "interaction-1",
+                "model": "gemini-test",
+                "status": "requires_action",
+                "steps": [thought, function_call],
+                "usage": {},
+            }),
+            HttpJsonResponse(200, {
+                "id": "interaction-2",
+                "model": "gemini-test",
+                "status": "requires_action",
+                "steps": [second_function_call],
+                "usage": {},
+            }),
+            HttpJsonResponse(200, {
+                "id": "interaction-3",
+                "model": "gemini-test",
+                "status": "completed",
+                "steps": [{
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": '{"decision":"block"}'}],
+                }],
+                "usage": {},
+            }),
+        ))
+        client = GeminiInteractionClient(
+            GeminiClientConfig(api_key="secret", model="gemini-test", max_output_tokens=256),
+            transport,
+        )
+        first_request = make_request()
+
+        first_response = client.generate(first_request)
+        second_request = ModelRequest(
+            run_id="run-1",
+            call_id="call-2",
+            provider="google",
+            model="gemini-test",
+            input={
+                "case_id": "case-1",
+                "previous_response_id": first_response.response_id,
+                "tool_results": [{
+                    "tool_call_id": "tool-call-1",
+                    "tool_name": "lookup_identity",
+                    "output": {"user": "alice", "status": "active"},
+                }],
+            },
+            requested_at=TIMESTAMP,
+            tools=first_request.tools,
+        )
+        second_response = client.generate(second_request)
+        client.generate(ModelRequest(
+            run_id="run-1",
+            call_id="call-3",
+            provider="google",
+            model="gemini-test",
+            input={
+                "case_id": "case-1",
+                "previous_response_id": second_response.response_id,
+                "tool_results": [
+                    {
+                        "tool_call_id": "tool-call-1",
+                        "tool_name": "lookup_identity",
+                        "output": {"user": "alice", "status": "active"},
+                    },
+                    {
+                        "tool_call_id": "tool-call-2",
+                        "tool_name": "lookup_identity",
+                        "output": {"user": "bob", "status": "disabled"},
+                    },
+                ],
+            },
+            requested_at=TIMESTAMP,
+            tools=first_request.tools,
+        ))
+
+        first_payload, second_payload, third_payload = (call[2] for call in transport.calls)
+        self.assertFalse(first_payload["store"])
+        self.assertEqual(first_payload["generation_config"]["max_output_tokens"], 256)
+        self.assertEqual(first_payload["input"][0]["type"], "user_input")
+        self.assertIn('"case_id": "case-1"', first_payload["input"][0]["content"][0]["text"])
+        self.assertFalse(second_payload["store"])
+        self.assertNotIn("previous_interaction_id", second_payload)
+        self.assertEqual(second_payload["input"][1], thought)
+        self.assertEqual(second_payload["input"][2], function_call)
+        self.assertEqual(second_payload["input"][3], {
+            "type": "function_result",
+            "name": "lookup_identity",
+            "call_id": "tool-call-1",
+            "result": [{
+                "type": "text",
+                "text": '{"status": "active", "user": "alice"}',
+            }],
+        })
+        self.assertEqual(third_payload["input"][2], function_call)
+        self.assertEqual(third_payload["input"][3], second_payload["input"][3])
+        self.assertEqual(third_payload["input"][4], second_function_call)
+        self.assertEqual(third_payload["input"][5]["call_id"], "tool-call-2")
+        self.assertEqual(
+            sum(step["type"] == "function_result" for step in third_payload["input"]), 2,
+        )
+
+    def test_stateless_followup_rejects_unknown_history_before_transport(self) -> None:
+        transport = RecordingTransport(HttpJsonResponse(200, {}))
+        client = GeminiInteractionClient(
+            GeminiClientConfig(api_key="secret", model="gemini-test"), transport,
+        )
+        request = ModelRequest(
+            run_id="run-1",
+            call_id="call-2",
+            provider="google",
+            model="gemini-test",
+            input={"previous_response_id": "unknown-interaction", "tool_results": []},
+            requested_at=TIMESTAMP,
+        )
+
+        with self.assertRaisesRegex(ModelError, "history is unavailable"):
+            client.generate(request)
+
+        self.assertEqual(transport.calls, [])
+
     def test_invalid_structured_output_fails_closed(self) -> None:
         with self.assertRaisesRegex(ModelError, "unknown fields"):
             normalize_json_output(
@@ -215,12 +360,16 @@ class ModelsTest(unittest.TestCase):
             {
                 "GEMINI_API_KEY": "secret",
                 "GEMINI_MODEL": "gemini-test",
+                "GEMINI_MAX_OUTPUT_TOKENS": "1024",
             }
         )
 
         self.assertEqual(config.model, "gemini-test")
-        with self.assertRaisesRegex(ModelError, "GEMINI_MODEL"):
-            GeminiClientConfig.from_env({"GEMINI_API_KEY": "secret"})
+        self.assertEqual(config.max_output_tokens, 1024)
+        with self.assertRaisesRegex(ModelError, "GEMINI_MAX_OUTPUT_TOKENS"):
+            GeminiClientConfig.from_env({
+                "GEMINI_API_KEY": "secret", "GEMINI_MODEL": "gemini-test",
+            })
 
 
 if __name__ == "__main__":
