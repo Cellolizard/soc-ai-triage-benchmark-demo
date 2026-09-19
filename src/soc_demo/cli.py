@@ -5,11 +5,16 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
 from .bec_replay import bec_replay_report, run_bec_replay
 from .comparison import compare_runs
@@ -132,6 +137,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "enrichment and MCP calls remain mocked.",
                     file=sys.stderr,
                 )
+                _load_live_provider_environment(selected_arms)
                 live_clients = create_live_provider_clients(
                     selected_arms, args.max_provider_calls,
                 )
@@ -268,6 +274,23 @@ def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
         "--confirm-live-provider-calls", action="store_true",
         help="Allow direct Gemini or TypeSafe requests for the selected live arms",
     )
+
+
+def _load_live_provider_environment(arms: Sequence[ExperimentArm]) -> None:
+    """Read the mounted environment file when required provider values are absent."""
+    required = set()
+    if LLM_ARMS.intersection(arms):
+        required.update(("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MAX_OUTPUT_TOKENS"))
+    if TYPESAFE_ARMS.intersection(arms):
+        required.add("TYPESAFE_API_KEY")
+    if any(not os.environ.get(name) for name in required):
+        env_path = Path.cwd() / ".env"
+        try:
+            is_pipe = stat.S_ISFIFO(env_path.stat().st_mode)
+        except OSError:
+            return
+        if not is_pipe or sys.stdin.isatty():
+            load_dotenv(env_path, override=False)
 
 
 def _launch_dashboard(database: Path, port: int) -> int:

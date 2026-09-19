@@ -13,6 +13,8 @@ Standalone, synthetic, Google SecOps-shaped research harness for evaluating wher
 ## Configuration
 
 Use [`.env.example`](.env.example) as the environment-variable reference.
+For live runs, missing process variables are read from a root `.env` file;
+existing process variables take precedence.
 
 Provider credentials alone never enable external requests. Live corpus runs require
 an explicit mode, confirmation, case, arm, run group, and provider-call bound.

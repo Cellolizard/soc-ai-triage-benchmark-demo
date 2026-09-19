@@ -12,7 +12,7 @@ license = { text = "TBD" }
 authors = [
     { name = "Mitchell Rudoll" },
 ]
-dependencies = []
+dependencies = ["python-dotenv>=1.1.2,<2"]
 
 [project.optional-dependencies]
 dashboard = ["streamlit>=1.64,<2"]

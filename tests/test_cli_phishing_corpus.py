@@ -2,16 +2,19 @@
 
 import io
 import json
+import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from soc_demo.cli import main
+from soc_demo.cli import _load_live_provider_environment, main
 from soc_demo.domain import ExperimentArm, RunMode
 from soc_demo.gemini import GeminiClientConfig
-from soc_demo.live_providers import LiveProviderClients, ProviderCallBudget
+from soc_demo.live_providers import (
+    LiveProviderClients, ProviderCallBudget, create_live_provider_clients,
+)
 from soc_demo.phishing_profile import load_phishing_experiment_profile
 from soc_demo.sqlite_runs import SqliteRunStore
 from soc_demo.typesafe import TypeSafeClientConfig, TypeSafeProviderError
@@ -22,6 +25,64 @@ PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v3.json"
 
 
 class PhishingCorpusCliTest(unittest.TestCase):
+    def test_live_cli_loads_mounted_dotenv_before_provider_setup(self):
+        class ProviderSetupReached(Exception):
+            pass
+
+        profile = PROFILE_PATH
+        scenario_id = "frontier-phishing-credential-001"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env").write_text(
+                "TYPESAFE_API_KEY=mounted-test-key\n", encoding="utf-8",
+            )
+            database = root / "runs.sqlite3"
+            captured = {}
+            error_output = io.StringIO()
+
+            def create_clients(arms, maximum_calls):
+                clients = create_live_provider_clients(arms, maximum_calls)
+                captured["api_key"] = clients.typesafe_config.api_key
+                raise ProviderSetupReached
+
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("soc_demo.cli.create_live_provider_clients", side_effect=create_clients),
+                patch("soc_demo.cli.Path.cwd", return_value=root),
+                redirect_stderr(error_output),
+            ):
+                with self.assertRaises(ProviderSetupReached):
+                    main([
+                        "corpus", "--mode", "live", "--confirm-live-provider-calls",
+                        "--profile", str(profile), "--database", str(database),
+                        "--run-group", "dotenv-provider-setup", "--scenario", scenario_id,
+                        "--arm", ExperimentArm.API_TYPESAFE.value,
+                        "--max-provider-calls", "1",
+                    ])
+
+        self.assertEqual(captured["api_key"], "mounted-test-key")
+
+    def test_live_environment_preserves_process_credentials_without_reading_dotenv(self):
+        with patch.dict(os.environ, {"TYPESAFE_API_KEY": "process-test-key"}, clear=True):
+            with patch("soc_demo.cli.load_dotenv") as load_dotenv:
+                _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
+
+        load_dotenv.assert_not_called()
+
+    def test_live_environment_skips_a_mounted_pipe_without_interactive_input(self):
+        with TemporaryDirectory() as directory:
+            env_path = Path(directory) / ".env"
+            os.mkfifo(env_path)
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("soc_demo.cli.Path.cwd", return_value=Path(directory)),
+                patch("soc_demo.cli.sys.stdin", io.StringIO()),
+                patch("soc_demo.cli.load_dotenv") as load_dotenv,
+            ):
+                _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
+
+        load_dotenv.assert_not_called()
+
     def test_command_saves_all_arms_and_pairs_the_selected_case(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"
