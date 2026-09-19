@@ -122,6 +122,7 @@ class ActionGateOutcome(str, Enum):
 class ActionRoutingStatus(str, Enum):
     """Describe the next authority step for a gated proposal."""
 
+    A2_APPROVAL_PENDING = "a2_approval_pending"
     A3_APPROVAL_PENDING = "a3_approval_pending"
     LEGAL_DIRECTION_PENDING = "legal_direction_pending"
     UNRESOLVED = "unresolved"
@@ -1092,28 +1093,40 @@ class ActionGateDecision:
             raise SchemaError("routing_status must be an ActionRoutingStatus value")
         if self.outcome is ActionGateOutcome.ALLOWED and self.routing_status is not None:
             raise SchemaError("an allowed action must not have a pending authority route")
-        if (self.routing_status is ActionRoutingStatus.A3_APPROVAL_PENDING) != (
-            self.approval_request is not None
-        ):
-            raise SchemaError("A3 routing status must match its pending request")
+        pending_statuses = {
+            ActionRoutingStatus.A2_APPROVAL_PENDING,
+            ActionRoutingStatus.A3_APPROVAL_PENDING,
+        }
+        if (self.routing_status in pending_statuses) != (self.approval_request is not None):
+            raise SchemaError("pending approval status must match its request")
         if self.approval_request is not None:
             request = self.approval_request
             if not isinstance(request, PendingApprovalRequest):
                 raise SchemaError("approval_request must be a PendingApprovalRequest value")
+            expected_route = {
+                "A2": (
+                    ActionRoutingStatus.A2_APPROVAL_PENDING,
+                    (ApprovalRole.SECURITY_TIER_2,),
+                    {"AUTH-02", "EM-HI-03"},
+                ),
+                "A3": (
+                    ActionRoutingStatus.A3_APPROVAL_PENDING,
+                    (ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER),
+                    {"AUTH-02", "AUTH-04"},
+                ),
+            }.get(request.authority_class)
             if (
-                self.outcome is not ActionGateOutcome.BLOCKED
+                expected_route is None
+                or self.routing_status is not expected_route[0]
+                or self.outcome is not ActionGateOutcome.BLOCKED
                 or request.gate_id != self.gate_id
                 or request.proposal_id != self.proposal.proposal_id
                 or request.initiator != self.proposal.proposed_by
                 or request.requested_at != self.evaluated_at
                 or not set(request.evidence_refs).issubset(self.proposal.evidence_refs)
-                or request.authority_class != "A3"
-                or request.required_roles != (
-                    ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER,
-                )
-                or len(request.requirement_refs) != 2
+                or request.required_roles != expected_route[1]
                 or {ref.artifact_id for ref in request.requirement_refs}
-                != {"AUTH-02", "AUTH-04"}
+                != expected_route[2]
             ):
                 raise SchemaError("pending approval request must match its blocked gate")
 

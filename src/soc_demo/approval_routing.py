@@ -41,7 +41,7 @@ def check_pending_route_plan(
     policy: RoleApprovalPolicy,
     owner_bindings: tuple[OwnerIdentityBinding, ...],
 ) -> RoutePlanReadiness:
-    """Require an exact A3 plan and an attributable, distinct service owner."""
+    """Require an exact A2 or A3 plan and attributable human identities."""
     if not isinstance(gate, ActionGateDecision):
         raise ApprovalError("gate must be an ActionGateDecision value")
     if not isinstance(policy, RoleApprovalPolicy):
@@ -56,6 +56,12 @@ def check_pending_route_plan(
     request = gate.approval_request
     if request is None:
         return RoutePlanReadiness(False, "no_pending_request")
+    expected_roles = {
+        "A2": (ApprovalRole.SECURITY_TIER_2,),
+        "A3": (ApprovalRole.INCIDENT_LEAD_TIER_3, ApprovalRole.SERVICE_OWNER),
+    }.get(request.authority_class)
+    if expected_roles is None or request.required_roles != expected_roles:
+        return RoutePlanReadiness(False, "approval_roles_not_exact")
     plan = next((item for item in policy.plans if item.proposal_id == request.proposal_id), None)
     if plan is None:
         return RoutePlanReadiness(False, "approval_plan_missing")
@@ -83,20 +89,27 @@ def check_pending_route_plan(
     binding = matches[0]
     principals = {principal.principal_id: principal for principal in policy.principals}
     owner = principals.get(binding.principal_id)
-    owner_grant = next(item.authority for item in plan.requirements
-                       if item.authority.role is ApprovalRole.SERVICE_OWNER)
-    if owner is None or not owner.human or owner_grant not in owner.grants:
-        return RoutePlanReadiness(False, "accountable_owner_role_missing")
+    if owner is None or not owner.human:
+        return RoutePlanReadiness(False, "accountable_owner_identity_missing")
+    if request.authority_class == "A3":
+        owner_grant = next(item.authority for item in plan.requirements
+                           if item.authority.role is ApprovalRole.SERVICE_OWNER)
+        if owner_grant not in owner.grants:
+            return RoutePlanReadiness(False, "accountable_owner_role_missing")
 
     requester = principals[plan.requester_id]
     if owner.principal_id == requester.principal_id or (
         requester.human and owner.person_id == requester.person_id
     ):
         return RoutePlanReadiness(False, "requester_is_owner")
-    lead_grant = next(item.authority for item in plan.requirements
-                      if item.authority.role is ApprovalRole.INCIDENT_LEAD_TIER_3)
+    approver_role = (
+        ApprovalRole.INCIDENT_LEAD_TIER_3
+        if request.authority_class == "A3" else ApprovalRole.SECURITY_TIER_2
+    )
+    approver_grant = next(item.authority for item in plan.requirements
+                          if item.authority.role is approver_role)
     if not any(
-        principal.human and lead_grant in principal.grants
+        principal.human and approver_grant in principal.grants
         and principal.person_id != owner.person_id
         and (not requester.human or principal.person_id != requester.person_id)
         for principal in policy.principals
