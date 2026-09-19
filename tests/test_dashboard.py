@@ -245,6 +245,39 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_overview_label_coverage_uses_saved_scenario_contract(self):
+        from types import SimpleNamespace
+
+        from soc_demo.dashboard_overview import _label_coverage
+
+        snapshot = SimpleNamespace(to_dict=lambda: {
+            "experiment_input": {
+                "decision_contract": {
+                    "questions": [
+                        {"question_id": "execution"},
+                        {"question_id": "host_scope"},
+                    ],
+                },
+                "scenario": {
+                    "ground_truth": {
+                        "judgments": [{"question_id": "execution"}],
+                        "required_actions": [],
+                    },
+                },
+            },
+        })
+        row = SimpleNamespace(scenario_id="endpoint-malware", run_id="run-1")
+        store = SimpleNamespace(get=lambda run_id: snapshot if run_id == "run-1" else None)
+
+        label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
+            store, (row,), ("endpoint-malware",),
+        )
+
+        self.assertEqual(label_counts, {"endpoint-malware": 1})
+        self.assertEqual(required_counts, {"endpoint-malware": 0})
+        self.assertEqual(labeled_total, 1)
+        self.assertEqual(possible_labels, 2)
+
     def test_partial_overview_discloses_failed_and_unrun_architectures(self):
         scenario_id = "frontier-phishing-cloud-privileged-001"
         arms = (ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE)

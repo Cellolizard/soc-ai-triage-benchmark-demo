@@ -12,7 +12,6 @@ from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
 from .domain import ExperimentArm, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
-from .phishing_decision import phishing_decision_contract
 from .run_records import RunStore, RunSummary
 
 
@@ -206,7 +205,6 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
 
 
 def _label_coverage(store, group_rows, scenario_ids):
-    contracts = {question.question_id for question in phishing_decision_contract().questions}
     label_counts = {}
     required_counts = {}
     possible_labels = 0
@@ -215,11 +213,12 @@ def _label_coverage(store, group_rows, scenario_ids):
         scenario_rows = [row for row in group_rows if row.scenario_id == scenario_id]
         snapshot = store.get(scenario_rows[0].run_id) if scenario_rows else None
         ground_truth = _ground_truth(snapshot)
-        labels = _labeled_question_count(ground_truth, contracts)
+        question_ids = set(_decision_question_ids(snapshot))
+        labels = _labeled_question_count(ground_truth, question_ids)
         label_counts[scenario_id] = labels
         required_counts[scenario_id] = len(ground_truth.get("required_actions", []))
-        if ground_truth:
-            possible_labels += len(contracts)
+        if ground_truth and question_ids:
+            possible_labels += len(question_ids)
             labeled_total += labels
     return label_counts, required_counts, labeled_total, possible_labels
 
@@ -357,7 +356,7 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
                     name = "Unscored"
                 else:
                     denominator = _criterion_denominator(
-                        criterion, snapshot, phishing_decision_contract().questions,
+                        criterion, snapshot, _decision_question_ids(snapshot),
                     )
                     name = (
                         f"{result.score * 100:.0f}% · "
@@ -708,24 +707,25 @@ def _render_scenario_differences(report: ComparisonReport) -> None:
 
 
 def _render_evaluation_details(store, report):
-    contracts = {question.question_id for question in phishing_decision_contract().questions}
     coverage = {}
     for comparison in report.comparisons:
         snapshot = store.get(comparison.run_id)
         ground_truth = _ground_truth(snapshot)
-        if ground_truth:
+        question_ids = set(_decision_question_ids(snapshot))
+        if ground_truth and question_ids:
             coverage[comparison.metrics.scenario_id] = {
-                "labeled": _labeled_question_count(ground_truth, contracts),
+                "labeled": _labeled_question_count(ground_truth, question_ids),
+                "possible": len(question_ids),
                 "required": len(ground_truth.get("required_actions", [])),
                 "missing": tuple(sorted(
-                    contracts - _labeled_question_ids(ground_truth, contracts)
+                    question_ids - _labeled_question_ids(ground_truth, question_ids)
                 )),
             }
     if coverage:
         st.dataframe([
             {
                 "Scenario": scenario_id,
-                "Labeled questions": f"{value['labeled']} / {len(contracts)}",
+                "Labeled questions": f"{value['labeled']} / {value['possible']}",
                 "Required actions": str(value["required"]),
                 "Missing labels": ", ".join(value["missing"]) or "None",
             }
@@ -796,7 +796,7 @@ def _criterion_result(evaluations, criterion):
 def _criterion_denominator(criterion, snapshot, questions):
     ground_truth = _ground_truth(snapshot)
     if criterion == "judgment_accuracy":
-        return _labeled_question_count(ground_truth, {item.question_id for item in questions})
+        return _labeled_question_count(ground_truth, set(questions))
     if criterion == "required_action_coverage":
         return len(ground_truth.get("required_actions", []))
     return 1
@@ -826,6 +826,25 @@ def _ground_truth(snapshot):
     scenario = snapshot.to_dict().get("experiment_input", {}).get("scenario", {})
     value = scenario.get("ground_truth")
     return value if isinstance(value, dict) else {}
+
+
+def _decision_question_ids(snapshot):
+    if snapshot is None:
+        return ()
+    experiment_input = snapshot.to_dict().get("experiment_input", {})
+    contract = experiment_input.get("decision_contract")
+    if not isinstance(contract, dict):
+        return ()
+    questions = contract.get("questions")
+    if not isinstance(questions, list):
+        return ()
+    return tuple(
+        item["question_id"]
+        for item in questions
+        if isinstance(item, dict)
+        and isinstance(item.get("question_id"), str)
+        and item["question_id"]
+    )
 
 
 def _labeled_question_ids(ground_truth, contracts):
