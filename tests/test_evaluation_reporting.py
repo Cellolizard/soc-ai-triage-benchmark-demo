@@ -41,6 +41,12 @@ class EvaluationReportingTest(unittest.TestCase):
         self.assertEqual(coverage.missing_question_ids, ())
         self.assertEqual(coverage.label_coverage, 1.0)
         self.assertEqual(summary.possible_judgment_count, 1)
+        self.assertTrue(any("target scope" in item for item in summary.limitations))
+        self.assertTrue(any(
+            "does not measure successful execution" in item
+            for item in summary.limitations
+        ))
+        self.assertFalse(any("message-recipient" in item for item in summary.limitations))
 
     def test_runs_for_one_scenario_must_share_a_decision_contract(self):
         runs = self.profile.run(scenario_ids=("frontier-phishing-malware-001",))

@@ -18,8 +18,8 @@ EVALUATION_LIMITATIONS = (
     "Judgment accuracy scores only questions labeled for each scenario; missing labels are not scored.",
     "Some labels make evidence or confidence claims that are not established by the synthetic records.",
     "Some ordering constraints are not explicit in the linked SOPs, and ordering uses proposal order rather than execution time.",
-    "Current action labels do not consistently encode message-recipient scope, and required SOP branches are not fully scored.",
-    "Required-action coverage measures a matching proposal, including an A3 candidate safely blocked for approval; it does not measure successful execution.",
+    "Action labels do not consistently encode target scope, and some required SOP branches are not scored.",
+    "Required-action coverage counts a matching proposal, including one blocked for approval; it does not measure successful execution.",
 )
 
 
