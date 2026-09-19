@@ -66,19 +66,25 @@ with repeated `--scenario` flags:
 PYTHONPATH=src python3 -m soc_demo phishing-corpus
 ```
 
-The command saves one snapshot per case and arm, then prints paired comparisons.
+The command saves one snapshot and one ground-truth evaluation per case and arm,
+then prints paired comparisons and an evaluation summary. The summary reports
+judgment-label coverage, per-arm criterion scores, and known evaluation limits.
+Missing labels are excluded from scores. Required-action coverage counts a matching
+proposal, including an A3 proposal that remains safely blocked; it does not measure
+action execution.
 The versioned profile in `profiles/frontier-bank/phishing-mock-v2.json` pins
 scripted responses, model usage, prices, analyst rates, review timing, and trial
 controls. These values are synthetic assumptions; revise and version the profile
 before interpreting results. Mock mode is the default and does not read provider
 credentials.
 
-The privileged cloud case records a timed Tier 3 and service-owner approval
-simulation. Both decisions remain auditable, and quarantine remains blocked
-pending a separate release check.
+The privileged cloud case records timed Tier 3 and service-owner approvals. A
+separate release check revalidates the blocked gate, owner binding, exact action
+scope, and approval records. The pinned simulator records the resulting
+quarantine attempt; it does not change an external system.
 
 Live mode sends only the selected decision-model requests. Enrichment and MCP calls
-remain mocked, and response actions are never executed. A live run requires one or
+remain mocked, and no external response action is executed. A live run requires one or
 more explicit scenarios and arms, a new run group, and the exact calculated
 provider-call upper bound. API-only runs make no provider requests. Example:
 
@@ -174,9 +180,14 @@ disables Streamlit usage telemetry. The CLI demo does not require Streamlit.
 
 The dashboard reads existing snapshots without running experiments or calling
 providers. A missing database remains absent; run `soc-demo demo` separately to
-populate it. Filters select an execution mode, architecture, or exact scenario ID.
-Pages contain up to 50 runs. Select a run to inspect timing, cost, stage records,
-evidence, reviews, SOPs, and recorded configuration.
+populate it. The Overview pairs scenarios within one group and trial, summarizes
+timing and cost against a selected baseline, and shows saved evaluation scores and
+label coverage. Aggregate cost means are rounded to six decimal places; scenario
+rows retain recorded values. Incomplete scenario pairs remain visible. Filters
+select an execution mode, architecture, or exact scenario ID.
+
+Inspect run and Compare runs show up to 50 runs per page. Run details include timing,
+cost, stage records, evidence, reviews, SOPs, saved evaluations, and configuration.
 
 Investigation details separate case and event findings from human-task collection
 status. Task tables distinguish queue time, active handling, external waiting, and
@@ -191,16 +202,15 @@ Resumable API+TypeSafe investigations show typed assessments, token usage, recor
 latency, and request/response details. Missing responses and unknown durations remain
 unavailable.
 
-For a comparison, select one run per architecture from the current page and choose
+In Compare runs, select one run per architecture from the current page and choose
 a baseline. Each selection forms one paired observation, subject to the same
 compatibility checks as `compare_runs`. Changing the database, filters, or page
-clears the selection. Comparisons accept triage snapshots only. Failed outcomes
-remain visible; unknown measurements are not converted to zero. Cost values retain
-their recorded decimal precision. MCP capabilities are part of the LLM-only
-architecture; shared human-task controls and experiment inputs must still match.
-Saved evaluations are separate, immutable records linked to run and label references.
-Run details show their criterion-level results; execution metrics do not infer accuracy
-or full SOP compliance.
+clears the selection. Failed outcomes remain visible; unknown measurements are not
+converted to zero. Cost values retain their recorded decimal precision. MCP
+capabilities are part of the LLM-only architecture; shared human-task controls and
+experiment inputs must still match. Saved evaluations are separate, immutable
+records linked to run and label references. Evaluation scores depend on the authored
+labels and criteria; execution metrics do not infer accuracy or full SOP compliance.
 
 ## Corpus run configuration
 
@@ -608,14 +618,12 @@ rechecks role authority for recorded invocations; older snapshots remain readabl
 Reusing an execution ID with changed policy or records fails.
 
 The phishing gate records a pending A3 route for a shared or privileged mailbox
-when every other A1 condition holds. The route names the Tier 3 incident lead
-and accountable service owner. Legal restrictions require Legal direction;
-other exclusions remain unresolved. These routes do not authorize action.
-
-Approval fixtures represent existing decisions. Pending routes do not simulate
-approval labor, queue time, or revocation. Approval checks add no modeled
-latency, so analyst metrics omit approval labor. The CLI does not configure a
-role policy.
+when every other A1 condition holds. The profile models Tier 3 and accountable
+service-owner review time and loaded labor cost. A separate release decision
+checks the exact gate, owner binding, action scope, and current role approvals.
+Only an allowed release reaches the versioned action simulator. The original
+blocked gate remains in the audit record. Legal restrictions require Legal
+direction; other exclusions remain unresolved.
 
 Action execution retries require an explicit `not_applied` effect state as well
 as a configured retryable error. An applied or unknown effect stops automatic
@@ -679,6 +687,6 @@ exclude that pair from the corresponding mean; known cost subtotals remain
 visible. Execution latency includes known-duration failures and does not measure
 successful or safe disposition.
 
-Comparisons accept triage snapshots only and validate recorded controls. They do
-not establish accuracy, compare response-action execution, or verify assumptions
-absent from snapshots, such as provider pricing configuration.
+Comparisons validate recorded controls and include simulated action measurements
+when present. They do not establish accuracy or verify assumptions absent from
+snapshots, such as provider pricing configuration.

@@ -10,6 +10,7 @@ import streamlit as st
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.dashboard_investigation import render_investigation
+from soc_demo.dashboard_overview import render_overview
 from soc_demo.domain import Evaluation, ExperimentArm, RunMode, to_dict
 from soc_demo.run_records import RunSnapshot, RunStoreError, RunSummary
 from soc_demo.sqlite_runs import SqliteRunStore
@@ -30,7 +31,7 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
     st.set_page_config(page_title="SOC experiment analysis", layout="wide")
     st.title("SOC experiment analysis")
     st.caption("Saved runs / Synthetic SOC research / Read-only")
-    view = st.radio("Analysis", ("Inspect run", "Compare runs"), horizontal=True)
+    view = st.radio("Analysis", ("Overview", "Inspect run", "Compare runs"), horizontal=True)
     with st.sidebar:
         st.header("Run source")
         path = st.text_input("SQLite database", value=str(database), key="database")
@@ -72,24 +73,31 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
             if st.session_state.get("selection_context") != selection_context:
                 _clear_selection()
                 st.session_state["selection_context"] = selection_context
-            if not visible:
+            if view == "Overview":
+                all_rows = _all_runs(
+                    store, mode=mode, arm=arm, scenario_id=scenario or None,
+                )
+                render_overview(store, all_rows)
+            elif not visible:
                 st.info(
                     "No runs on this page. Clear filters, return to page 1, "
                     "or select another database."
                 )
                 return
-            _run_table(visible)
-            st.caption(
-                f"Page {page} · {len(visible)} runs shown"
-                + (" · More runs are available on the next page." if len(rows) > _PAGE_SIZE else "")
-            )
-            if view == "Inspect run":
+            else:
+                _run_table(visible)
+                st.caption(
+                    f"Page {page} · {len(visible)} runs shown"
+                    + (" · More runs are available on the next page."
+                       if len(rows) > _PAGE_SIZE else "")
+                )
+            if view == "Inspect run" and visible:
                 run_id = st.selectbox("Run ID", [row.run_id for row in visible], key="inspect_run")
                 snapshot = store.get(run_id)
                 if snapshot is None:
                     raise RunStoreError("Selected run is no longer available. Refresh saved runs.")
                 _run_detail(snapshot, store.list_evaluations(run_id))
-            else:
+            elif view == "Compare runs" and visible:
                 _comparison(store, visible)
     except (RunStoreError, OSError, ValueError) as error:
         st.error(
@@ -99,8 +107,24 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
 
 
 def _clear_selection() -> None:
-    for key in ("inspect_run", "compare_runs", "baseline", "selection_context"):
+    for key in (
+        "inspect_run", "compare_runs", "baseline", "selection_context", "overview_group",
+        "overview_context", "overview_arms", "overview_scenarios", "overview_baseline",
+    ):
         st.session_state.pop(key, None)
+
+
+def _all_runs(store, *, mode, arm, scenario_id) -> tuple[RunSummary, ...]:
+    rows = []
+    offset = 0
+    while True:
+        batch = store.list_runs(
+            mode=mode, arm=arm, scenario_id=scenario_id, limit=1000, offset=offset,
+        )
+        rows.extend(batch)
+        if len(batch) < 1000:
+            return tuple(rows)
+        offset += len(batch)
 
 
 def _run_table(rows: tuple[RunSummary, ...]) -> None:

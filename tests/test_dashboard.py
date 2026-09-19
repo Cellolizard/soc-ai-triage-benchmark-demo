@@ -4,7 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
@@ -34,6 +34,11 @@ def bec_snapshot(config):
 
 def table_with(app, column):
     return next(item.value for item in app.dataframe if column in item.value.columns)
+
+
+def inspect_run(app, run_id):
+    app.radio[0].set_value("Inspect run").run()
+    return app.selectbox(key="inspect_run").set_value(run_id).run()
 
 
 class DashboardCommandTest(unittest.TestCase):
@@ -143,6 +148,50 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_overview_aggregates_compatible_scenarios_and_labeled_evaluations(self):
+        output = StringIO()
+        with redirect_stderr(StringIO()), redirect_stdout(output):
+            result = main([
+                "phishing-corpus",
+                "--profile", str(ROOT / "profiles/frontier-bank/phishing-mock-v2.json"),
+                "--database", str(self.path),
+                "--scenario", "frontier-phishing-malware-001",
+                "--scenario", "frontier-phishing-credential-001",
+                "--scenario", "frontier-phishing-cloud-privileged-001",
+            ])
+        self.assertEqual(result, 0)
+        before = self.path.read_bytes()
+
+        app = self.app()
+
+        self.assertEqual(app.radio[0].value, "Overview")
+        comparison = table_with(app, "Mean Δ time (ms)")
+        self.assertEqual(len(comparison), len(ExperimentArm))
+        self.assertEqual(set(comparison["Paired cases"]), {3})
+        mean_costs = table_with(app, "Mean known cost / case (USD)")
+        self.assertTrue(
+            mean_costs["Mean known cost / case (USD)"].astype(str)
+            .str.fullmatch(r"\d+\.\d{6}").all()
+        )
+        self.assertEqual(
+            comparison.set_index("Architecture").loc["API-only", "Mean Δ time (ms)"],
+            0,
+        )
+        evaluation = table_with(app, "Judgment score")
+        self.assertEqual(len(evaluation), len(ExperimentArm))
+        self.assertTrue(any("labeled assessment answers" in item.value for item in app.warning))
+        scenario_rows = next(
+            item.value for item in app.dataframe
+            if {"Scenario", "Action success / dispatch"}.issubset(item.value.columns)
+        )
+        cloud_actions = scenario_rows.loc[
+            scenario_rows["Scenario"] == "frontier-phishing-cloud-privileged-001",
+            "Action success / dispatch",
+        ]
+        self.assertEqual(set(cloud_actions), {"1 / 1"})
+        self.assertFalse(app.exception)
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_failed_run_keeps_unknown_totals_and_exact_known_costs(self):
         with SqliteRunStore(self.path) as store:
             store.save_many((
@@ -150,7 +199,7 @@ class DashboardTest(unittest.TestCase):
                 make_snapshot(ExperimentArm.LLM_ONLY, run_id="failed", failed=True),
             ))
         app = self.app()
-        app.selectbox(key="inspect_run").set_value("failed").run()
+        inspect_run(app, "failed")
         timing = app.dataframe[1].value.set_index("Measurement")
         cost = app.dataframe[2].value.set_index("Category")
         self.assertEqual(timing.loc["Execution total", "Milliseconds"], "Unavailable")
@@ -174,7 +223,7 @@ class DashboardTest(unittest.TestCase):
         before = self.path.read_bytes()
 
         app = self.app()
-        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        inspect_run(app, snapshot.summary.run_id)
 
         criteria = table_with(app, "Criterion")
         self.assertEqual(criteria.iloc[0]["Criterion"], "judgment_accuracy")
@@ -189,7 +238,7 @@ class DashboardTest(unittest.TestCase):
             store.save_many((snapshot, make_snapshot(ExperimentArm.API_ONLY, run_id="legacy")))
         before = self.path.read_bytes()
         app = self.app()
-        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        inspect_run(app, snapshot.summary.run_id)
         tasks = table_with(app, "Collection status")
         self.assertEqual(tasks.iloc[0]["Collection status"], "completed")
         self.assertEqual(tasks.iloc[0]["Queue (ms)"], 60_000)
@@ -219,7 +268,7 @@ class DashboardTest(unittest.TestCase):
             store.save_many((snapshot, stopped))
         before = self.path.read_bytes()
         app = self.app()
-        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        inspect_run(app, snapshot.summary.run_id)
         tasks = table_with(app, "Collection status")
         self.assertEqual(tasks.iloc[0]["Collection status"], "no_response")
         self.assertEqual(tasks.iloc[0]["Labor (USD)"], "Unavailable")
@@ -239,7 +288,7 @@ class DashboardTest(unittest.TestCase):
             run_demo(store)
         before = self.path.read_bytes()
         app = self.app()
-        app.selectbox(key="inspect_run").set_value(f"{DEMO_VERSION}-llm_only").run()
+        inspect_run(app, f"{DEMO_VERSION}-llm_only")
 
         activity = table_with(app, "Requested tools").set_index("Turn")
         self.assertIn("lookup_url_lookup", activity.loc[1, "Requested tools"])
@@ -276,7 +325,7 @@ class DashboardTest(unittest.TestCase):
         before = self.path.read_bytes()
 
         app = self.app()
-        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+        inspect_run(app, snapshot.summary.run_id)
 
         self.assertFalse(app.exception)
         table = table_with(app, "Answer summary").set_index("Turn")
