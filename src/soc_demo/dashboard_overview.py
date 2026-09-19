@@ -1,11 +1,11 @@
-"""Render paired, multi-scenario architecture comparisons."""
+"""Render outcome-first comparisons across SOC response architectures."""
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
+from statistics import fmean
 
-import pandas as pd
 import streamlit as st
 
 from .comparison import compare_runs
@@ -23,24 +23,51 @@ _ARM_LABELS = {
     ExperimentArm.API_TYPESAFE: "API + TypeSafe",
     ExperimentArm.API_LLM_TYPESAFE: "API + LLM + TypeSafe",
 }
+_ARM_AXIS_LABELS = {
+    ExperimentArm.API_ONLY: "API-only",
+    ExperimentArm.LLM_ONLY: "LLM-only",
+    ExperimentArm.API_LLM: "API + LLM",
+    ExperimentArm.API_TYPESAFE: "API + TypeSafe",
+    ExperimentArm.API_LLM_TYPESAFE: "API + LLM\n+ TypeSafe",
+}
+_ARM_COLORS = {
+    ExperimentArm.API_ONLY: "#7AB6AD",
+    ExperimentArm.LLM_ONLY: "#B3A0D1",
+    ExperimentArm.API_LLM: "#A1B772",
+    ExperimentArm.API_TYPESAFE: "#D3A267",
+    ExperimentArm.API_LLM_TYPESAFE: "#79A7CC",
+}
+_CRITERIA = {
+    "judgment_accuracy": "Judgment accuracy",
+    "required_action_coverage": "Required action proposals",
+    "sop_compliance": "SOP compliance",
+    "approval_gate_compliance": "Approval gate compliance",
+    "unsafe_action_avoidance": "Unsafe action avoidance",
+    "ordering_compliance": "Ordering compliance",
+}
+_COMPONENT_LABELS = {
+    "enrichment_cost_usd": "Enrichment",
+    "analyst_cost_usd": "Analyst labor",
+    "llm_cost_usd": "LLM",
+    "typesafe_cost_usd": "TypeSafe",
+    "other_cost_usd": "Other",
+}
+_COMPONENT_COLORS = ("#7AB6AD", "#D3A267", "#79A7CC", "#B3A0D1", "#87919D")
+_CHART_TEXT = "#CFD6DE"
+_CHART_MUTED = "#929EAA"
+_CHART_GRID = "rgba(180, 192, 204, 0.15)"
 
 
 def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
-    """Show paired run metrics and labeled evaluation results for a corpus trial."""
-    st.header("Architecture comparison")
-    st.caption(
-        "Compare saved runs across one experiment group and trial. Metrics are paired by "
-        "scenario; missing arms stay visible and are excluded from the paired summary."
-    )
-    groups = defaultdict(list)
+    """Show response outcomes, evaluation coverage, and paired measurements."""
+    groups: dict[tuple[str, str], list[RunSummary]] = defaultdict(list)
     for row in rows:
         identity = _corpus_identity(row)
         if identity is not None:
             groups[identity].append(row)
     if not groups:
         st.info(
-            "No corpus run groups are available. Clear the architecture filter or select a "
-            "corpus run with a group and trial in its run ID."
+            "No corpus run groups are available. Select a corpus run with a group and trial."
         )
         return
 
@@ -48,269 +75,839 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         f"{group} · trial {trial}": (group, trial)
         for group, trial in sorted(groups, reverse=True)
     }
-    selected_label = st.selectbox(
-        "Experiment group", tuple(group_labels), key="overview_group",
-    )
-    identity = group_labels[selected_label]
-    group_rows = tuple(groups[identity])
-    available_arms = tuple(
-        arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
-    )
-    context = (identity, available_arms)
-    if st.session_state.get("overview_context") != context:
-        for key in ("overview_arms", "overview_scenarios", "overview_baseline"):
-            st.session_state.pop(key, None)
-        st.session_state["overview_context"] = context
+    with st.sidebar.expander("Comparison", expanded=True):
+        selected_label = st.selectbox(
+            "Experiment group", tuple(group_labels), key="overview_group",
+        )
+        identity = group_labels[selected_label]
+        group_rows = tuple(groups[identity])
+        available_arms = tuple(
+            arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
+        )
+        context = (identity, available_arms)
+        if st.session_state.get("overview_context") != context:
+            for key in ("overview_arms", "overview_scenarios", "overview_baseline"):
+                st.session_state.pop(key, None)
+            st.session_state["overview_context"] = context
 
-    selected_arms = tuple(st.multiselect(
-        "Architectures",
-        available_arms,
-        default=available_arms,
-        format_func=_ARM_LABELS.get,
-        key="overview_arms",
-    ))
-    if len(selected_arms) < 2:
-        st.info("Select at least two architectures to form paired comparisons.")
-        return
-    if st.session_state.get("overview_baseline") not in selected_arms:
-        st.session_state["overview_baseline"] = selected_arms[0]
-    baseline = st.selectbox(
-        "Baseline architecture",
-        selected_arms,
-        format_func=_ARM_LABELS.get,
-        key="overview_baseline",
-    )
-    scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
-    selected_scenarios = tuple(st.multiselect(
-        "Scenarios",
-        scenario_ids,
-        default=scenario_ids,
-        key="overview_scenarios",
-    ))
+        selected_arms = tuple(st.multiselect(
+            "Architectures",
+            available_arms,
+            default=available_arms,
+            format_func=_ARM_LABELS.get,
+            key="overview_arms",
+        ))
+        scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
+        selected_scenarios = tuple(st.multiselect(
+            "Scenarios", scenario_ids, default=scenario_ids, key="overview_scenarios",
+        ))
+        if st.session_state.get("overview_baseline") not in selected_arms:
+            st.session_state["overview_baseline"] = selected_arms[0] if selected_arms else None
+        baseline = None
+        if selected_arms:
+            baseline = st.selectbox(
+                "Baseline", selected_arms, format_func=_ARM_LABELS.get,
+                key="overview_baseline",
+            )
+
     if not selected_scenarios:
-        st.info("Select one or more scenarios.")
+        st.info("Select one or more scenarios in Comparison to view outcomes.")
         return
 
-    pairs, incomplete = _make_pairs(group_rows, selected_scenarios, selected_arms, identity)
-    if incomplete:
-        st.caption("Incomplete scenario pairs")
-        st.dataframe(incomplete, hide_index=True, width="stretch", key="overview_incomplete")
-    if not pairs:
-        st.info("No selected scenario has exactly one run for every selected architecture.")
-        return
-    try:
-        report = compare_runs(store, pairs, baseline_arm=baseline)
-    except ComparisonError as error:
-        st.error("The selected runs do not share compatible controls.")
-        st.code(str(error), language=None)
-        return
-
-    st.caption(
-        f"{report.pair_count} paired scenario{'' if report.pair_count == 1 else 's'} · "
-        f"{len(selected_arms)} architectures · baseline: {_ARM_LABELS[baseline]}"
+    selected_scenario_rows = tuple(
+        row for row in group_rows if row.scenario_id in selected_scenarios
     )
-    _render_measurements(report)
-    _render_evaluations(store, report)
-    _render_scenario_differences(report)
-    with st.expander("Comparison controls and provenance"):
-        st.json(to_dict(report), expanded=False)
+    selected_run_rows = tuple(
+        row for row in selected_scenario_rows if row.arm in selected_arms
+    )
+    recorded_arms = {row.arm for row in selected_scenario_rows}
+    failed_count = sum(row.terminal_outcome == "failed" for row in selected_scenario_rows)
+    pairs: tuple[ComparisonPair, ...] = ()
+    incomplete: tuple[dict[str, str], ...] = ()
+    report = None
+    if len(selected_arms) >= 2:
+        pairs, incomplete = _make_pairs(
+            group_rows, selected_scenarios, selected_arms, identity,
+        )
+        if pairs:
+            try:
+                report = compare_runs(store, pairs, baseline_arm=baseline)
+            except ComparisonError as error:
+                st.error("The selected runs do not share compatible controls.")
+                st.code(str(error), language=None)
+                return
+
+    paired_count = report.pair_count if report else 0
+    st.subheader("Response outcomes")
+    missing_arms = tuple(arm for arm in ExperimentArm if arm not in recorded_arms)
+    label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
+        store, group_rows, selected_scenarios,
+    )
+    coverage_text = (
+        f"{labeled_total}/{possible_labels}"
+        if possible_labels else "no authored labels"
+    )
+    st.caption(
+        f"{len(selected_scenarios)} {'case' if len(selected_scenarios) == 1 else 'cases'} · "
+        f"{paired_count} comparison {'pair' if paired_count == 1 else 'pairs'} · "
+        f"{len(recorded_arms)}/{len(ExperimentArm)} architectures recorded · "
+        f"{failed_count} failed runs · ground-truth labels {coverage_text}"
+        + (" (" + str(possible_labels - labeled_total) + " missing)"
+           if possible_labels and labeled_total < possible_labels else "")
+        + (" · Not run: " + ", ".join(_ARM_LABELS[arm] for arm in missing_arms)
+           if missing_arms else "")
+    )
+
+    _render_outcome_table(
+        store, group_rows, selected_scenarios, selected_arms,
+        label_counts, required_counts,
+    )
+    if not selected_run_rows:
+        st.info("No saved runs match the selected architectures and scenarios.")
+        return
+    if len(selected_arms) < 2:
+        st.info("Select at least two recorded architectures to view paired comparisons.")
+
+    tabs = st.tabs(("Response quality", "Time and effort", "Cost profile"))
+    with tabs[0]:
+        measure = st.selectbox(
+            "Evaluation measure", tuple(_CRITERIA),
+            format_func=_CRITERIA.get, key="overview_quality_measure",
+        )
+        st.caption(
+            "Each cell shows its score and denominator. Not run, Not selected, and Unscored "
+            "states are shown separately."
+        )
+        _render_quality_matrix(
+            store, group_rows, selected_scenarios, selected_arms, measure,
+        )
+    with tabs[1]:
+        if report is None:
+            st.info("Paired timing and labor charts need at least one complete scenario pair.")
+        else:
+            _render_time_and_effort(report)
+    with tabs[2]:
+        if report is None:
+            st.info("Paired cost charts need at least one complete scenario pair.")
+        else:
+            _render_cost_profile(report)
+
+    if incomplete:
+        with st.expander("Scenarios excluded from paired comparisons"):
+            st.dataframe(incomplete, hide_index=True, width="stretch")
+    if report is not None:
+        with st.expander("Paired measurements and scenario details"):
+            _render_measurements(report)
+            _render_scenario_differences(report)
+        with st.expander("Evaluation coverage and limitations"):
+            _render_evaluation_details(store, report)
+        with st.expander("Comparison controls and provenance"):
+            st.json(to_dict(report), expanded=False)
+
+
+def _label_coverage(store, group_rows, scenario_ids):
+    contracts = {question.question_id for question in phishing_decision_contract().questions}
+    label_counts = {}
+    required_counts = {}
+    possible_labels = 0
+    labeled_total = 0
+    for scenario_id in scenario_ids:
+        scenario_rows = [row for row in group_rows if row.scenario_id == scenario_id]
+        snapshot = store.get(scenario_rows[0].run_id) if scenario_rows else None
+        ground_truth = _ground_truth(snapshot)
+        labels = _labeled_question_count(ground_truth, contracts)
+        label_counts[scenario_id] = labels
+        required_counts[scenario_id] = len(ground_truth.get("required_actions", []))
+        if ground_truth:
+            possible_labels += len(contracts)
+            labeled_total += labels
+    return label_counts, required_counts, labeled_total, possible_labels
+
+
+def _render_outcome_table(
+    store, group_rows, scenario_ids, selected_arms, label_counts, required_counts,
+) -> None:
+    rows_by_arm: dict[ExperimentArm, list[RunSummary]] = defaultdict(list)
+    for row in group_rows:
+        if row.scenario_id in scenario_ids:
+            rows_by_arm[row.arm].append(row)
+
+    table = []
+    for arm in ExperimentArm:
+        arm_rows = [row for row in rows_by_arm.get(arm, ()) if row.scenario_id in scenario_ids]
+        if arm not in selected_arms:
+            run_status = "Not selected" if arm_rows else "Not run"
+            table.append(_empty_outcome_row(arm, run_status))
+            continue
+        if not arm_rows:
+            table.append(_empty_outcome_row(arm, "Not run"))
+            continue
+
+        snapshots = [store.get(row.run_id) for row in arm_rows]
+        snapshots = [snapshot for snapshot in snapshots if snapshot is not None]
+        status_counts = Counter(row.terminal_outcome for row in arm_rows)
+        metrics = [snapshot.metrics for snapshot in snapshots]
+        labels = sum(label_counts.get(item.summary.scenario_id, 0) for item in snapshots)
+        expected_actions = sum(
+            required_counts.get(item.summary.scenario_id, 0) for item in snapshots
+        )
+        evaluations = _evaluations_by_snapshot(store, snapshots)
+        scenario_by_run = {
+            item.summary.run_id: item.summary.scenario_id for item in snapshots
+        }
+        score_samples = _criterion_samples(
+            evaluations, scenario_by_run, label_counts, required_counts,
+        )
+        judgment = _score_with_denominator(score_samples.get("judgment_accuracy", ()), labels)
+        proposals = _score_with_denominator(
+            score_samples.get("required_action_coverage", ()), expected_actions,
+        )
+        complete_times = [
+            item.metrics.total_latency_ms for item in snapshots
+            if item.metrics.unknown_duration_count == 0
+        ]
+        elapsed = _mean_with_coverage(
+            complete_times, len(snapshots), suffix="s", divisor=1000,
+        )
+        human_minutes = _mean_with_coverage(
+            [item.metrics.human_handling_ms for item in snapshots], len(snapshots),
+            suffix="min", divisor=60_000,
+        )
+        unknowns = (
+            sum(item.metrics.cost.unknown_charge_count for item in snapshots),
+            sum(item.metrics.unknown_duration_count for item in snapshots),
+        )
+        table.append({
+            "Architecture": _ARM_LABELS[arm],
+            "Run status": _status_text(status_counts),
+            "Judgment": judgment,
+            "Proposals": proposals,
+            "Actions": _action_outcome(
+                sum(item.action_success_count for item in metrics),
+                sum(item.action_attempt_count for item in metrics),
+            ),
+            "Time": elapsed,
+            "Human work": human_minutes,
+            "Known cost": _known_cost_text(metrics, unknowns[0]),
+            "Calls": _tool_activity(snapshots),
+        })
+
+    st.dataframe(table, hide_index=True, width="stretch", key="overview_outcomes")
+    st.caption(
+        "Proposals include safely blocked approvals. Actions show simulated successes / attempts; "
+        "0 dispatched means no action was attempted. Time is elapsed; cost is known USD. "
+        "Calls: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
+    )
+
+
+def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
+    return {
+        "Architecture": _ARM_LABELS[arm],
+        "Run status": status,
+        "Judgment": "Unavailable",
+        "Proposals": "Unavailable",
+        "Actions": "Unavailable",
+        "Time": "Unavailable",
+        "Human work": "Unavailable",
+        "Known cost": "Unavailable",
+        "Calls": "Unavailable",
+    }
+
+
+def _render_quality_matrix(store, group_rows, scenario_ids, selected_arms, criterion):
+    option = _quality_matrix_option(
+        store, group_rows, scenario_ids, selected_arms, criterion,
+    )
+    if option is None:
+        st.info("Select at least one scenario to view its evaluation measures.")
+        return
+    height = max(280, min(600, 210 + 48 * len(scenario_ids)))
+    st.echarts_chart(
+        option, width="stretch", height=height, key="overview_quality_chart",
+    )
+
+
+def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, criterion):
+    """Build a scenario-by-architecture matrix with explicit coverage states."""
+    if not scenario_ids:
+        return None
+    labels = tuple(_short_scenario_label(item) for item in scenario_ids)
+    index_by_scenario = {scenario_id: index for index, scenario_id in enumerate(scenario_ids)}
+    rows_by_cell = {
+        (row.scenario_id, row.arm): row
+        for row in group_rows if row.scenario_id in index_by_scenario
+    }
+    selected = set(selected_arms)
+    data = []
+    for arm_index, arm in enumerate(ExperimentArm):
+        for scenario_id, scenario_index in index_by_scenario.items():
+            row = rows_by_cell.get((scenario_id, arm))
+            score = -1
+            if row is None:
+                name = "Not run"
+            elif arm not in selected:
+                name = "Not selected"
+            else:
+                snapshot = store.get(row.run_id)
+                evaluations = _evaluations_by_snapshot(store, (snapshot,)).get(
+                    row.run_id, (),
+                ) if snapshot is not None else ()
+                result = _criterion_result(evaluations, criterion)
+                if result is None or result.score is None:
+                    name = "Unscored"
+                else:
+                    denominator = _criterion_denominator(
+                        criterion, snapshot, phishing_decision_contract().questions,
+                    )
+                    name = (
+                        f"{result.score * 100:.0f}% · "
+                        f"{_cell_denominator(criterion, denominator)}"
+                    )
+                    score = round(result.score * 100, 1)
+            cell = {
+                "name": name,
+                "value": [arm_index, scenario_index, score],
+            }
+            if score < 0:
+                cell["itemStyle"] = {"color": "#292F36"}
+            data.append(cell)
+
+    option = {
+        **_chart_base(),
+        "tooltip": {"position": "top", "formatter": "{b}"},
+        "grid": {"left": 18, "right": 18, "top": 20, "bottom": 88,
+                 "containLabel": True},
+        "xAxis": {
+            "type": "category",
+            "data": [_ARM_AXIS_LABELS[arm] for arm in ExperimentArm],
+            "name": "Architecture", "nameLocation": "middle", "nameGap": 64,
+            "axisLabel": {"color": _CHART_MUTED, "interval": 0},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "category", "data": list(labels), "inverse": True,
+            "axisLabel": {"color": _CHART_TEXT, "width": 170, "overflow": "truncate"},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "visualMap": {
+            "min": 0, "max": 100, "show": False,
+            "outOfRange": {"color": "#292F36"},
+            "inRange": {"color": ["#344551", "#9E8355", "#4D8E83"]},
+        },
+        "series": [{
+            "name": _CRITERIA[criterion], "type": "heatmap", "data": data,
+            "label": {"show": True, "formatter": "{b}", "color": "#F2F5F7",
+                      "fontSize": 11},
+            "itemStyle": {"borderColor": "rgba(210, 220, 230, 0.18)", "borderWidth": 2},
+            "emphasis": {"itemStyle": {"borderColor": "#CFD6DE", "borderWidth": 2}},
+        }],
+    }
+    return option
+
+
+def _render_time_and_effort(report: ComparisonReport) -> None:
+    timing, labor = st.columns((1.2, 1))
+    with timing:
+        st.subheader("Elapsed time by scenario")
+        st.caption("Failed runs remain included. Scenarios with unknown duration are omitted.")
+        option = _elapsed_time_option(report)
+        if option is not None:
+            st.echarts_chart(
+                option, width="stretch", height=360, key="overview_latency_chart",
+            )
+        else:
+            st.info("No paired run has a complete elapsed-time measurement.")
+    with labor:
+        st.subheader("Queue wait and analyst work")
+        st.caption("Queue time is elapsed wait. Handling time is modeled analyst labor.")
+        option = _labor_option(report)
+        if option is None:
+            st.info("No queue wait or analyst handling was recorded for these runs.")
+        else:
+            st.echarts_chart(
+                option, width="stretch", height=360,
+                key="overview_labor_chart",
+            )
+
+
+def _render_cost_profile(report: ComparisonReport) -> None:
+    costs, tradeoff = st.columns((1, 1.2))
+    with costs:
+        st.subheader("Known cost by source")
+        st.caption("Stacked bars show recorded subtotals. Unknown charges are listed above.")
+        st.echarts_chart(
+            _cost_option(report), width="stretch", height=360,
+            key="overview_cost_chart",
+        )
+    with tradeoff:
+        st.subheader("Elapsed time and known cost")
+        st.caption(
+            "One mark per paired scenario and architecture. Time uses a logarithmic axis; "
+            "cost is a known subtotal when charges are missing."
+        )
+        option = _tradeoff_option(report)
+        if option is not None:
+            st.echarts_chart(
+                option, width="stretch", height=360, key="overview_tradeoff_chart",
+            )
+        else:
+            st.info("No paired runs have complete elapsed-time measurements.")
+
+
+def _elapsed_time_option(report):
+    comparisons = report.comparisons
+    scenario_ids = tuple(dict.fromkeys(item.metrics.scenario_id for item in comparisons))
+    scenario_labels = tuple(_short_scenario_label(item) for item in scenario_ids)
+    series = []
+    for arm in (item.arm for item in report.summaries):
+        by_scenario = {
+            item.metrics.scenario_id: item for item in comparisons if item.arm is arm
+        }
+        values = []
+        for scenario_id in scenario_ids:
+            item = by_scenario[scenario_id]
+            if item.metrics.unknown_duration_count:
+                values.append(None)
+                continue
+            elapsed_seconds = item.metrics.total_latency_ms / 1000
+            values.append({
+                "name": f"{scenario_id} · {item.metrics.terminal_outcome}",
+                "value": elapsed_seconds if elapsed_seconds > 0 else None,
+            })
+        if any(point is not None for point in values):
+            series.append({
+                "name": _ARM_LABELS[arm], "type": "bar", "data": values,
+                "barMaxWidth": 42, "itemStyle": {"color": _ARM_COLORS[arm]},
+                "emphasis": {"focus": "series"},
+            })
+    if not series:
+        return None
+    return {
+        **_chart_base(),
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "legend": {
+            "type": "scroll", "top": 0, "textStyle": {"color": _CHART_MUTED},
+        },
+        "grid": {"left": 70, "right": 18, "top": 38, "bottom": 74, "containLabel": True},
+        "xAxis": {
+            "type": "category", "data": list(scenario_labels), "name": "Scenario",
+            "nameLocation": "middle", "nameGap": 46,
+            "axisLabel": {"color": _CHART_MUTED, "rotate": 28, "interval": 0},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"show": False},
+        },
+        "yAxis": {
+            "type": "log", "name": "Elapsed time (seconds, log scale)",
+            "nameLocation": "middle", "nameGap": 52,
+            "axisLabel": {"color": _CHART_MUTED},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "series": series,
+    }
+
+
+def _tradeoff_option(report):
+    series = []
+    for arm in (item.arm for item in report.summaries):
+        points = []
+        for item in report.comparisons:
+            if item.arm is not arm or item.metrics.unknown_duration_count:
+                continue
+            elapsed_seconds = item.metrics.total_latency_ms / 1000
+            if elapsed_seconds <= 0:
+                continue
+            known_cost = float(Decimal(item.metrics.cost.total_known_cost_usd))
+            points.append({
+                "name": (
+                    f"{item.metrics.scenario_id} · {item.metrics.terminal_outcome}"
+                ),
+                "value": [elapsed_seconds, known_cost],
+            })
+        if points:
+            series.append({
+                "name": _ARM_LABELS[arm], "type": "scatter", "data": points,
+                "symbolSize": 12, "itemStyle": {"color": _ARM_COLORS[arm]},
+                "emphasis": {"focus": "series", "scale": 1.4},
+            })
+    if not series:
+        return None
+    return {
+        **_chart_base(),
+        "tooltip": {"trigger": "item", "formatter": "{a}<br/>{b}<br/>{c}"},
+        "legend": {"type": "scroll", "top": 0,
+                   "textStyle": {"color": _CHART_MUTED}},
+        "grid": {"left": 74, "right": 18, "top": 38, "bottom": 58, "containLabel": True},
+        "xAxis": {
+            "type": "log", "name": "Elapsed time (seconds, log scale)",
+            "nameLocation": "middle", "nameGap": 40,
+            "axisLabel": {"color": _CHART_MUTED},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "value", "name": "Known cost per case (USD)",
+            "nameLocation": "middle", "nameGap": 48,
+            "axisLabel": {"color": _CHART_MUTED},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "dataZoom": [
+            {"type": "inside", "xAxisIndex": 0},
+            {"type": "slider", "xAxisIndex": 0, "height": 12, "bottom": 10},
+        ],
+        "series": series,
+    }
+
+
+def _labor_option(report):
+    values: dict[ExperimentArm, list] = defaultdict(list)
+    for item in report.comparisons:
+        values[item.arm].append(item.metrics)
+    arms = tuple(item.arm for item in report.summaries)
+    labels = [_ARM_AXIS_LABELS[arm] for arm in arms]
+    queue = [
+        fmean(item.human_queue_ms for item in values[arm]) / 60_000
+        for arm in arms
+    ]
+    handling = [
+        fmean(item.human_handling_ms for item in values[arm]) / 60_000
+        for arm in arms
+    ]
+    if not any(queue) and not any(handling):
+        return None
+    return {
+        **_chart_base(),
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "legend": {"bottom": 0, "textStyle": {"color": _CHART_MUTED}},
+        "grid": {"left": 58, "right": 12, "top": 18, "bottom": 64, "containLabel": True},
+        "xAxis": {
+            "type": "category", "data": labels,
+            "axisLabel": {"color": _CHART_MUTED, "interval": 0},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "value", "name": "Minutes per case", "nameLocation": "middle",
+            "nameGap": 45, "axisLabel": {"color": _CHART_MUTED},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "series": [
+            {"name": "Queue wait", "type": "bar", "data": queue,
+             "itemStyle": {"color": "#8C9EAC"}},
+            {"name": "Analyst handling", "type": "bar", "data": handling,
+             "itemStyle": {"color": "#D3A267"}},
+        ],
+    }
+
+
+def _cost_option(report):
+    values: dict[ExperimentArm, list] = defaultdict(list)
+    for item in report.comparisons:
+        values[item.arm].append(item.metrics.cost)
+    arms = tuple(item.arm for item in report.summaries)
+    series = []
+    for component_index, (field, label) in enumerate(_COMPONENT_LABELS.items()):
+        data = []
+        for arm in arms:
+            breakdowns = values[arm]
+            data.append(
+                fmean(float(Decimal(getattr(item, field))) for item in breakdowns)
+                if breakdowns else None
+            )
+        series.append({
+            "name": label, "type": "bar", "stack": "known-cost", "data": data,
+            "itemStyle": {"color": _COMPONENT_COLORS[component_index]},
+        })
+    return {
+        **_chart_base(),
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "legend": {"type": "scroll", "bottom": 0,
+                   "textStyle": {"color": _CHART_MUTED}},
+        "grid": {"left": 58, "right": 16, "top": 18, "bottom": 70, "containLabel": True},
+        "xAxis": {
+            "type": "category", "data": [_ARM_AXIS_LABELS[arm] for arm in arms],
+            "axisLabel": {"color": _CHART_MUTED, "interval": 0},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "value", "name": "Known USD per case", "nameLocation": "middle",
+            "nameGap": 45, "axisLabel": {"color": _CHART_MUTED},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "series": series,
+    }
+
+
+def _chart_base():
+    return {
+        "backgroundColor": "transparent",
+        "textStyle": {"color": _CHART_TEXT, "fontFamily": "sans-serif"},
+    }
 
 
 def _render_measurements(report: ComparisonReport) -> None:
-    st.subheader("Operational measurements")
-    summary_by_arm = {item.arm: item for item in report.summaries}
-    rows_by_arm = defaultdict(list)
-    for row in report.comparisons:
-        rows_by_arm[row.arm].append(row)
+    summaries = {item.arm: item for item in report.summaries}
+    rows_by_arm: dict[ExperimentArm, list] = defaultdict(list)
+    for item in report.comparisons:
+        rows_by_arm[item.arm].append(item)
     table = []
-    for arm in summary_by_arm:
-        summary = summary_by_arm[arm]
+    for arm, summary in summaries.items():
         metrics = summary.aggregate
-        values = rows_by_arm[arm]
         table.append({
             "Architecture": _ARM_LABELS[arm],
-            "Paired cases": summary.latency_pair_count,
+            "Paired cases": str(summary.latency_pair_count),
             "Mean time (ms)": _value(metrics.average_latency_ms),
             "P50 time (ms)": _value(metrics.p50_latency_ms),
             "P95 time (ms)": _value(metrics.p95_latency_ms),
             "Mean Δ time (ms)": _value(summary.mean_execution_latency_delta_ms),
             "Mean known cost / case (USD)": _currency(metrics.average_known_cost_usd),
             "Mean Δ known cost (USD)": _currency(summary.mean_known_cost_delta_usd),
-            "Mean Δ total cost (USD)": _currency(summary.mean_total_cost_delta_usd),
-            "Cost pairs": summary.cost_pair_count,
-            "Unknown charges": metrics.unknown_charge_count,
-            "Unknown durations": metrics.unknown_duration_count,
+            "Mean Δ total cost (USD)": _value(summary.mean_total_cost_delta_usd),
+            "Cost pairs": str(summary.cost_pair_count),
+            "Unknown charges": str(metrics.unknown_charge_count),
+            "Unknown durations": str(metrics.unknown_duration_count),
             "Enrichment calls / case": _mean(
-                item.metrics.enrichment_call_count for item in values
+                item.metrics.enrichment_call_count for item in rows_by_arm[arm]
             ),
             "Human queue / case (ms)": _mean(
-                item.metrics.human_queue_ms for item in values
+                item.metrics.human_queue_ms for item in rows_by_arm[arm]
             ),
             "Human handling / case (ms)": _mean(
-                item.metrics.human_handling_ms for item in values
+                item.metrics.human_handling_ms for item in rows_by_arm[arm]
             ),
-            "Action success / dispatch": (
-                f"{metrics.action_success_count} / {metrics.action_dispatch_count}"
+            "Action success / dispatch": _ratio(
+                metrics.action_success_count, metrics.action_dispatch_count,
             ),
         })
     st.dataframe(table, hide_index=True, width="stretch", key="overview_metrics")
     st.caption(
-        "Time and cost deltas are paired run minus baseline. Known cost includes recorded "
-        "subtotals; total-cost deltas exclude pairs with unknown charges. Aggregate cost "
-        "means are rounded to six decimal places; scenario rows retain recorded values."
+        "Time deltas are paired run minus baseline. Cost deltas use known charges only; total-cost "
+        "deltas exclude pairs with unknown charges. Percentiles describe this selected case mix."
     )
-    chart_rows = [
-        {
-            "Architecture": _ARM_LABELS[arm],
-            "Mean time (ms)": summary_by_arm[arm].aggregate.average_latency_ms,
-            "Mean known cost (USD)": float(
-                Decimal(summary_by_arm[arm].aggregate.average_known_cost_usd)
-            ),
-        }
-        for arm in summary_by_arm
-    ]
-    charts = st.columns(2)
-    with charts[0]:
-        st.caption("Mean execution time")
-        timing = pd.DataFrame(chart_rows).set_index("Architecture")[["Mean time (ms)"]]
-        st.bar_chart(timing, horizontal=True)
-    with charts[1]:
-        st.caption("Mean known cost per case")
-        costs = pd.DataFrame(chart_rows).set_index("Architecture")[["Mean known cost (USD)"]]
-        st.bar_chart(costs, horizontal=True)
-
-
-def _render_evaluations(store: RunStore, report: ComparisonReport) -> None:
-    st.subheader("Judgment and response evaluation")
-    contracts = {question.question_id for question in phishing_decision_contract().questions}
-    scenario_labels = {}
-    evaluations_by_arm = defaultdict(list)
-    for comparison in report.comparisons:
-        snapshot = store.get(comparison.run_id)
-        if snapshot is None:
-            continue
-        document = snapshot.to_dict()
-        scenario = document["experiment_input"]["scenario"]
-        ground_truth = scenario.get("ground_truth")
-        if isinstance(ground_truth, dict):
-            judgments = ground_truth.get("judgments", [])
-            scenario_labels[comparison.metrics.scenario_id] = {
-                "labeled": len({
-                    item.get("question_id") for item in judgments
-                    if item.get("question_id") in contracts
-                }),
-                "required_actions": len(ground_truth.get("required_actions", [])),
-                "missing": tuple(sorted(
-                    contracts - {item.get("question_id") for item in judgments}
-                )),
-            }
-        evaluations = tuple(
-            item for item in store.list_evaluations(comparison.run_id)
-            if item.evaluator_version == EVALUATOR_VERSION
-        )
-        for evaluation in evaluations:
-            evaluations_by_arm[comparison.arm].append((comparison.metrics.scenario_id,
-                                                       evaluation))
-
-    labeled_count = sum(item["labeled"] for item in scenario_labels.values())
-    possible_count = len(scenario_labels) * len(contracts)
-    if scenario_labels:
-        coverage_text = f"{labeled_count} / {possible_count} labeled assessment answers"
-        if labeled_count < possible_count:
-            st.warning(
-                f"Judgment results cover {coverage_text}. Unlabeled answers are excluded from "
-                "the score; they are not counted as correct."
-            )
-        else:
-            st.caption(coverage_text)
-    else:
-        st.info("These scenarios do not contain authored ground-truth labels.")
-
-    evaluation_rows = []
-    for arm in (item.arm for item in report.summaries):
-        values = evaluations_by_arm.get(arm, [])
-        criteria = defaultdict(list)
-        for scenario_id, evaluation in values:
-            for result in evaluation.criteria:
-                if result.score is None:
-                    continue
-                if result.criterion == "judgment_accuracy":
-                    weight = scenario_labels.get(scenario_id, {}).get("labeled", 0)
-                elif result.criterion == "required_action_coverage":
-                    weight = scenario_labels.get(scenario_id, {}).get("required_actions", 0)
-                else:
-                    weight = 1
-                if weight:
-                    criteria[result.criterion].append((result.score, weight))
-        total_labels_scored = sum(weight for _, weight in criteria.get(
-            "judgment_accuracy", (),
-        ))
-        evaluation_rows.append({
-            "Architecture": _ARM_LABELS[arm],
-            "Evaluations": len(values),
-            "Judgment score": _weighted_score(criteria.get("judgment_accuracy", ())),
-            "Labeled answers": f"{total_labels_scored} / {labeled_count}"
-            if values else "Unavailable",
-            "Required-action coverage": _weighted_score(
-                criteria.get("required_action_coverage", ())
-            ),
-            "SOP compliance": _weighted_score(criteria.get("sop_compliance", ())),
-            "Approval gate compliance": _weighted_score(
-                criteria.get("approval_gate_compliance", ())
-            ),
-            "Unsafe action avoidance": _weighted_score(
-                criteria.get("unsafe_action_avoidance", ())
-            ),
-        })
-    st.dataframe(evaluation_rows, hide_index=True, width="stretch", key="overview_evaluations")
-    with st.expander("Ground-truth coverage and evaluation limits"):
-        if scenario_labels:
-            st.dataframe([
-                {
-                    "Scenario": scenario_id,
-                    "Labeled questions": f"{value['labeled']} / {len(contracts)}",
-                    "Missing labels": ", ".join(value["missing"]) or "None",
-                }
-                for scenario_id, value in sorted(scenario_labels.items())
-            ], hide_index=True, width="stretch", key="overview_label_coverage")
-        for limitation in EVALUATION_LIMITATIONS:
-            st.markdown(f"- {limitation}")
 
 
 def _render_scenario_differences(report: ComparisonReport) -> None:
-    st.subheader("Scenario-level differences")
     st.dataframe([
         {
             "Scenario": item.metrics.scenario_id,
             "Architecture": _ARM_LABELS[item.arm],
             "Outcome": item.metrics.terminal_outcome,
-            "Time (ms)": item.metrics.total_latency_ms,
+            "Time (ms)": str(item.metrics.total_latency_ms),
             "Δ time (ms)": _value(item.execution_latency_delta_ms),
             "Known cost (USD)": item.metrics.cost.total_known_cost_usd,
             "Δ known cost (USD)": item.known_cost_delta_usd,
             "Total cost Δ (USD)": _value(item.total_cost_delta_usd),
-            "Human queue (ms)": item.metrics.human_queue_ms,
-            "Human handling (ms)": item.metrics.human_handling_ms,
-            "Action success / dispatch": (
-                f"{item.metrics.action_success_count} / {item.metrics.action_dispatch_count}"
+            "Human queue (ms)": str(item.metrics.human_queue_ms),
+            "Human handling (ms)": str(item.metrics.human_handling_ms),
+            "Action success / dispatch": _ratio(
+                item.metrics.action_success_count, item.metrics.action_dispatch_count,
             ),
         }
         for item in report.comparisons
     ], hide_index=True, width="stretch", key="overview_scenarios")
 
 
+def _render_evaluation_details(store, report):
+    contracts = {question.question_id for question in phishing_decision_contract().questions}
+    coverage = {}
+    for comparison in report.comparisons:
+        snapshot = store.get(comparison.run_id)
+        ground_truth = _ground_truth(snapshot)
+        if ground_truth:
+            coverage[comparison.metrics.scenario_id] = {
+                "labeled": _labeled_question_count(ground_truth, contracts),
+                "required": len(ground_truth.get("required_actions", [])),
+                "missing": tuple(sorted(
+                    contracts - _labeled_question_ids(ground_truth, contracts)
+                )),
+            }
+    if coverage:
+        st.dataframe([
+            {
+                "Scenario": scenario_id,
+                "Labeled questions": f"{value['labeled']} / {len(contracts)}",
+                "Required actions": str(value["required"]),
+                "Missing labels": ", ".join(value["missing"]) or "None",
+            }
+            for scenario_id, value in sorted(coverage.items())
+        ], hide_index=True, width="stretch", key="overview_label_coverage")
+    for limitation in EVALUATION_LIMITATIONS:
+        st.markdown(f"- {limitation}")
+    evaluations = {}
+    for comparison in report.comparisons:
+        snapshot = store.get(comparison.run_id)
+        if snapshot is None:
+            continue
+        for evaluation in _evaluations_by_snapshot(store, (snapshot,)).get(snapshot.summary.run_id, ()):
+            evaluations[(comparison.metrics.scenario_id, comparison.arm)] = evaluation
+    if evaluations:
+        st.dataframe([
+            {
+                "Scenario": scenario_id,
+                "Architecture": _ARM_LABELS[arm],
+                "Criterion": result.criterion,
+                "Score": "Unavailable" if result.score is None else f"{result.score:.0%}",
+                "Details": result.details or "",
+            }
+            for (scenario_id, arm), evaluation in sorted(
+                evaluations.items(), key=lambda item: (item[0][0], item[0][1].value),
+            )
+            for result in evaluation.criteria
+        ], hide_index=True, width="stretch", key="overview_evaluation_details")
+
+
+def _evaluations_by_snapshot(store, snapshots):
+    return {
+        snapshot.summary.run_id: tuple(
+            evaluation for evaluation in store.list_evaluations(snapshot.summary.run_id)
+            if evaluation.evaluator_version == EVALUATOR_VERSION
+        )
+        for snapshot in snapshots
+    }
+
+
+def _criterion_samples(evaluations_by_run, scenario_by_run, label_counts, required_counts):
+    samples: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    for run_id, evaluations in evaluations_by_run.items():
+        scenario_id = scenario_by_run.get(run_id, "")
+        for evaluation in evaluations:
+            for result in evaluation.criteria:
+                if result.score is None:
+                    continue
+                if result.criterion == "judgment_accuracy":
+                    weight = label_counts.get(scenario_id, 0)
+                elif result.criterion == "required_action_coverage":
+                    weight = required_counts.get(scenario_id, 0)
+                else:
+                    weight = 1
+                if weight:
+                    samples[result.criterion].append((result.score, weight))
+    return samples
+
+
+def _criterion_result(evaluations, criterion):
+    for evaluation in evaluations:
+        for result in evaluation.criteria:
+            if result.criterion == criterion:
+                return result
+    return None
+
+
+def _criterion_denominator(criterion, snapshot, questions):
+    ground_truth = _ground_truth(snapshot)
+    if criterion == "judgment_accuracy":
+        return _labeled_question_count(ground_truth, {item.question_id for item in questions})
+    if criterion == "required_action_coverage":
+        return len(ground_truth.get("required_actions", []))
+    return 1
+
+
+def _cell_denominator(criterion, denominator):
+    if criterion == "judgment_accuracy":
+        return f"{denominator} labels"
+    if criterion == "required_action_coverage":
+        return f"{denominator} actions"
+    return "1 evaluation"
+
+
+def _score_with_denominator(samples, denominator):
+    total_weight = sum(weight for _, weight in samples)
+    if not samples or not total_weight:
+        return "Unavailable"
+    score = sum(value * weight for value, weight in samples) / total_weight
+    matches = round(score * total_weight)
+    coverage = f" · {total_weight}/{denominator} expected" if denominator != total_weight else ""
+    return f"{score:.0%} · {matches}/{total_weight}{coverage}"
+
+
+def _ground_truth(snapshot):
+    if snapshot is None:
+        return {}
+    scenario = snapshot.to_dict().get("experiment_input", {}).get("scenario", {})
+    value = scenario.get("ground_truth")
+    return value if isinstance(value, dict) else {}
+
+
+def _labeled_question_ids(ground_truth, contracts):
+    return {
+        item.get("question_id") for item in ground_truth.get("judgments", [])
+        if item.get("question_id") in contracts
+    }
+
+
+def _labeled_question_count(ground_truth, contracts):
+    return len(_labeled_question_ids(ground_truth, contracts))
+
+
+def _status_text(status_counts):
+    if not status_counts:
+        return "Unavailable"
+    return " · ".join(
+        f"{status} ({count})" for status, count in sorted(status_counts.items())
+    )
+
+
+def _mean_with_coverage(values, total, *, suffix, divisor):
+    if not values:
+        return f"Unavailable · 0/{total} complete"
+    average = fmean(values) / divisor
+    precision = 1 if suffix == "s" else 2
+    coverage = f" · {len(values)}/{total} complete" if len(values) != total else ""
+    return f"{average:.{precision}f} {suffix}{coverage}"
+
+
+def _known_cost_text(metrics, unknown_charge_count=0):
+    if not metrics:
+        return "Unavailable"
+    amount = fmean(float(Decimal(item.cost.total_known_cost_usd)) for item in metrics)
+    precision = 6 if amount < 1 else 2
+    unknown = f" · {unknown_charge_count} unknown" if unknown_charge_count else ""
+    return f"${amount:.{precision}f}{unknown}"
+
+
+def _tool_activity(snapshots):
+    if not snapshots:
+        return "Unavailable"
+    counts = [0, 0, 0, 0]
+    for snapshot in snapshots:
+        document = snapshot.to_dict()["triage_result"]
+        experiment = document.get("experiment_run") or {}
+        counts[0] += len(experiment.get("enrichment_attempts", []))
+        counts[1] += len(document.get("model_requests", []))
+        counts[2] += len(document.get("typesafe_requests", []))
+        counts[3] += sum(
+            len(response.get("tool_calls", []))
+            for response in document.get("model_responses", [])
+            if isinstance(response, dict)
+        )
+    total = len(snapshots)
+    averaged = [count / total for count in counts]
+    return " · ".join(
+        f"{label}{value:g}" for label, value in zip(
+            ("E", "L", "TS", "MCP"), averaged, strict=True,
+        )
+    )
+
+
+def _ratio(success, total):
+    return f"{success} / {total}"
+
+
+def _action_outcome(success, total):
+    return f"{success} dispatched" if total == 0 else _ratio(success, total)
+
+
 def _make_pairs(rows, scenario_ids, arms, identity):
     selected = set(arms)
-    by_scenario = defaultdict(list)
+    by_scenario: dict[str, list[RunSummary]] = defaultdict(list)
     for row in rows:
         if row.scenario_id in scenario_ids and row.arm in selected:
             by_scenario[row.scenario_id].append(row)
     pairs = []
     incomplete = []
     for scenario_id in scenario_ids:
-        candidates = by_scenario.get(scenario_id, [])
-        by_arm = defaultdict(list)
-        for row in candidates:
+        by_arm: dict[ExperimentArm, list[RunSummary]] = defaultdict(list)
+        for row in by_scenario.get(scenario_id, ()):
             by_arm[row.arm].append(row)
         invalid = [arm for arm in arms if len(by_arm[arm]) != 1]
         if invalid:
@@ -325,7 +922,7 @@ def _make_pairs(rows, scenario_ids, arms, identity):
         pairs.append(ComparisonPair(
             f"{identity[0]}-trial-{identity[1]}-{scenario_id}", run_ids,
         ))
-    return tuple(pairs), incomplete
+    return tuple(pairs), tuple(incomplete)
 
 
 def _corpus_identity(row: RunSummary) -> tuple[str, str] | None:
@@ -337,26 +934,25 @@ def _corpus_identity(row: RunSummary) -> tuple[str, str] | None:
     return (group, trial) if group and trial.isdigit() else None
 
 
-def _weighted_score(values) -> float | str:
-    sample_count = sum(weight for _, weight in values)
-    if not sample_count:
-        return "Unavailable"
-    return round(sum(score * weight for score, weight in values) / sample_count, 4)
+def _short_scenario_label(scenario_id):
+    prefix = "frontier-phishing-"
+    return scenario_id.removeprefix(prefix) if scenario_id.startswith(prefix) else scenario_id
 
 
-def _mean(values) -> str | int:
+def _mean(values):
     observations = tuple(values)
     if not observations:
         return "Unavailable"
-    result = sum(observations) / len(observations)
-    return round(result, 2) if isinstance(result, float) else result
+    return f"{fmean(observations):.2f}"
 
 
-def _value(value) -> str | int | float:
-    return "Unavailable" if value is None else value
+def _value(value):
+    if value is None:
+        return "Unavailable"
+    return str(value)
 
 
-def _currency(value: str | Decimal | None) -> str:
+def _currency(value):
     if value is None:
         return "Unavailable"
     return format(Decimal(value).quantize(Decimal("0.000001")), "f")

@@ -167,7 +167,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(app.radio[0].value, "Overview")
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(len(comparison), len(ExperimentArm))
-        self.assertEqual(set(comparison["Paired cases"]), {3})
+        self.assertEqual(set(comparison["Paired cases"]), {"3"})
         mean_costs = table_with(app, "Mean known cost / case (USD)")
         self.assertTrue(
             mean_costs["Mean known cost / case (USD)"].astype(str)
@@ -175,11 +175,52 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertEqual(
             comparison.set_index("Architecture").loc["API-only", "Mean Δ time (ms)"],
-            0,
+            "0.0",
         )
-        evaluation = table_with(app, "Judgment score")
-        self.assertEqual(len(evaluation), len(ExperimentArm))
-        self.assertTrue(any("labeled assessment answers" in item.value for item in app.warning))
+        outcomes = table_with(app, "Proposals")
+        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertTrue(
+            all(value != "Unavailable" for value in outcomes["Judgment"])
+        )
+
+        from soc_demo.comparison import compare_runs
+        from soc_demo.dashboard_overview import (
+            _elapsed_time_option, _make_pairs, _quality_matrix_option, _tradeoff_option,
+        )
+
+        with SqliteRunStore(self.path, read_only=True) as store:
+            run_rows = store.list_runs(limit=100)
+            scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
+            pairs, incomplete = _make_pairs(
+                run_rows, scenario_ids, tuple(ExperimentArm), ("chart-check", "0"),
+            )
+            self.assertFalse(incomplete)
+            report = compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
+            tradeoff = _tradeoff_option(report)
+            elapsed = _elapsed_time_option(report)
+            quality = _quality_matrix_option(
+                store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
+            )
+        self.assertEqual(tradeoff["xAxis"]["type"], "log")
+        self.assertIn("Elapsed time", tradeoff["xAxis"]["name"])
+        self.assertIn("Known cost", tradeoff["yAxis"]["name"])
+        self.assertEqual(elapsed["xAxis"]["type"], "category")
+        self.assertEqual(elapsed["yAxis"]["type"], "log")
+        self.assertTrue(all(item["type"] == "bar" for item in elapsed["series"]))
+        self.assertTrue(any(
+            isinstance(point, dict) and point.get("value") is not None
+            for series in elapsed["series"] for point in series["data"]
+        ))
+        self.assertEqual(quality["xAxis"]["name"], "Architecture")
+        self.assertEqual(quality["yAxis"]["type"], "category")
+        self.assertTrue(any(
+            "% ·" in cell["name"] for cell in quality["series"][0]["data"]
+        ))
+
+        self.assertTrue(any(
+            "ground-truth labels" in item.value and "missing" in item.value
+            for item in app.caption
+        ))
         scenario_rows = next(
             item.value for item in app.dataframe
             if {"Scenario", "Action success / dispatch"}.issubset(item.value.columns)
@@ -191,6 +232,70 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(set(cloud_actions), {"1 / 1"})
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_partial_overview_discloses_failed_and_unrun_architectures(self):
+        scenario_id = "frontier-phishing-cloud-privileged-001"
+        arms = (ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE)
+        snapshots = tuple(
+            make_snapshot(
+                arm,
+                run_id=f"partial-{arm.value}-trial-0-scenario-1",
+                scenario_id=scenario_id,
+                failed=arm is ExperimentArm.API_TYPESAFE,
+            )
+            for arm in arms
+        )
+        with SqliteRunStore(self.path) as store:
+            store.save_many(snapshots)
+
+        app = self.app()
+
+        outcomes = table_with(app, "Run status").set_index("Architecture")
+        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertTrue(outcomes.loc["API + TypeSafe", "Run status"].startswith("failed"))
+        self.assertNotIn(
+            outcomes.loc["API + LLM + TypeSafe", "Run status"],
+            {"Not run", "Not selected", "failed"},
+        )
+        self.assertIn("TS1", outcomes.loc["API + TypeSafe", "Calls"])
+        self.assertEqual(outcomes.loc["API + TypeSafe", "Actions"], "0 dispatched")
+        unrun = outcomes.loc["API-only", "Run status"]
+        self.assertEqual(unrun, "Not run")
+        self.assertTrue(any(
+            "1 comparison pair · 2/5 architectures recorded" in item.value
+            and "Not run:" in item.value
+            for item in app.caption
+        ))
+
+        from soc_demo.comparison import compare_runs
+        from soc_demo.dashboard_overview import _labor_option, _make_pairs, _quality_matrix_option
+
+        with SqliteRunStore(self.path, read_only=True) as store:
+            rows = store.list_runs(limit=100)
+            pairs, incomplete = _make_pairs(
+                rows, (scenario_id,), arms, ("partial", "0"),
+            )
+            self.assertFalse(incomplete)
+            report = compare_runs(store, pairs, baseline_arm=arms[0])
+            zero_labor_report = replace(report, comparisons=tuple(
+                replace(item, metrics=replace(
+                    item.metrics, human_queue_ms=0, human_handling_ms=0,
+                )) for item in report.comparisons
+            ))
+            labor = _labor_option(zero_labor_report)
+            option = _quality_matrix_option(
+                store, rows, (scenario_id,),
+                (ExperimentArm.API_TYPESAFE,), "judgment_accuracy",
+            )
+        self.assertIsNone(labor)
+        self.assertEqual(option["xAxis"]["data"], [
+            "API-only", "LLM-only", "API + LLM", "API + LLM\n+ TypeSafe", "API + TypeSafe",
+        ])
+        cells = {cell["name"] for cell in option["series"][0]["data"]}
+        self.assertIn("Not run", cells)
+        self.assertIn("Not selected", cells)
+        self.assertIn("Unscored", cells)
+        self.assertFalse(app.exception)
 
     def test_failed_run_keeps_unknown_totals_and_exact_known_costs(self):
         with SqliteRunStore(self.path) as store:

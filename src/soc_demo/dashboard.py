@@ -29,23 +29,36 @@ _PAGE_SIZE = 50
 def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
     """Render a read-only view of an explicitly selected SQLite database."""
     st.set_page_config(page_title="SOC experiment analysis", layout="wide")
-    st.title("SOC experiment analysis")
-    st.caption("Saved runs / Synthetic SOC research / Read-only")
-    view = st.radio("Analysis", ("Overview", "Inspect run", "Compare runs"), horizontal=True)
+    st.markdown(
+        "<style>[data-testid='stMainBlockContainer'] {padding-block: 1.25rem 1rem;}</style>",
+        unsafe_allow_html=True,
+    )
+    st.header("SOC experiment analysis")
+    view = st.radio(
+        "Analysis", ("Overview", "Inspect run", "Compare runs"),
+        horizontal=True, label_visibility="collapsed",
+    )
     with st.sidebar:
         st.header("Run source")
         path = st.text_input("SQLite database", value=str(database), key="database")
         st.button("Refresh saved runs")
         st.caption("No experiments or provider calls run from this interface.")
-        st.divider()
-        mode = st.selectbox("Execution mode", [None, *RunMode],
-                            format_func=lambda value: value.value if value else "All modes")
-        arm = st.selectbox("Architecture", [None, *_ARM_LABELS],
-                           format_func=lambda value: _ARM_LABELS[value] if value else "All arms")
-        scenario = st.text_input(
-            "Scenario ID", help="Exact match. Leave empty to show all scenarios.",
-        )
-    filters = (path, mode, arm, scenario)
+        if view == "Overview":
+            mode = arm = scenario = None
+        else:
+            st.divider()
+            mode = st.selectbox(
+                "Execution mode", [None, *RunMode],
+                format_func=lambda value: value.value if value else "All modes",
+            )
+            arm = st.selectbox(
+                "Architecture", [None, *_ARM_LABELS],
+                format_func=lambda value: _ARM_LABELS[value] if value else "All arms",
+            )
+            scenario = st.text_input(
+                "Scenario ID", help="Exact match. Leave empty to show all scenarios.",
+            )
+    filters = (path, view, mode, arm, scenario)
     if st.session_state.get("filters") != filters:
         st.session_state["filters"] = filters
         st.session_state["page"] = 1
@@ -53,9 +66,11 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
     if not path.strip():
         st.info("Enter a database path to inspect saved runs.")
         return
-    with st.sidebar:
-        page = st.number_input("Page", min_value=1, step=1, key="page")
-        st.caption("Up to 50 runs per page, newest recorded start first.")
+    page = 1
+    if view != "Overview":
+        with st.sidebar:
+            page = st.number_input("Page", min_value=1, step=1, key="page")
+            st.caption("Up to 50 runs per page, newest recorded start first.")
     try:
         if not Path(path).is_file():
             st.info(
@@ -64,6 +79,11 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
             st.code("soc-demo demo", language="sh")
             return
         with SqliteRunStore(path, read_only=True) as store:
+            if view == "Overview":
+                render_overview(store, _all_runs(
+                    store, mode=None, arm=None, scenario_id=None,
+                ))
+                return
             rows = store.list_runs(
                 mode=mode, arm=arm, scenario_id=scenario or None,
                 limit=_PAGE_SIZE + 1, offset=(page - 1) * _PAGE_SIZE,
@@ -73,12 +93,7 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
             if st.session_state.get("selection_context") != selection_context:
                 _clear_selection()
                 st.session_state["selection_context"] = selection_context
-            if view == "Overview":
-                all_rows = _all_runs(
-                    store, mode=mode, arm=arm, scenario_id=scenario or None,
-                )
-                render_overview(store, all_rows)
-            elif not visible:
+            if not visible:
                 st.info(
                     "No runs on this page. Clear filters, return to page 1, "
                     "or select another database."
@@ -110,6 +125,7 @@ def _clear_selection() -> None:
     for key in (
         "inspect_run", "compare_runs", "baseline", "selection_context", "overview_group",
         "overview_context", "overview_arms", "overview_scenarios", "overview_baseline",
+        "overview_quality_measure",
     ):
         st.session_state.pop(key, None)
 
