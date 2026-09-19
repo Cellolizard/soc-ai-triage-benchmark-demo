@@ -4,10 +4,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from fault_support import ReviewQuestions, make_harness
-from soc_demo.api_llm import ApiLlmDecisionComponent
+from fault_support import make_harness
 from soc_demo.api_only import ApiOnlyDecisionComponent
-from soc_demo.api_typesafe import ApiTypeSafeDecisionComponent
 from soc_demo.default_enrichment import DefaultEnrichmentPlanner
 from soc_demo.domain import EvidenceStatus, ExperimentArm
 from soc_demo.enrichment_plan import (
@@ -103,23 +101,9 @@ class PhishingInvestigationTest(unittest.TestCase):
                         harness.component = ApiOnlyDecisionComponent(
                             harness.policy, investigation_layers=layers
                         )
-                    elif arm is ExperimentArm.API_TYPESAFE:
-                        harness.component = ApiTypeSafeDecisionComponent(
-                            harness.typesafe, defaults, ReviewQuestions(), harness.policy,
-                            harness.component.stage.cost_model, investigation_layers=layers,
-                        )
                     else:
-                        previous = (harness.component.llm_component
-                                    if arm is ExperimentArm.API_LLM_TYPESAFE
-                                    else harness.component)
-                        component = ApiLlmDecisionComponent(
-                            harness.model, defaults, previous.cost_model,
-                            investigation_layers=layers,
-                        )
-                        if arm is ExperimentArm.API_LLM_TYPESAFE:
-                            harness.component.llm_component = component
-                        else:
-                            harness.component = component
+                        harness.component.enrichment_planner = defaults
+                        harness.component.investigation_layers = layers
 
                     result = harness.run()
 

@@ -56,7 +56,7 @@ class ComparisonTest(unittest.TestCase):
             ExperimentArm.LLM_ONLY: (15, "0.154"),
             ExperimentArm.API_LLM: (10, "0.14"),
             ExperimentArm.API_TYPESAFE: (3, "0.07"),
-            ExperimentArm.API_LLM_TYPESAFE: (13, "0.21"),
+            ExperimentArm.API_LLM_TYPESAFE: (10, "0.21"),
         }
         for row in report.comparisons:
             with self.subTest(arm=row.arm):
@@ -75,7 +75,7 @@ class ComparisonTest(unittest.TestCase):
     def test_compares_simulated_action_outcomes_with_triage_measurements(self):
         root = Path(__file__).parents[1]
         profile = load_phishing_experiment_profile(
-            root / "profiles/frontier-bank/phishing-mock-v2.json"
+            root / "profiles/frontier-bank/phishing-mock-v3.json"
         )
         runs = profile.run()
         snapshots = tuple(capture_run(

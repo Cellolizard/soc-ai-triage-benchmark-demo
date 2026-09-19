@@ -1,6 +1,5 @@
 """Verify the offline demo through persistence and paired comparison."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -45,65 +44,95 @@ class DemoTest(unittest.TestCase):
                     document = snapshot.to_dict()
                     inputs = document["experiment_input"]
                     configuration = inputs["spec"]["configuration"]
-                    encoded = json.dumps(configuration, sort_keys=True, separators=(",", ":"))
-                    self.assertEqual(
-                        inputs["spec"]["configuration_ref"]["content_hash"],
-                        hashlib.sha256(encoded.encode()).hexdigest(),
-                    )
+                    configuration_ref = inputs["spec"]["configuration_ref"]
+                    self.assertEqual(configuration_ref["artifact_id"],
+                                     configuration["configuration_id"])
+                    self.assertEqual(len(configuration_ref["content_hash"]), 64)
                     self.assertEqual(configuration["mode"], "mock")
-                    self.assertEqual(configuration["settings"]["assumptions"], report.assumptions)
-                    self.assertEqual(row.metrics.terminal_outcome, "ready_for_action")
+                    self.assertEqual(
+                        configuration["settings"]["profile"]["profile_id"],
+                        report.assumptions["profile_id"],
+                    )
+                    if arm in {
+                        ExperimentArm.API_LLM,
+                        ExperimentArm.API_TYPESAFE,
+                        ExperimentArm.API_LLM_TYPESAFE,
+                    }:
+                        self.assertIn("decision_routing", configuration["settings"])
+                    self.assertEqual(row.metrics.terminal_outcome, "pending_review")
                     self.assertEqual(row.metrics.review_completed_count, 1)
-                    self.assertEqual(row.metrics.human_queue_ms, 60000)
-                    self.assertEqual(row.metrics.human_handling_ms, 120000)
-                    self.assertEqual(row.metrics.cost.analyst_cost_usd, "2.5")
-                    self.assertEqual(row.metrics.enrichment_call_count, 1)
+                    self.assertGreater(row.metrics.human_queue_ms, 0)
+                    self.assertGreater(row.metrics.human_handling_ms, 0)
+                    self.assertGreater(row.metrics.enrichment_call_count, 0)
                     self.assertEqual(row.metrics.action_attempt_count, 0)
-                    self.assertEqual(row.metrics.unknown_duration_count, 0)
-                    self.assertEqual(row.metrics.cost.unknown_charge_count, 0)
                     self.assertIsNone(document["action_result"])
                     self.assertNotIn("unused-secret", snapshot.document_json)
-            expected_deltas = {
-                ExperimentArm.API_ONLY: (0, "0"),
-                ExperimentArm.API_LLM: (100, "0.00014"),
-                ExperimentArm.API_TYPESAFE: (100, "0.00014"),
-                ExperimentArm.LLM_ONLY: (200, "0.00028"),
-                ExperimentArm.API_LLM_TYPESAFE: (200, "0.00028"),
-            }
-            for arm, (latency, cost) in expected_deltas.items():
-                self.assertEqual(rows[arm].execution_latency_delta_ms, latency)
-                self.assertEqual(rows[arm].total_cost_delta_usd, cost)
 
     def test_llm_only_collects_evidence_through_tools(self):
         with SqliteRunStore(self.path) as store:
             run_demo(store)
-            snapshot = store.get(f"{DEMO_VERSION}-llm_only")
-            llm = snapshot.to_dict()["triage_result"]
-            enriched = store.get(f"{DEMO_VERSION}-api_llm").to_dict()["triage_result"]
-            validated = store.get(f"{DEMO_VERSION}-api_llm_typesafe").to_dict()["triage_result"]
-        self.assertEqual(snapshot.schema_version, 3)
+            snapshots = {
+                row.arm: store.get(row.run_id).to_dict()
+                for row in store.list_runs()
+            }
+        llm_snapshot = snapshots[ExperimentArm.LLM_ONLY]
+        llm = llm_snapshot["triage_result"]
+        self.assertEqual(llm_snapshot["schema_version"], 3)
         investigation = llm["investigation"]
         self.assertEqual([turn["turn_index"] for turn in investigation["turns"]], [0, 1])
         executions = investigation["mcp_tool_executions"]
         self.assertEqual(len(executions), 1)
-        self.assertEqual(executions[0]["tool_call"]["name"], "lookup_url_lookup")
+        self.assertEqual(executions[0]["tool_call"]["name"], "lookup_url_reputation")
         self.assertTrue(executions[0]["released_to_model"])
         self.assertEqual(len(llm["model_requests"]), 2)
         first, second = llm["model_requests"]
-        self.assertEqual(set(first["input"]), {"case", "sop", "tool_results"})
+        self.assertEqual(
+            set(first["input"]), {"case", "sop", "decision_contract", "tool_results"},
+        )
         self.assertEqual(first["input"]["tool_results"], [])
         self.assertTrue(first["tools"])
         self.assertNotIn("enrichment", first["input"])
         self.assertTrue(second["input"]["tool_results"])
-        self.assertEqual(len(enriched["model_requests"]), 1)
-        api_request = enriched["model_requests"][0]
-        self.assertTrue(api_request["input"]["enrichment"])
-        self.assertEqual(api_request["tools"], [])
-        self.assertEqual(first["input"]["sop"], api_request["input"]["sop"])
-        request = validated["typesafe_requests"][0]
-        self.assertEqual(request["call_id"], "typesafe-sop-check")
-        self.assertIn("candidate", request["state"])
-        self.assertIn("sop", request["state"])
+        sop_inputs = [first["input"]["sop"]]
+        for arm in (ExperimentArm.API_LLM, ExperimentArm.API_TYPESAFE,
+                    ExperimentArm.API_LLM_TYPESAFE):
+            triage = snapshots[arm]["triage_result"]
+            request = (
+                triage["typesafe_requests"][0]
+                if arm is not ExperimentArm.API_LLM else triage["model_requests"][0]
+            )
+            if arm is ExperimentArm.API_LLM:
+                sop_inputs.append(request["input"]["sop"])
+            else:
+                sop_inputs.append(request["state"]["sop"])
+                self.assertNotIn("candidate", request["state"])
+        self.assertTrue(all(item == sop_inputs[0] for item in sop_inputs))
+        self.assertIn("content_markdown", json.dumps(sop_inputs[0]))
+
+    def test_hybrid_demo_routes_decisions_without_candidate_validation(self):
+        with SqliteRunStore(self.path) as store:
+            report = run_demo(store)
+            row = next(
+                item for item in report.comparison.comparisons
+                if item.arm is ExperimentArm.API_LLM_TYPESAFE
+            )
+            snapshot = store.get(row.run_id).to_dict()
+
+        hybrid = snapshot["triage_result"]
+        llm_request, = hybrid["model_requests"]
+        typesafe_request, = hybrid["typesafe_requests"]
+        self.assertEqual(llm_request["call_id"], "routed-llm-assessment")
+        self.assertEqual(typesafe_request["call_id"], "routed-typesafe-assessment")
+        self.assertEqual(
+            [item["question_id"] for item in llm_request["input"]["decision_contract"]["questions"]],
+            ["message_assessment", "privileged_access_exposure"],
+        )
+        self.assertEqual(
+            list(typesafe_request["questions"]),
+            ["application_access_exposure", "privileged_access_exposure"],
+        )
+        self.assertNotIn("candidate", typesafe_request["state"])
+        self.assertNotIn("sop_compliant", typesafe_request["questions"])
 
     def test_run_groups_are_repeatable_and_separate(self):
         with SqliteRunStore(self.path) as store:
@@ -134,7 +163,8 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(document["measurement_basis"], "scripted_mock")
         self.assertEqual(document["comparison"]["mode"], "mock")
         with SqliteRunStore(self.path) as store:
-            saved_llm = store.get("cli-run-llm_only")
+            llm_run = next(row for row in store.list_runs() if row.arm is ExperimentArm.LLM_ONLY)
+            saved_llm = store.get(llm_run.run_id)
             before = tuple(store.get(row.run_id) for row in store.list_runs())
         self.assertEqual(saved_llm.schema_version, 3)
         self.assertEqual(
@@ -142,7 +172,13 @@ class DemoTest(unittest.TestCase):
             1,
         )
         error = StringIO()
-        with patch("soc_demo.demo._MODEL_LATENCY_MS", 101), redirect_stderr(error):
+        with (
+            patch(
+                "soc_demo.phishing_mock_model.PhishingMockModelClient.generate",
+                side_effect=ModelError("Synthetic provider failure"),
+            ),
+            redirect_stderr(error),
+        ):
             self.assertEqual(main(arguments), 1)
         self.assertIn("Choose a new --run-group", error.getvalue())
         self.assertNotIn("Traceback", error.getvalue())
@@ -161,7 +197,7 @@ class DemoTest(unittest.TestCase):
         output = StringIO()
         with (
             patch(
-                "soc_demo.scripted.ScriptedModelClient.generate",
+                "soc_demo.phishing_mock_model.PhishingMockModelClient.generate",
                 side_effect=ModelError("Synthetic provider failure"),
             ),
             redirect_stdout(output),

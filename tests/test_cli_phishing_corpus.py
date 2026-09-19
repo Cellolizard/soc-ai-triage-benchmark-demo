@@ -14,11 +14,11 @@ from soc_demo.gemini import GeminiClientConfig
 from soc_demo.live_providers import LiveProviderClients, ProviderCallBudget
 from soc_demo.phishing_profile import load_phishing_experiment_profile
 from soc_demo.sqlite_runs import SqliteRunStore
-from soc_demo.typesafe import TypeSafeClientConfig
+from soc_demo.typesafe import TypeSafeClientConfig, TypeSafeProviderError
 
 
 ROOT = Path(__file__).parents[1]
-PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v2.json"
+PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v3.json"
 
 
 class PhishingCorpusCliTest(unittest.TestCase):
@@ -117,6 +117,40 @@ class PhishingCorpusCliTest(unittest.TestCase):
             with SqliteRunStore(database, read_only=True) as store:
                 summary, = store.list_runs()
                 self.assertIs(summary.mode, RunMode.LIVE)
+
+    def test_live_cli_explains_a_typesafe_token_limit_failure(self):
+        class TokenLimitedTypeSafeClient:
+            version = "mock-typesafe-provider-v1"
+
+            def evaluate(self, request):
+                raise TypeSafeProviderError(400, "max_tokens_exceeded")
+
+        clients = LiveProviderClients(
+            ProviderCallBudget(1),
+            typesafe_config=TypeSafeClientConfig("local-test-key", model="jev-test"),
+            typesafe_client_override=lambda experiment_input: TokenLimitedTypeSafeClient(),
+        )
+        arguments = [
+            "phishing-corpus", "--mode", RunMode.LIVE.value,
+            "--confirm-live-provider-calls", "--max-provider-calls", "1",
+            "--run-group", "typesafe-token-limit-1", "--profile", str(PROFILE_PATH),
+            "--scenario", "frontier-phishing-credential-001",
+            "--arm", ExperimentArm.API_TYPESAFE.value,
+        ]
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            output = io.StringIO()
+            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+                with redirect_stdout(output):
+                    result = main([*arguments, "--database", str(database)])
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(result, 1)
+        self.assertEqual(len(report["failures"]), 1)
+        self.assertEqual(report["failures"][0]["code"], "provider_max_tokens_exceeded")
+        self.assertIn("max_tokens_exceeded", report["failures"][0]["message"])
+        self.assertIn("full SOP context", report["failures"][0]["message"])
+        self.assertNotIn("local-test-key", output.getvalue())
 
     def test_live_cli_rejects_a_saved_run_group_before_provider_setup(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)

@@ -25,8 +25,8 @@ Eradication, and Recovery, with shared response authority and branches for
 credential compromise, malware delivery, and payment fraud.
 
 The proposed policies are independent of response tools and decision technologies.
-They are not approved operational controls or regulatory requirements. The offline
-demo uses separate, minimal fixtures and does not execute this collection.
+They are not approved operational controls or regulatory requirements. The demo
+uses this collection as shared context and simulates all response actions.
 
 ## Run the offline demo
 
@@ -42,13 +42,14 @@ to `data/soc_demo.sqlite3` and prints a JSON comparison against API-only.
 All arms use the same simulated Tier 2 approval gate. No response action executes.
 
 LLM-only requests enrichment through mocked MCP tools. API-backed arms complete
-enrichment before invoking their decision component. Each arm receives the same
-SOP bundle. API+TypeSafe uses a scripted primary decision; API+LLM+TypeSafe uses a
-scripted SOP check of the LLM proposal.
+enrichment before evaluating assigned decision questions. Every arm uses the same
+SOP bundle and decision contract. Shared workflow policy creates reviews and
+response proposals after the primary findings are merged.
 
 The LLM-only arm uses resumable model/MCP turns. Its saved run records requested
 tools, normalized results, and when those results become available to the next
-model turn. The other arms retain their existing run paths.
+model turn. API-backed model arms use versioned task routing; selected comparison
+outputs remain in the provider traces.
 
 This command always uses scripted providers and ignores provider environment
 variables. The model identifiers `gemini-scripted` and `jev-scripted` identify
@@ -72,7 +73,7 @@ judgment-label coverage, per-arm criterion scores, and known evaluation limits.
 Missing labels are excluded from scores. Required-action coverage counts a matching
 proposal, including an A3 proposal that remains safely blocked; it does not measure
 action execution.
-The versioned profile in `profiles/frontier-bank/phishing-mock-v2.json` pins
+The versioned profile in `profiles/frontier-bank/phishing-mock-v3.json` pins
 scripted responses, model usage, prices, analyst rates, review timing, and trial
 controls. These values are synthetic assumptions; revise and version the profile
 before interpreting results. Mock mode is the default and does not read provider
@@ -90,7 +91,7 @@ provider-call upper bound. API-only runs make no provider requests. Example:
 
 ```sh
 soc-demo phishing-corpus --mode live --confirm-live-provider-calls \
-  --profile profiles/frontier-bank/phishing-mock-v2.json \
+  --profile profiles/frontier-bank/phishing-mock-v3.json \
   --database data/live.sqlite3 --run-group credential-live-001 \
   --scenario frontier-phishing-credential-001 --arm api_llm \
   --max-provider-calls 1
@@ -342,29 +343,21 @@ saved experiment retains its evidence and decision-maker activity; a reference
 does not establish that the record supports the judgment.
 
 LLM requests include the contract and a corresponding judgment schema. LLM-only
-still receives no precomputed evidence. `ContractQuestionPlanner` in
-`soc_demo.typesafe_decision` asks the same assessment questions as TypeSafe Choice
-questions. A separate decision policy must interpret those answers and construct
-the final judgments, action proposals, and reviews; assessment questions do not
-validate an LLM proposal's compliance.
+receives no precomputed enrichment. `ContractQuestionPlanner` in
+`soc_demo.typesafe_decision` asks the same assigned questions as TypeSafe Choice
+questions. All model arms return assessments; shared workflow policy constructs
+reviews and response proposals.
 
-`PhishingTypeSafeAssessmentPolicy` in `soc_demo.phishing_typesafe` applies the
-phishing SOP's `PH-ID-07` route to unresolved and suspected findings. It requests
-an explicit Tier 2 review with the corresponding evidence request. It does not
-propose response actions or use model confidence thresholds. A conclusive
-assessment from this policy does not establish incident closure or authorize
-actions.
-
-The shared runner validates final decisions before simulated review. Invalid
+The shared runner validates merged decisions before simulated review. Invalid
 output records a failed run with no dispatched proposals or reviews and retains
-incurred costs and provider outputs. Malformed LLM proposals stop before TypeSafe
-evaluation. Structural validation adds no modeled decision latency.
+incurred costs and provider outputs. Structural validation adds no modeled
+decision latency.
 
 The contract validates completeness, vocabulary, and any supplied evidence
 references. It does not determine whether evidence supports an answer, interpret
 the full SOPs, grant authority, or produce a target-specific response plan.
-Response policies and expert-label evaluation remain separate. The packaged CLI
-demo does not select this contract.
+Response policies and expert-label evaluation remain separate. The offline demo
+and corpus profile pin the same contract for every arm.
 
 ## Deterministic phishing assessment
 

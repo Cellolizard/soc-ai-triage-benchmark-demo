@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import Callable
 
-from .domain import ExperimentArm, ModelReference, RunMode, SchemaError, to_dict
+from .api_contracts import PolicyContext
+from .domain import DecisionRecord, ExperimentArm, ModelReference, RunMode, SchemaError, to_dict
 from .errors import WorkflowError
 from .experiment import (
     DecisionResult,
     ExperimentCost,
     ExperimentInput,
     ExperimentRunner,
+    PolicyResult,
     ReviewResolver,
     TriageResult,
 )
@@ -28,6 +31,7 @@ from .llm_decision import (
 )
 from .models import ModelClient, ModelRequest, ModelResponseStatus
 from .provider_calls import record_provider_call
+from .typesafe_decision import model_sop_context
 
 
 DEFAULT_MAX_TOOL_ROUNDS = 3
@@ -54,8 +58,10 @@ class LlmOnlyInvestigationComponent:
         max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
         system_instruction: str = (
             "Investigate the alert and case using only the available tools. "
-            "Return the required structured decision after investigation."
+            "Return the required structured assessment after investigation. "
+            "Do not return action proposals or analyst reviews."
         ),
+        decision_finalizer: Callable[[DecisionRecord, PolicyContext], PolicyResult] | None = None,
     ) -> None:
         if not callable(getattr(model_client, "generate", None)):
             raise LlmDecisionError("model_client must implement generate")
@@ -69,12 +75,15 @@ class LlmOnlyInvestigationComponent:
             raise LlmDecisionError("max_tool_rounds must be a positive integer")
         if not isinstance(system_instruction, str) or not system_instruction.strip():
             raise LlmDecisionError("system_instruction must be a non-empty string")
+        if decision_finalizer is not None and not callable(decision_finalizer):
+            raise LlmDecisionError("decision_finalizer must be callable")
         self.model_client = model_client
         self.model_reference = model_reference
         self.mode = mode
         self.cost_model = cost_model or LlmCostModel()
         self.max_tool_rounds = max_tool_rounds
         self.system_instruction = system_instruction
+        self.decision_finalizer = decision_finalizer
         self.version = _identifier(
             getattr(model_client, "version", "unversioned-model-client"),
             "model client version",
@@ -111,7 +120,7 @@ class LlmOnlyInvestigationComponent:
         )
         base_input = {"case": to_dict(context.case)}
         if context.sop_bundle is not None:
-            base_input["sop"] = to_dict(context.sop_bundle)
+            base_input["sop"] = model_sop_context(context.sop_bundle)
         if context.decision_contract is not None:
             base_input["decision_contract"] = context.decision_contract.as_input()
         model_input = deepcopy(base_input)
@@ -192,6 +201,43 @@ class LlmOnlyInvestigationComponent:
                 call.stage_span.stage_id, "invalid_decision", type(error).__name__,
             )
             return DecisionResult(decision=None, failure=failure, **common)
+        if parsed.action_proposals or parsed.review_specs:
+            self._finished = True
+            failure = RunFailure(
+                call.stage_span.stage_id,
+                "assessment_output_contains_actions",
+                "OutputContractError",
+            )
+            return DecisionResult(decision=None, failure=failure, **common)
+        if self.decision_finalizer is not None:
+            try:
+                evidence_by_step = {
+                    f"mcp-evidence-{index}": attempt
+                    for index, attempt in enumerate(context.enrichment_attempts)
+                }
+                finalized = self.decision_finalizer(
+                    parsed.decision,
+                    PolicyContext(
+                        context.case,
+                        evidence_by_step,
+                        logical_time=parsed.decision.created_at,
+                    ),
+                )
+            except SchemaError as error:
+                self._finished = True
+                failure = RunFailure(
+                    call.stage_span.stage_id,
+                    "decision_finalization_error",
+                    type(error).__name__,
+                )
+                return DecisionResult(decision=None, failure=failure, **common)
+            self._finished = True
+            return DecisionResult(
+                decision=finalized.decision,
+                action_proposals=finalized.action_proposals,
+                review_specs=finalized.review_specs,
+                **common,
+            )
         self._finished = True
         return DecisionResult(
             decision=parsed.decision,

@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, TYPESAFE_ARMS, make_harness
-from soc_demo.domain import ExperimentArm, RunMode, to_json
+from soc_demo.domain import ExperimentArm, RunMode, to_dict, to_json
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment import DecisionResult
 from soc_demo.failures import RunFailure
@@ -27,11 +27,13 @@ class FailedRunTest(unittest.TestCase):
         self.assertEqual(result.review_bindings, ())
         self.assertEqual(result.cost.analyst_cost_usd, "0")
         self.assertEqual(harness.analyst.calls, [])
-        self.assertEqual(result.failure.stage_id, result.stage_spans[-1].stage_id)
+        self.assertIn(result.failure.stage_id, {span.stage_id for span in result.stage_spans})
 
     def test_failed_model_call_retains_completed_calls_and_known_costs(self):
         for arm in LLM_ARMS:
             cases = [("api-llm-decision", "0.01", "0", 75, 0, 1)]
+            if arm is ExperimentArm.API_LLM_TYPESAFE:
+                cases = [("api-llm-decision", "0.01", "0", 78, 0, 1)]
             if arm is ExperimentArm.LLM_ONLY:
                 cases = [
                     ("llm-decision", "0", "0", 0, 0, 0),
@@ -55,13 +57,20 @@ class FailedRunTest(unittest.TestCase):
                     self.assertEqual(len(result.model_requests), responses + 1)
                     self.assertEqual(len(result.model_responses), responses)
                     self.assertEqual(len(result.experiment_run.enrichment_attempts), enrichments)
-                    self.assertEqual(result.typesafe_requests, ())
+                    self.assertEqual(
+                        len(result.typesafe_requests),
+                        int(arm is ExperimentArm.API_LLM_TYPESAFE),
+                    )
+                    self.assertEqual(
+                        len(result.typesafe_responses),
+                        int(arm is ExperimentArm.API_LLM_TYPESAFE),
+                    )
                     self.assertNotIn("private-error-payload", to_json(result))
                     metrics = calculate_run_metrics(trace_from_triage(result))
                     self.assertEqual(metrics.unknown_duration_count, 1)
                     self.assertEqual(metrics.total_latency_ms, duration)
 
-    def test_failed_typesafe_call_retains_candidate_and_earlier_costs(self):
+    def test_failed_typesafe_call_retains_other_executor_costs(self):
         for arm in TYPESAFE_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, make_scenario())
@@ -84,9 +93,9 @@ class FailedRunTest(unittest.TestCase):
                 self.assertFalse(result.failure.duration_known)
                 self.assertNotIn("private-error-payload", to_json(result))
                 if combined:
-                    candidate = result.typesafe_requests[0].state["candidate"]
-                    self.assertEqual(len(candidate["action_proposals"]), 1)
-                    self.assertTrue(candidate["action_proposals"][0]["requires_approval"])
+                    self.assertEqual(len(result.model_responses), 1)
+                    self.assertEqual(result.typesafe_requests[0].state["decision_contract"]
+                                     ["questions"][0]["question_id"], "review_disposition")
 
     def test_invalid_decisions_retain_usage_and_timing(self):
         for arm in LLM_ARMS:
@@ -118,7 +127,9 @@ class FailedRunTest(unittest.TestCase):
                 call_id = next(iter(harness.typesafe.responses))
                 harness.typesafe.responses[call_id] = replace(
                     harness.typesafe.responses[call_id],
-                    answers={"requires_review": ChoiceAnswer("yes", {"yes": 1.0}, 1.0)},
+                    answers={"review_disposition": ChoiceAnswer(
+                        "required", {"required": 1.0}, 1.0,
+                    )},
                 )
 
                 result = harness.run()
@@ -128,7 +139,10 @@ class FailedRunTest(unittest.TestCase):
                 self.assertTrue(result.failure.duration_known)
                 self.assertEqual(result.cost.typesafe_cost_usd, "0.07")
                 self.assertEqual(result.cost.unknown_charge_count, 0)
-                self.assertEqual(result.stage_spans[-1].duration_ms, 3)
+                typesafe_span = next(
+                    span for span in result.stage_spans if span.kind == "typesafe_call"
+                )
+                self.assertEqual(typesafe_span.duration_ms, 3)
                 self.assertEqual(result.typesafe_responses[0], harness.typesafe.responses[call_id])
 
     def test_unrelated_model_response_is_not_charged(self):
@@ -166,7 +180,10 @@ class FailedRunTest(unittest.TestCase):
 
         self.assert_stopped(harness, result)
         self.assertTrue(result.failure.duration_known)
-        self.assertEqual(result.stage_spans[-1].duration_ms, 125)
+        failed_span = next(
+            span for span in result.stage_spans if span.stage_id == result.failure.stage_id
+        )
+        self.assertEqual(failed_span.duration_ms, 125)
         self.assertEqual(result.cost.unknown_charge_count, 1)
         metrics = calculate_run_metrics(trace_from_triage(result))
         self.assertEqual(metrics.total_latency_ms, 200)
@@ -229,29 +246,28 @@ class FailedRunTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "programming error"):
             harness.run()
 
-    def test_invalid_review_instructions_retain_model_costs(self):
-        for arm in LLM_ARMS:
-            for invalid_reviews in ("duplicate", "missing_approval"):
-                with self.subTest(arm=arm, invalid_reviews=invalid_reviews):
-                    harness = make_harness(arm, make_scenario())
-                    llm_only = arm is ExperimentArm.LLM_ONLY
-                    call_id = "llm-decision-round-1" if llm_only else "api-llm-decision"
-                    response = harness.model.responses[call_id]
-                    output = dict(response.normalized_output.value)
-                    output["reviews"] = (
-                        output["reviews"] * 2 if invalid_reviews == "duplicate" else []
-                    )
-                    harness.model.responses[call_id] = replace(
-                        response, normalized_output=NormalizedJsonOutput(output, json.dumps(output))
-                    )
+    def test_routed_model_review_is_rejected_by_shared_workflow(self):
+        for arm in (ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE):
+            with self.subTest(arm=arm):
+                harness = make_harness(arm, make_scenario())
+                response = harness.model.responses["api-llm-decision"]
+                output = dict(response.normalized_output.value)
+                output["reviews"] = [to_dict(replace(
+                    harness.policy.result.review_specs[0], proposal_ids=(),
+                ))]
+                harness.model.responses["api-llm-decision"] = replace(
+                    response,
+                    normalized_output=NormalizedJsonOutput(output, json.dumps(output)),
+                )
 
-                    result = harness.run()
+                result = harness.run()
 
-                    self.assert_stopped(harness, result)
-                    self.assertEqual(result.failure.code, "invalid_decision")
-                    self.assertEqual(result.cost.llm_cost_usd, "0.154" if llm_only else "0.14")
-                    self.assertEqual(result.cost.unknown_charge_count, 0)
-                    self.assertEqual(harness.typesafe.calls, [])
+                self.assert_stopped(harness, result)
+                self.assertEqual(result.failure.code, "assessment_output_contains_actions")
+                self.assertEqual(result.cost.llm_cost_usd, "0.14")
+                self.assertEqual(
+                    len(harness.typesafe.calls), int(arm is ExperimentArm.API_LLM_TYPESAFE),
+                )
 
     def test_reused_tool_call_ids_fail_without_repeating_enrichment(self):
         harness = make_harness(ExperimentArm.LLM_ONLY, make_scenario())

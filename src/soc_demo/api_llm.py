@@ -33,6 +33,7 @@ from .llm_decision import (
 )
 from .models import ModelClient, ModelRequest, ModelResponseStatus
 from .provider_calls import record_provider_call
+from .typesafe_decision import model_sop_context
 
 
 ApiEnrichmentPlanner = EnrichmentPlanner
@@ -135,7 +136,7 @@ class ApiLlmDecisionComponent:
             },
         }
         if experiment_input.sop_bundle is not None:
-            state["sop"] = to_dict(experiment_input.sop_bundle)
+            state["sop"] = model_sop_context(experiment_input.sop_bundle)
         if decision_contract is not None:
             state["decision_contract"] = decision_contract.as_input()
         request = ModelRequest(

@@ -119,18 +119,30 @@ class DashboardTest(unittest.TestCase):
         with SqliteRunStore(self.path) as store:
             run_demo(store)
             run_demo(store, run_group="second")
+            summaries = store.list_runs()
+            selected = [
+                next(summary.run_id for summary in summaries
+                     if summary.run_id.startswith(f"{DEMO_VERSION}-")
+                     and summary.arm is arm)
+                for arm in (ExperimentArm.API_ONLY, ExperimentArm.API_LLM)
+            ]
+            second_api_run = next(
+                summary.run_id for summary in summaries
+                if summary.run_id.startswith("second-")
+                and summary.arm is ExperimentArm.API_ONLY
+            )
         before = self.path.read_bytes()
         app = self.app()
         app.radio[0].set_value("Compare runs").run()
-        selected = [f"{DEMO_VERSION}-{arm}" for arm in ("api_only", "api_llm")]
         app.multiselect(key="compare_runs").set_value(selected).run()
         self.assertFalse(app.error)
         table = app.dataframe[1].value.set_index("Architecture")
-        self.assertEqual(table.loc["API + LLM", "Total cost delta (USD)"], "0.00014")
+        self.assertEqual(table.loc["API + LLM", "Known cost delta (USD)"], "0.00014")
+        self.assertEqual(table.loc["API + LLM", "Total cost delta (USD)"], "Unavailable")
         app.selectbox(key="baseline").set_value(ExperimentArm.API_LLM).run()
         table = app.dataframe[1].value.set_index("Architecture")
-        self.assertEqual(table.loc["API-only", "Time delta (ms)"], "-100")
-        app.multiselect(key="compare_runs").set_value([*selected, "second-api_only"]).run()
+        self.assertEqual(table.loc["API-only", "Time delta (ms)"], "0")
+        app.multiselect(key="compare_runs").set_value([*selected, second_api_run]).run()
         self.assertTrue(app.error)
         self.assertEqual(len(app.dataframe), 1)
         app.multiselect(key="compare_runs").set_value(selected).run()
@@ -153,7 +165,7 @@ class DashboardTest(unittest.TestCase):
         with redirect_stderr(StringIO()), redirect_stdout(output):
             result = main([
                 "phishing-corpus",
-                "--profile", str(ROOT / "profiles/frontier-bank/phishing-mock-v2.json"),
+                "--profile", str(ROOT / "profiles/frontier-bank/phishing-mock-v3.json"),
                 "--database", str(self.path),
                 "--scenario", "frontier-phishing-malware-001",
                 "--scenario", "frontier-phishing-credential-001",
@@ -391,12 +403,14 @@ class DashboardTest(unittest.TestCase):
     def test_resumable_mcp_turns_and_results_are_inspectable_without_execution(self):
         with SqliteRunStore(self.path) as store:
             run_demo(store)
+            llm_run_id = store.list_runs(arm=ExperimentArm.LLM_ONLY)[0].run_id
+            api_only_run_id = store.list_runs(arm=ExperimentArm.API_ONLY)[0].run_id
         before = self.path.read_bytes()
         app = self.app()
-        inspect_run(app, f"{DEMO_VERSION}-llm_only")
+        inspect_run(app, llm_run_id)
 
         activity = table_with(app, "Requested tools").set_index("Turn")
-        self.assertIn("lookup_url_lookup", activity.loc[1, "Requested tools"])
+        self.assertIn("lookup_url_reputation", activity.loc[1, "Requested tools"])
         self.assertEqual(activity.loc[1, "Completed calls"], 1)
         self.assertEqual(activity.loc[2, "Completed calls"], 0)
         details = next(
@@ -404,12 +418,12 @@ class DashboardTest(unittest.TestCase):
             if '"mcp_tool_executions"' in item.value
         )
         execution = details["mcp_tool_executions"][0]
-        self.assertEqual(execution["tool_call"]["name"], "lookup_url_lookup")
+        self.assertEqual(execution["tool_call"]["name"], "lookup_url_reputation")
         self.assertTrue(execution["released_to_model"])
         self.assertIn("output", execution)
         self.assertEqual(self.path.read_bytes(), before)
 
-        app.selectbox(key="inspect_run").set_value(f"{DEMO_VERSION}-api_only").run()
+        app.selectbox(key="inspect_run").set_value(api_only_run_id).run()
         self.assertFalse(any(
             "Requested tools" in item.value.columns for item in app.dataframe
         ))

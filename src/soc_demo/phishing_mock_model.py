@@ -85,21 +85,13 @@ class PhishingMockModelClient:
                 raise ModelError("mock decision requires every selected MCP result")
             findings = self.script["llm_only"]
             evidence = tuple(item["output"] for item in delivered)
-        elif self.arm is ExperimentArm.API_LLM_TYPESAFE:
+        else:
             if request.call_id != "routed-llm-assessment" or request.tools:
                 raise ModelError("routed LLM assessment requires its assigned questions")
-            findings = self.script["hybrid"]["llm"]
+            findings = self.script["routed"]["llm"]
             enrichment = request.input.get("enrichment")
             if not isinstance(enrichment, Mapping):
                 raise ModelError("routed LLM assessment requires shared enrichment")
-            evidence = tuple(enrichment.values())
-        else:
-            if request.call_id != "api-llm-decision" or request.tools:
-                raise ModelError("mock API+LLM decision requires precomputed enrichment")
-            findings = self.script["api"]
-            enrichment = request.input.get("enrichment")
-            if not isinstance(enrichment, Mapping):
-                raise ModelError("mock API+LLM decision requires enrichment")
             evidence = tuple(enrichment.values())
         judgments = []
         contract = phishing_decision_contract()

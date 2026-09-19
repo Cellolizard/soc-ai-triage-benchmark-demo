@@ -25,7 +25,7 @@ from .domain import (
     ScenarioFamily,
     TypeSafePlacement,
 )
-from .decision_routing import TaskRoutingPlan
+from .decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from .errors import WorkflowError
 from .experiment import (
     AnalystCostModel,
@@ -212,7 +212,7 @@ def load_phishing_experiment_profile(
         required |= {"decision_routing"}
     if set(document) != required:
         raise WorkflowError(f"phishing profile fields do not match schema version {schema_version}")
-    if schema_version not in {1, 2, 3}:
+    if schema_version not in {1, 2, 3, 4}:
         raise WorkflowError("unsupported phishing profile schema version")
 
     profile_id = _identifier(document["profile_id"], "profile_id")
@@ -252,10 +252,28 @@ def load_phishing_experiment_profile(
     )
     if not set(approval_simulations).issubset(scenario_ids):
         raise WorkflowError("approval simulation scripts reference an unknown scenario")
-    decision_routing = None
-    if schema_version >= 3:
-        decision_routing = TaskRoutingPlan.from_mapping(document["decision_routing"])
-        decision_routing.validate_contract(phishing_decision_contract())
+    contract = phishing_decision_contract()
+    if schema_version >= 4:
+        routing_documents = document["decision_routing"]
+        expected_arms = {
+            ExperimentArm.API_LLM.value,
+            ExperimentArm.API_TYPESAFE.value,
+            ExperimentArm.API_LLM_TYPESAFE.value,
+        }
+        if not isinstance(routing_documents, Mapping) or set(routing_documents) != expected_arms:
+            raise WorkflowError("decision_routing must define each API-backed model arm")
+        decision_routing = {
+            ExperimentArm(arm): TaskRoutingPlan.from_mapping(value)
+            for arm, value in routing_documents.items()
+        }
+        for plan in decision_routing.values():
+            plan.validate_contract(contract)
+    else:
+        hybrid_routing = (
+            TaskRoutingPlan.from_mapping(document["decision_routing"])
+            if schema_version == 3 else None
+        )
+        decision_routing = _default_routing_plans(contract, hybrid_routing)
 
     cost_model = _analyst_cost_model(document["analyst_rates"], analyst_version)
     review_timing = _review_timing(document["review_timing"])
@@ -294,12 +312,20 @@ def load_phishing_experiment_profile(
         "policy_latency_ms": policy_latency_ms,
         "decision_postprocessors": [PHISHING_RESPONSE_PLANNER_VERSION],
     }
-    if decision_routing is not None:
-        settings["decision_routing"] = decision_routing.as_input()
     factories = {
         arm: CorpusRunFactory(
             run_group=run_group,
-            configuration=_configuration(arm, profile_id, version, seed, settings),
+            configuration=_configuration(
+                arm,
+                profile_id,
+                version,
+                seed,
+                {
+                    **settings,
+                    **({"decision_routing": decision_routing[arm].as_input()}
+                       if arm in decision_routing else {}),
+                },
+            ),
             configuration_version=configuration_version,
             trial_index=trial_index,
             workflow_version=workflow_version,
@@ -340,9 +366,7 @@ def _configuration(
 ) -> RunConfiguration:
     llm_only = arm is ExperimentArm.LLM_ONLY
     placements = ()
-    if arm is ExperimentArm.API_TYPESAFE:
-        placements = (TypeSafePlacement.PRIMARY_DECISION,)
-    elif arm is ExperimentArm.API_LLM_TYPESAFE:
+    if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
         placements = (TypeSafePlacement.ROUTING,)
     return RunConfiguration(
         configuration_id=f"{profile_id}-{arm.value}",
@@ -370,6 +394,59 @@ def _configuration(
         typesafe_placements=placements,
         settings=settings,
     )
+
+
+def _default_routing_plans(contract, hybrid: TaskRoutingPlan | None):
+    """Create task routes for each API-backed model arm."""
+    api_questions = {
+        "credential_exposure",
+        "payload_execution",
+        "financial_exposure",
+        "instruction_verification",
+    }
+    llm_routes = tuple(
+        DecisionTaskRoute(
+            question.question_id,
+            (DecisionExecutor.API_AUTOMATION if question.question_id in api_questions
+             else DecisionExecutor.LLM),
+        )
+        for question in contract.questions
+    )
+    typesafe_routes = tuple(
+        DecisionTaskRoute(
+            question.question_id,
+            (DecisionExecutor.API_AUTOMATION if question.question_id in api_questions
+             else DecisionExecutor.TYPESAFE),
+        )
+        for question in contract.questions
+    )
+    if hybrid is None:
+        hybrid = TaskRoutingPlan(
+            "phishing-api-llm-typesafe-routing-v1",
+            tuple(
+                DecisionTaskRoute(
+                    question.question_id,
+                    DecisionExecutor.API_AUTOMATION
+                    if question.question_id in api_questions else (
+                        DecisionExecutor.LLM
+                        if question.question_id == "message_assessment"
+                        else DecisionExecutor.TYPESAFE
+                    ),
+                    (DecisionExecutor.LLM,)
+                    if question.question_id == "privileged_access_exposure" else (),
+                )
+                for question in contract.questions
+            ),
+        )
+    return {
+        ExperimentArm.API_LLM: TaskRoutingPlan(
+            "phishing-api-llm-routing-v1", llm_routes,
+        ),
+        ExperimentArm.API_TYPESAFE: TaskRoutingPlan(
+            "phishing-api-typesafe-routing-v1", typesafe_routes,
+        ),
+        ExperimentArm.API_LLM_TYPESAFE: hybrid,
+    }
 
 
 def _analyst_cost_model(value: object, version: str) -> AnalystCostModel:

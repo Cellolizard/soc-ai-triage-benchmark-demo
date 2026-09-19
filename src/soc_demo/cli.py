@@ -18,6 +18,7 @@ from .comparison_records import ComparisonPair
 from .demo import DEMO_VERSION, run_demo
 from .domain import ExperimentArm, RunMode, SchemaError, to_dict
 from .evaluation_reporting import evaluate_corpus_runs, summarize_corpus_evaluations
+from .failure_messages import failure_message
 from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
 from .run_capture import capture_run
@@ -53,7 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     corpus.add_argument(
         "--profile", type=Path,
-        default=Path("profiles/frontier-bank/phishing-mock-v2.json"),
+        default=Path("profiles/frontier-bank/phishing-mock-v3.json"),
     )
     corpus.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     corpus.add_argument("--mode", choices=(RunMode.MOCK.value, RunMode.LIVE.value),
@@ -209,6 +210,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "snapshot_hashes": {
                     snapshot.summary.run_id: snapshot.content_hash for snapshot in snapshots
                 },
+                "failures": [
+                    {
+                        "run_id": run.experiment_input.spec.run_id,
+                        "scenario_id": run.entry.scenario.scenario_id,
+                        "arm": run.experiment_input.spec.configuration.arm.value,
+                        **to_dict(run.triage_result.failure),
+                        "message": failure_message(
+                            run.triage_result.failure.code,
+                            run.triage_result.failure.stage_id,
+                            run.triage_result.failure.exception_type,
+                        ),
+                    }
+                    for run in runs if run.triage_result.failure is not None
+                ],
                 "comparison": to_dict(comparison) if comparison is not None else None,
                 "comparison_status": (
                     "complete" if len(complete_scenarios) == len(run_ids_by_scenario)

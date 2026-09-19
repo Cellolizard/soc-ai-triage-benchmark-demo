@@ -14,8 +14,11 @@ from soc_demo.typesafe import (
     TypeSafeRequest,
     TypeSafeResponse,
     TypeSafeSystemOneClient,
+    TypeSafeProviderError,
     TypeSafeUsage,
 )
+from soc_demo.domain import RunMode
+from soc_demo.provider_calls import record_provider_call
 
 
 TIMESTAMP = "2026-09-18T12:00:00+00:00"
@@ -155,6 +158,39 @@ class TypeSafeTest(unittest.TestCase):
             ).evaluate(make_request())
 
         self.assertNotIn("secret", str(error.exception))
+
+    def test_token_limit_error_is_recorded_without_provider_payload(self) -> None:
+        transport = RecordingTransport(
+            HttpJsonResponse(
+                400,
+                {
+                    "detail": (
+                        '{"error_type":"max_tokens_exceeded",'
+                        '"message":"private provider response"}'
+                    ),
+                },
+            )
+        )
+        client = TypeSafeSystemOneClient(
+            TypeSafeClientConfig(api_key="secret"),
+            transport,
+        )
+        request = make_request()
+
+        result = record_provider_call(
+            request,
+            client.evaluate,
+            lambda response: (0, False),
+            lambda response: None,
+            RunMode.LIVE,
+            0,
+        )
+
+        self.assertIsNone(result.response)
+        self.assertEqual(result.failure.code, "provider_max_tokens_exceeded")
+        self.assertEqual(result.failure.exception_type, "TypeSafeProviderError")
+        self.assertNotIn("private provider response", str(result.failure))
+        self.assertNotIn("secret", str(result.failure))
 
     def test_scripted_client_returns_copies(self) -> None:
         response = make_response()

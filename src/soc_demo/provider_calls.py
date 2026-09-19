@@ -13,7 +13,7 @@ from .domain import RunMode, SchemaError
 from .failures import RunFailure
 from .models import ModelRequest, ModelResponse
 from .trace import StageSpan
-from .typesafe import TypeSafeRequest, TypeSafeResponse
+from .typesafe import TypeSafeProviderError, TypeSafeRequest, TypeSafeResponse
 
 
 Response = TypeVar("Response", ModelResponse, TypeSafeResponse)
@@ -55,7 +55,11 @@ def record_provider_call(
     try:
         returned = invoke(deepcopy(request))
     except (SchemaError, OSError) as error:
-        failure_code = "provider_error"
+        failure_code = (
+            error.failure_code
+            if isinstance(error, TypeSafeProviderError)
+            else "provider_error"
+        )
         exception_type = type(error).__name__
     else:
         response_type = ModelResponse if isinstance(request, ModelRequest) else TypeSafeResponse

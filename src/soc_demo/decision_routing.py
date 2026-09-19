@@ -113,7 +113,7 @@ class TaskRoutingPlan:
     def validate_executor_coverage(
         self, executors: Sequence[DecisionExecutor],
     ) -> None:
-        """Require each listed executor to receive a primary or comparison task."""
+        """Require route assignments to match the configured executors exactly."""
         if not isinstance(executors, Sequence) or isinstance(executors, (str, bytes)):
             raise TaskRoutingError("executors must be a sequence of executor values")
         if not executors or any(not isinstance(item, DecisionExecutor) for item in executors):
@@ -125,6 +125,14 @@ class TaskRoutingPlan:
                 raise TaskRoutingError(
                     f"routed hybrid requires at least one question assigned to {executor.value}"
                 )
+        assigned = {
+            executor for route in self.routes
+            for executor in (route.primary_executor, *route.comparison_executors)
+        }
+        if assigned != set(executors):
+            raise TaskRoutingError(
+                "routing plan must use exactly the configured decision executors"
+            )
 
     def question_ids_for(
         self,

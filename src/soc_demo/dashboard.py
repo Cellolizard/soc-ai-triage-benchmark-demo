@@ -12,6 +12,7 @@ from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.dashboard_investigation import render_investigation
 from soc_demo.dashboard_overview import render_overview
 from soc_demo.domain import Evaluation, ExperimentArm, RunMode, to_dict
+from soc_demo.failure_messages import failure_message
 from soc_demo.run_records import RunSnapshot, RunStoreError, RunSummary
 from soc_demo.sqlite_runs import SqliteRunStore
 
@@ -182,6 +183,10 @@ def _run_detail(snapshot: RunSnapshot, evaluations: tuple[Evaluation, ...] = ())
     _measurement_note(summary.mode)
     if summary.terminal_outcome == "failed":
         st.warning("This run failed. Recorded work and costs remain included.")
+        failure = document["triage_result"]["failure"]
+        st.error(failure_message(
+            failure["code"], failure["stage_id"], failure["exception_type"],
+        ))
     if metrics.unknown_duration_count or metrics.cost.unknown_charge_count:
         st.warning(
             "Measurement coverage is incomplete. Totals are unavailable where data is missing."

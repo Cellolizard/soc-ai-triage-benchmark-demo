@@ -33,7 +33,7 @@ MODEL_LATENCY = {
     ExperimentArm.LLM_ONLY: 15,
     ExperimentArm.API_LLM: 10,
     ExperimentArm.API_TYPESAFE: 3,
-    ExperimentArm.API_LLM_TYPESAFE: 13,
+    ExperimentArm.API_LLM_TYPESAFE: 10,
 }
 
 
@@ -231,7 +231,10 @@ class FaultMatrixTest(unittest.TestCase):
                         self.assertEqual(harness.model.calls[-1].call_id, call_id)
                         expected_calls = 2 if call_id == "llm-decision-round-1" else 1
                         self.assertEqual(len(harness.model.calls), expected_calls)
-                        self.assertEqual(harness.typesafe.calls, [])
+                        self.assertEqual(
+                            len(harness.typesafe.calls),
+                            int(arm is ExperimentArm.API_LLM_TYPESAFE),
+                        )
                         self.assertEqual(harness.analyst.calls, [])
                         self.assertEqual(harness.policy.calls, [])
 
@@ -269,7 +272,10 @@ class FaultMatrixTest(unittest.TestCase):
                 result = harness.run()
                 self.assertEqual(result.status, "failed")
                 self.assertEqual(result.failure.code, "invalid_decision")
-                self.assertEqual(harness.typesafe.calls, [])
+                self.assertEqual(
+                    len(harness.typesafe.calls),
+                    int(arm is ExperimentArm.API_LLM_TYPESAFE),
+                )
                 self.assertEqual(harness.analyst.calls, [])
 
     def test_invalid_typesafe_answer_stops_before_policy_and_review(self):
@@ -279,7 +285,9 @@ class FaultMatrixTest(unittest.TestCase):
                 call_id = next(iter(harness.typesafe.responses))
                 harness.typesafe.responses[call_id] = replace(
                     harness.typesafe.responses[call_id],
-                    answers={"requires_review": ChoiceAnswer("yes", {"yes": 1.0}, 1.0)},
+                    answers={"review_disposition": ChoiceAnswer(
+                        "required", {"required": 1.0}, 1.0,
+                    )},
                 )
                 result = harness.run()
                 self.assertEqual(result.status, "failed")
@@ -299,7 +307,10 @@ class FaultMatrixTest(unittest.TestCase):
                 for call_id, response in harness.model.responses.items():
                     harness.model.responses[call_id] = replace(response, usage=ModelUsage())
                 result = harness.run()
-                self.assertEqual(result.cost.unknown_charge_count, 1 + len(harness.model.calls))
+                self.assertEqual(
+                    result.cost.unknown_charge_count,
+                    1 + len(harness.model.calls),
+                )
                 self.assertEqual(result.cost.enrichment_cost_usd, "0")
                 self.assertEqual(result.cost.llm_cost_usd, "0")
                 self.assertEqual(

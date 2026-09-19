@@ -14,7 +14,7 @@ from soc_demo.actions import ActionExecutionService, execution_input_from_triage
 from soc_demo.approvals import RoleApprovalPolicy
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.comparison_validation import validate_pairs
-from soc_demo.demo import DEMO_VERSION, run_demo
+from soc_demo.demo import run_demo
 from soc_demo.domain import ArtifactRef, ExperimentArm, RunMode
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunSnapshot
@@ -91,8 +91,9 @@ class ComparisonValidationTest(unittest.TestCase):
                 with patch("soc_demo.demo.compare_runs"):
                     run_demo(store)
                 snapshots = tuple(
-                    store.get(f"{DEMO_VERSION}-{arm.value}")
-                    for arm in (ExperimentArm.API_ONLY, ExperimentArm.LLM_ONLY)
+                    store.get(summary.run_id)
+                    for summary in store.list_runs()
+                    if summary.arm in (ExperimentArm.API_ONLY, ExperimentArm.LLM_ONLY)
                 )
 
         self.assertIsNone(validate_pairs((paired(snapshots),), ExperimentArm.API_ONLY))
@@ -160,7 +161,8 @@ class ComparisonValidationTest(unittest.TestCase):
             del document["experiment_input"]["decision_contract"]
             legacy.append(RunSnapshot(json.dumps(document)))
         validate_pairs((paired(tuple(legacy)),), self.baseline)
-        validate_pairs((paired((legacy[0], self.snapshots[1])),), self.baseline)
+        with self.assertRaisesRegex(ComparisonError, "decision_contract"):
+            validate_pairs((paired((legacy[0], self.snapshots[1])),), self.baseline)
 
     def test_rejects_scenario_reference_mismatch(self):
         different = make_snapshot(ExperimentArm.API_LLM, scenario_id=PRIVATE)

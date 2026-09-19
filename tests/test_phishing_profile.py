@@ -42,7 +42,7 @@ from soc_demo.typesafe import TypeSafeClientConfig, TypeSafeError
 
 
 ROOT = Path(__file__).parents[1]
-PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v2.json"
+PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v3.json"
 
 
 class PhishingExperimentProfileTest(unittest.TestCase):
@@ -96,7 +96,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
         self.assertNotIn("candidate", typesafe_request.state)
         self.assertEqual(llm_request.requested_at, typesafe_request.requested_at)
         self.assertIn(
-            "action proposals and reviews must be empty arrays",
+            "empty action_proposals and reviews arrays",
             llm_request.system_instruction.lower(),
         )
         self.assertEqual(
@@ -107,7 +107,8 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             typesafe_request.state["sop"]["requirements"],
             llm_request.input["sop"]["requirements"],
         )
-        self.assertNotIn("content_markdown", json.dumps(typesafe_request.state["sop"]))
+        self.assertEqual(typesafe_request.state["sop"], llm_request.input["sop"])
+        self.assertIn("content_markdown", json.dumps(typesafe_request.state["sop"]))
         attempt_ids = {
             item.attempt_id for item in triage.experiment_run.enrichment_attempts
         }
@@ -164,6 +165,76 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             composition.start_offset_ms,
             max(api_span.end_offset_ms, *(span.end_offset_ms for span in provider_spans)),
         )
+
+    def test_api_model_arms_route_scoped_questions_with_the_same_full_sop(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        runs = profile.run(
+            scenario_ids=("frontier-phishing-credential-001",),
+            arms=(
+                ExperimentArm.API_LLM,
+                ExperimentArm.API_TYPESAFE,
+                ExperimentArm.API_LLM_TYPESAFE,
+            ),
+        )
+        by_arm = {
+            item.experiment_input.spec.configuration.arm: item for item in runs
+        }
+        llm_only_request, = by_arm[ExperimentArm.API_LLM].triage_result.model_requests
+        typesafe_only_request, = by_arm[ExperimentArm.API_TYPESAFE].triage_result.typesafe_requests
+        hybrid = by_arm[ExperimentArm.API_LLM_TYPESAFE].triage_result
+        hybrid_llm_request, = hybrid.model_requests
+        hybrid_typesafe_request, = hybrid.typesafe_requests
+        llm_questions = tuple(
+            item["question_id"]
+            for item in llm_only_request.input["decision_contract"]["questions"]
+        )
+        typesafe_questions = tuple(typesafe_only_request.questions)
+
+        self.assertEqual(llm_questions, (
+            "message_assessment", "application_access_exposure",
+            "privileged_access_exposure",
+        ))
+        self.assertEqual(typesafe_questions, llm_questions)
+        self.assertEqual(
+            [item["question_id"] for item in hybrid_llm_request.input["decision_contract"]["questions"]],
+            ["message_assessment", "privileged_access_exposure"],
+        )
+        self.assertEqual(
+            list(hybrid_typesafe_request.questions),
+            ["application_access_exposure", "privileged_access_exposure"],
+        )
+        self.assertEqual(
+            llm_only_request.input["sop"],
+            typesafe_only_request.state["sop"],
+        )
+        self.assertEqual(
+            llm_only_request.input["sop"],
+            hybrid_typesafe_request.state["sop"],
+        )
+        self.assertNotIn("candidate", typesafe_only_request.state)
+        self.assertNotIn("candidate", hybrid_typesafe_request.state)
+
+    def test_all_arms_use_the_shared_review_path_for_unresolved_findings(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        runs = profile.run(scenario_ids=("frontier-phishing-undetermined-001",))
+
+        self.assertEqual({item.experiment_input.spec.configuration.arm for item in runs},
+                         set(ExperimentArm))
+        review_shapes = []
+        for run in runs:
+            triage = run.triage_result
+            self.assertIsNone(triage.failure)
+            request, = triage.experiment_run.review_requests
+            review_shapes.append((
+                request.request_id,
+                request.reason,
+                request.analyst_tier,
+                request.permitted_responses,
+                request.queue_delay_ms,
+                request.active_handling_time_ms,
+                request.assessment_question_id,
+            ))
+        self.assertEqual(len(set(review_shapes)), 1)
 
     def test_hybrid_starts_llm_and_typesafe_calls_concurrently(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)
@@ -347,7 +418,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
 
         self.assertEqual(profile.assembly.approval_simulations, {})
 
-    def test_schema_two_profiles_remain_loadable_without_task_routing(self):
+    def test_schema_two_profiles_derive_task_routes_for_model_arms(self):
         document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
         document["schema_version"] = 2
         del document["decision_routing"]
@@ -359,9 +430,15 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             legacy_file.flush()
             profile = load_phishing_experiment_profile(legacy_file.name)
 
-        self.assertNotIn(
-            "decision_routing",
-            profile.factories[ExperimentArm.API_LLM_TYPESAFE].configuration.settings,
+        plan = TaskRoutingPlan.from_mapping(
+            profile.factories[ExperimentArm.API_LLM_TYPESAFE].configuration.settings[
+                "decision_routing"
+            ]
+        )
+        plan.validate_contract(phishing_decision_contract())
+        self.assertEqual(
+            plan.question_ids_for(DecisionExecutor.LLM, include_comparisons=True),
+            ("message_assessment", "privileged_access_exposure"),
         )
 
     def test_profile_applies_shared_response_planning_and_records_gate_outcomes(self):

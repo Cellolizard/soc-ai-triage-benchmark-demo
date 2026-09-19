@@ -23,6 +23,18 @@ class TypeSafeError(SchemaError):
     """Raised when a TypeSafe request or response is invalid."""
 
 
+class TypeSafeProviderError(TypeSafeError):
+    """Describe a rejected provider request without retaining its response body."""
+
+    def __init__(self, status_code: int, provider_code: str | None = None) -> None:
+        self.failure_code = (
+            "provider_max_tokens_exceeded"
+            if provider_code == "max_tokens_exceeded"
+            else "provider_http_error"
+        )
+        super().__init__(f"TypeSafe request failed with HTTP {status_code}: {self.failure_code}")
+
+
 class TypeSafeQuestionType(str, Enum):
     """Identify the supported TypeSafe question primitives."""
 
@@ -341,7 +353,10 @@ class TypeSafeSystemOneClient:
             raise TypeSafeError("TypeSafe request could not be completed") from error
         actual_latency_ms = int(round((time.monotonic() - started) * 1000))
         if response.status_code < 200 or response.status_code >= 300:
-            raise TypeSafeError(f"TypeSafe request failed with HTTP {response.status_code}")
+            raise TypeSafeProviderError(
+                response.status_code,
+                _provider_error_code(response.body),
+            )
         return _normalize_response(request, response.body, actual_latency_ms)
 
 
@@ -565,6 +580,28 @@ def _response_id(call_id: str, body: Mapping[str, Any]) -> str:
     encoded = json.dumps(body, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     digest = hashlib.sha256(f"{call_id}:{encoded}".encode("utf-8")).hexdigest()
     return f"typesafe-{digest[:24]}"
+
+
+def _provider_error_code(body: Any) -> str | None:
+    """Return a recognized error identifier without retaining provider text."""
+    if not isinstance(body, Mapping):
+        return None
+    candidates = [body]
+    for key in ("detail", "error"):
+        candidate = body.get(key)
+        if isinstance(candidate, str):
+            try:
+                candidate = json.loads(candidate)
+            except ValueError:
+                continue
+        if isinstance(candidate, Mapping):
+            candidates.append(candidate)
+    for candidate in candidates:
+        if candidate.get("error_type") == "max_tokens_exceeded":
+            return "max_tokens_exceeded"
+        if candidate.get("code") == "max_tokens_exceeded":
+            return "max_tokens_exceeded"
+    return None
 
 
 def _copy_json_object(value: Any, name: str) -> dict[str, Any]:

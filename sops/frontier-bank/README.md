@@ -70,12 +70,12 @@ the incident or release another branch's restrictions.
 
 ## Application boundary
 
-The runnable demo uses separate, minimal fixtures in `src/soc_demo/demo_assets`.
-It does not load or enforce this collection. The companion `requirements.json`
-file maps the labeled requirements to documents and requirement kinds; it does
-not establish approved production policy or expert scenario labels. These files
-do not define provider prompts, model confidence thresholds, execution costs, or
-simulated analyst delays.
+The demo loads this collection as process context and evaluates its own shared
+decision contract. It does not interpret the procedures as executable policy or
+grant response authority. The companion `requirements.json` file maps labeled
+requirements to documents and requirement kinds; it does not establish approved
+production policy or expert scenario labels. Provider prompts, execution costs,
+and simulated analyst delays are configured separately.
 
 The catalog covers every labeled requirement in the collection. Requirement
 statements retain the Markdown inside their heading section or numbered list

@@ -36,9 +36,9 @@ class RunCaptureTest(unittest.TestCase):
         ref = EvidenceRef("event", event.event_id)
         finding = EventFinding(
             event.event_id, event.source_namespace, subject_from_event(event).content_hash,
-            "malicious", "The policy assessed this event.", (ref,),
+            "required", "The policy assessed this event.", (ref,),
         )
-        judgment = Judgment("finding", "question", "malicious", "policy", TIMESTAMP,
+        judgment = Judgment("finding", "review_disposition", "required", "policy", TIMESTAMP,
                             evidence_refs=(ref,), event_findings=(finding,))
         harness.policy.result = replace(harness.policy.result, decision=replace(
             harness.policy.result.decision, judgments=(judgment,),
@@ -66,7 +66,9 @@ class RunCaptureTest(unittest.TestCase):
 
     def test_legacy_judgments_can_omit_event_findings(self):
         harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
-        judgment = Judgment("judgment", "question", "uncertain", "policy", TIMESTAMP)
+        judgment = Judgment(
+            "judgment", "review_disposition", "unknown", "policy", TIMESTAMP,
+        )
         harness.policy.result = replace(harness.policy.result, decision=replace(
             harness.policy.result.decision, judgments=(judgment,),
         ))
@@ -164,7 +166,10 @@ class RunCaptureTest(unittest.TestCase):
         )
         recorded = snapshot.to_dict()["triage_result"]
         self.assertEqual(recorded["model_responses"][0]["usage"]["input_tokens"], 100)
-        self.assertEqual(recorded["typesafe_responses"][0]["answers"]["requires_review"]["noul"], 1)
+        self.assertEqual(
+            recorded["typesafe_responses"][0]["answers"]["review_disposition"]["choice"],
+            "required",
+        )
 
     def test_captures_decimal_labor_assumptions_without_private_indexes(self):
         harness = make_harness(ExperimentArm.API_ONLY, make_scenario())

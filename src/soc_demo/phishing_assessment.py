@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from .api_contracts import PolicyContext
@@ -16,8 +17,7 @@ from .enrichment_plan import EnrichmentStep
 from .errors import WorkflowError
 from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .instruction_verification import (
-    InstructionVerificationPolicy, InstructionVerificationResult,
-    assess_instruction_verification,
+    InstructionVerificationPolicy, assess_instruction_verification,
 )
 from .phishing_decision import phishing_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
@@ -174,7 +174,6 @@ class PhishingAssessmentPolicy:
             self.review_step,
             self.review_requirement,
             context.logical_time,
-            instructions,
         )
         reviews = (review,) if review is not None else ()
         return PolicyResult(
@@ -190,6 +189,7 @@ class PhishingAssessmentPolicy:
         if not isinstance(context, PolicyContext) or context.logical_time is None:
             raise WorkflowError("routed finalization requires a timed PolicyContext")
         attempts = _unique_attempts(context)
+        decision = _bind_message_assessment_evidence(decision, context, attempts)
         self.contract.validate(decision, context.case, attempts)
         review = phishing_assessment_review(
             decision,
@@ -207,6 +207,59 @@ class PhishingAssessmentPolicy:
         )
 
 
+def _bind_message_assessment_evidence(
+    decision: DecisionRecord,
+    context: PolicyContext,
+    attempts: tuple[EnrichmentAttempt, ...],
+) -> DecisionRecord:
+    """Attach observed message and reputation records to malicious findings."""
+    if not isinstance(decision, DecisionRecord):
+        raise WorkflowError("routed finalization requires a DecisionRecord")
+    if decision.created_at != context.logical_time:
+        raise WorkflowError("decision time must match the finalization context")
+    judgments = []
+    for judgment in decision.judgments:
+        if judgment.question_id != "message_assessment" or judgment.value != "malicious":
+            judgments.append(judgment)
+            continue
+        refs = list(judgment.evidence_refs)
+        for event in context.case.events:
+            message_id = event.payload.get("message_id")
+            recipient = event.payload.get("recipient")
+            if (
+                event.event_type != "message_received"
+                or not _identifier(message_id)
+                or not _identifier(recipient)
+                or _time(event.occurred_at) > _time(context.logical_time)
+            ):
+                continue
+            refs.append(EvidenceRef("event", event.event_id))
+            related_targets = {
+                entity.normalized_value
+                for alert in context.case.alerts
+                if alert.source_namespace == event.source_namespace
+                and event.event_id in alert.event_ids
+                for entity in context.case.entities
+                if entity.source_namespace == alert.source_namespace
+                and entity.entity_id in alert.entity_ids
+                and entity.entity_type in {EntityType.URL, EntityType.FILE_HASH}
+            }
+            refs.extend(
+                EvidenceRef("enrichment", attempt.attempt_id)
+                for attempt in attempts
+                if attempt.target in related_targets
+                and attempt.provider in {"Google Threat Intelligence", "VirusTotal"}
+                and attempt.operation in {"url_lookup", "domain_lookup", "file_hash_lookup"}
+                and attempt.evidence_status in {EvidenceStatus.AVAILABLE, EvidenceStatus.NEGATIVE}
+            )
+        judgments.append(replace(judgment, evidence_refs=tuple(dict.fromkeys(refs))))
+    evidence_refs = tuple(dict.fromkeys(
+        (*decision.evidence_refs,
+         *(reference for item in judgments for reference in item.evidence_refs))
+    ))
+    return replace(decision, judgments=tuple(judgments), evidence_refs=evidence_refs)
+
+
 def phishing_assessment_review(
     decision: DecisionRecord,
     case: Case,
@@ -215,7 +268,6 @@ def phishing_assessment_review(
     review_step: ReviewStep,
     requirement_ref: ArtifactRef,
     as_of: str,
-    instruction_verification: InstructionVerificationResult | None = None,
 ) -> ReviewSpec | None:
     """Create one Tier 2 review for unresolved findings in a shared contract."""
     if not isinstance(decision, DecisionRecord) or not isinstance(case, Case):
@@ -236,11 +288,6 @@ def phishing_assessment_review(
                 question_by_id[judgment.question_id].uncertain_value, "suspected",
             }
             or any(finding.value == "unknown" for finding in judgment.event_findings)
-            or (
-                judgment.question_id == "instruction_verification"
-                and instruction_verification is not None
-                and instruction_verification.unresolved
-            )
         )
     )
     if not unresolved:
@@ -252,16 +299,6 @@ def phishing_assessment_review(
         f"Assessment: {judgment.value}."
         for judgment in unresolved
     )
-    if instruction_verification is not None and "instruction_verification" in unresolved_ids:
-        gaps = " ".join(
-            f"{finding.source_namespace}/{finding.event_id}: {finding.reason}."
-            for finding in instruction_verification.findings if finding.value == "unknown"
-        )
-        if not instruction_verification.scope_complete:
-            gaps += " Instruction scope review remains incomplete."
-        if gaps:
-            reason += " " + gaps
-
     responses = ("continue_investigation", "escalate")
     assessment_question_id = None
     evidence_refs = ()

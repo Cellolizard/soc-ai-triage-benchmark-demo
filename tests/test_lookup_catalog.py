@@ -70,8 +70,6 @@ class LookupCatalogTest(unittest.TestCase):
                             self.assertNotIn("ground_truth", request.state)
                             expected_typesafe_evidence_ids = (
                                 {attempt.attempt_id for attempt in attempts}
-                                if arm is ExperimentArm.API_LLM_TYPESAFE
-                                else {step.step_id for step in steps}
                             )
                             self.assertEqual(set(request.state["enrichment"]),
                                              expected_typesafe_evidence_ids)
@@ -97,7 +95,7 @@ class LookupCatalogTest(unittest.TestCase):
         self.assertEqual(len(result.experiment_run.enrichment_attempts), 1)
         self.assertEqual(result.experiment_run.enrichment_attempts[0].operation, "user_lookup")
         first, second = harness.model.calls
-        self.assertEqual(set(first.input), {"case", "tool_results"})
+        self.assertEqual(set(first.input), {"case", "decision_contract", "tool_results"})
         self.assertEqual(first.input["tool_results"], [])
         self.assertEqual(first.tools, tuple(tool.to_model_definition()
                                            for tool in mcp_tools()))

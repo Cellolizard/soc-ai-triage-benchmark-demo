@@ -9,8 +9,6 @@ from typing import Any
 
 from .domain import Case, ExperimentArm
 from .llm_decision import timestamp_at
-from .lookup_catalog import mcp_tools
-from .phishing_decision import phishing_decision_contract
 from .typesafe import (
     ChoiceAnswer, TypeSafeError, TypeSafeRequest, TypeSafeResponse, TypeSafeUsage,
 )
@@ -37,45 +35,10 @@ class PhishingMockTypeSafeClient:
         ):
             raise TypeSafeError("mock TypeSafe request does not match its case")
         self.calls.append(deepcopy(request))
-        if self.arm is ExperimentArm.API_TYPESAFE:
-            if request.call_id != "typesafe-primary-decision":
-                raise TypeSafeError("mock primary decision requires its expected call")
-            enrichment = request.state.get("enrichment")
-            if not isinstance(enrichment, Mapping):
-                raise TypeSafeError("mock primary decision requires enrichment")
-            available = tuple(enrichment.values())
-            visible_events = {
-                item.get("event_id") for item in request.state["case"].get("events", ())
-                if isinstance(item, Mapping)
-            }
-            definitions = {item.name: item for item in mcp_tools()}
-            answers = {}
-            for question in phishing_decision_contract().questions:
-                finding = self.script["api"].get(question.question_id, {})
-                if any(event_id not in visible_events
-                       for event_id in finding.get("events", ())):
-                    raise TypeSafeError("mock primary decision cites an unavailable event")
-                for lookup in finding.get("lookups", ()):
-                    definition = definitions[lookup["name"]]
-                    matches = tuple(item for item in available if (
-                        item.get("provider"), item.get("operation"), item.get("target")
-                    ) == (definition.provider, definition.operation, lookup["target"]))
-                    if len(matches) != 1:
-                        raise TypeSafeError("mock primary decision requires one delivered lookup")
-                    if (
-                        finding.get("value") != question.uncertain_value
-                        and (matches[0].get("evidence_status") != "available"
-                             or matches[0].get("response") is None)
-                    ):
-                        raise TypeSafeError("mock primary decision requires an available lookup")
-                choice = finding.get("value", question.uncertain_value)
-                answers[question.question_id] = ChoiceAnswer(
-                    choice, {key: float(key == choice) for key in question.choices}, 1,
-                )
-        elif self.arm is ExperimentArm.API_LLM_TYPESAFE:
+        if self.arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
             if request.call_id != "routed-typesafe-assessment":
                 raise TypeSafeError("mock TypeSafe assessment requires its routed call ID")
-            findings = self.script["hybrid"]["typesafe"]
+            findings = self.script["routed"]["typesafe"]
             answers = {}
             for question_id, question in request.questions.items():
                 finding = findings.get(question_id, {})

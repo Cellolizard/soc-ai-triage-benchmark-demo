@@ -22,6 +22,7 @@ _CONFIGURATION_FIELDS = (
     "typesafe_placements", "settings",
 )
 _SCENARIO_CONFIGURATION_SETTINGS = ("approval_simulation_plan_ref",)
+_ARM_CONFIGURATION_SETTINGS = ("decision_routing",)
 _MISSING = object()
 
 
@@ -90,10 +91,14 @@ def validate_pairs(
                 f"spec.{name}": _required(spec, name, f"spec.{name}")
                 for name in _SHARED_SPEC_FIELDS
             }
-            current_controls.update({
-                f"configuration.{name}": _required(configuration, name, f"configuration.{name}")
-                for name in _SHARED_CONFIGURATION_FIELDS
-            })
+            for name in _SHARED_CONFIGURATION_FIELDS:
+                value = _required(configuration, name, f"configuration.{name}")
+                if name == "settings" and isinstance(value, dict):
+                    value = {
+                        key: item for key, item in value.items()
+                        if key not in _ARM_CONFIGURATION_SETTINGS
+                    }
+                current_controls[f"configuration.{name}"] = value
             current_controls.update({
                 "spec.review_timing": spec.get("review_timing", []),
                 "experiment_input.scenario": inputs["scenario"],

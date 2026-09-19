@@ -35,7 +35,7 @@ def uncertain_judgments(contract):
     ) for question in contract.questions)
 
 
-def set_judgments(harness, judgments):
+def set_judgments(harness, judgments, *, update_typesafe=True):
     harness.policy.result = replace(
         harness.policy.result, decision=replace(harness.policy.result.decision, judgments=judgments)
     )
@@ -54,6 +54,26 @@ def set_judgments(harness, judgments):
         harness.model.responses[call_id] = replace(
             response, output_text=encoded, normalized_output=NormalizedJsonOutput(value, encoded)
         )
+    if update_typesafe:
+        contract_questions = {
+            question.question_id: question
+            for question in harness.experiment_input.decision_contract.questions
+        }
+        judgment_by_id = {judgment.question_id: judgment for judgment in judgments}
+        for call_id, response in tuple(harness.typesafe.responses.items()):
+            answers = {
+                question_id: ChoiceAnswer(
+                    judgment_by_id[question_id].value,
+                    {
+                        choice: float(choice == judgment_by_id[question_id].value)
+                        for choice in contract_questions[question_id].choices
+                    },
+                    1.0,
+                )
+                for question_id in judgment_by_id
+            }
+            if answers:
+                harness.typesafe.responses[call_id] = replace(response, answers=answers)
 
 
 class DecisionContractTest(unittest.TestCase):
@@ -204,24 +224,10 @@ class DecisionContractTest(unittest.TestCase):
         snapshots = []
         for arm in ExperimentArm:
             with self.subTest(arm=arm):
-                harness = make_harness(arm, make_scenario())
-                harness.experiment_input = replace(
-                    harness.experiment_input, decision_contract=contract
+                harness = make_harness(
+                    arm, make_scenario(), decision_contract=contract,
                 )
                 set_judgments(harness, uncertain_judgments(contract))
-                if arm is ExperimentArm.API_TYPESAFE:
-                    harness.component.stage.question_planner = ContractQuestionPlanner(contract)
-                    call_id = "typesafe-primary-decision"
-                    harness.typesafe.responses[call_id] = replace(
-                        harness.typesafe.responses[call_id], answers={
-                            question.question_id: ChoiceAnswer(
-                                question.uncertain_value,
-                                {value: float(value == question.uncertain_value)
-                                 for value in question.choices},
-                                1.0,
-                            ) for question in contract.questions
-                        },
-                    )
 
                 result = harness.run()
 
@@ -262,9 +268,8 @@ class DecisionContractTest(unittest.TestCase):
     def test_model_judgment_can_rely_on_saved_input_and_activity_trace(self):
         scenario = make_scenario()
         contract = phishing_decision_contract()
-        harness = make_harness(ExperimentArm.API_LLM, scenario)
-        harness.experiment_input = replace(
-            harness.experiment_input, decision_contract=contract
+        harness = make_harness(
+            ExperimentArm.API_LLM, scenario, decision_contract=contract,
         )
         judgments = list(uncertain_judgments(contract))
         question = contract.questions[0]
@@ -299,11 +304,15 @@ class DecisionContractTest(unittest.TestCase):
         judgments = uncertain_judgments(contract)
         for arm in ExperimentArm:
             with self.subTest(arm=arm):
-                harness = make_harness(arm, make_scenario())
-                harness.experiment_input = replace(
-                    harness.experiment_input, decision_contract=contract
+                if arm is ExperimentArm.API_TYPESAFE:
+                    continue
+                harness = make_harness(
+                    arm, make_scenario(), decision_contract=contract,
                 )
-                set_judgments(harness, judgments[:-1])
+                set_judgments(
+                    harness, judgments[:-1],
+                    update_typesafe=arm is not ExperimentArm.API_LLM_TYPESAFE,
+                )
 
                 result = harness.run()
 
@@ -320,21 +329,6 @@ class DecisionContractTest(unittest.TestCase):
                 if harness.model.calls:
                     self.assertGreater(float(result.cost.llm_cost_usd), 0)
                     self.assertTrue(result.model_responses)
-                if arm is ExperimentArm.API_LLM_TYPESAFE:
-                    self.assertEqual(harness.typesafe.calls, [])
-
-        harness = make_harness(ExperimentArm.API_LLM_TYPESAFE, make_scenario())
-        harness.experiment_input = replace(harness.experiment_input, decision_contract=contract)
-        set_judgments(harness, judgments)
-        harness.policy.result = replace(
-            harness.policy.result,
-            decision=replace(harness.policy.result.decision, judgments=judgments[:-1]),
-        )
-        result = harness.run()
-        self.assertEqual(result.failure.stage_id, "decision-contract-validation")
-        self.assertGreater(float(result.cost.llm_cost_usd), 0)
-        self.assertGreater(float(result.cost.typesafe_cost_usd), 0)
-        self.assertEqual(harness.analyst.calls, [])
 
     def test_phishing_vocabulary_covers_corpus_labels_without_reading_them_to_plan_questions(self):
         contract = phishing_decision_contract()

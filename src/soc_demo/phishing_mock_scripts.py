@@ -34,12 +34,15 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
         copied = deepcopy(dict(self.cases))
         questions = {item.question_id: item for item in phishing_decision_contract().questions}
         tools = {item.name for item in mcp_tools()}
-        for case_id, script in copied.items():
+        for case_id, script in tuple(copied.items()):
             if not isinstance(case_id, str) or not case_id.strip():
                 raise WorkflowError("mock script case IDs must be non-empty strings")
-            if not isinstance(script, Mapping) or set(script) != {
-                "tools", "llm_only", "api", "hybrid",
-            }:
+            if not isinstance(script, Mapping):
+                raise WorkflowError(f"mock script {case_id} has invalid fields")
+            if set(script) == {"tools", "llm_only", "api", "hybrid"}:
+                script = _normalize_legacy_script(script, questions)
+                copied[case_id] = script
+            if set(script) != {"tools", "llm_only", "routed"}:
                 raise WorkflowError(f"mock script {case_id} has invalid fields")
             calls = script["tools"]
             if not isinstance(calls, list) or not calls:
@@ -52,7 +55,7 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                     raise WorkflowError(f"mock script {case_id} has an invalid MCP call")
             if len({(call["name"], call["target"]) for call in calls}) != len(calls):
                 raise WorkflowError(f"mock script {case_id} repeats an MCP call")
-            for arm in ("llm_only", "api"):
+            for arm in ("llm_only",):
                 findings = script[arm]
                 if not isinstance(findings, Mapping) or set(findings) - set(questions):
                     raise WorkflowError(f"mock script {case_id} has invalid {arm} findings")
@@ -75,13 +78,13 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                         raise WorkflowError(f"mock script {case_id} has invalid citations")
                     if arm == "llm_only" and any(item not in calls for item in lookups):
                         raise WorkflowError(f"mock script {case_id} cites an uncalled MCP tool")
-            hybrid = script["hybrid"]
-            if not isinstance(hybrid, Mapping) or set(hybrid) != {"llm", "typesafe"}:
-                raise WorkflowError(f"mock script {case_id} has invalid hybrid findings")
-            for executor, findings in hybrid.items():
+            routed = script["routed"]
+            if not isinstance(routed, Mapping) or set(routed) != {"llm", "typesafe"}:
+                raise WorkflowError(f"mock script {case_id} has invalid routed findings")
+            for executor, findings in routed.items():
                 if not isinstance(findings, Mapping) or set(findings) - set(questions):
                     raise WorkflowError(
-                        f"mock script {case_id} has invalid hybrid {executor} findings"
+                        f"mock script {case_id} has invalid routed {executor} findings"
                     )
                 for question_id, finding in findings.items():
                     allowed_fields = (
@@ -95,7 +98,7 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                         or finding["value"] not in questions[question_id].choices
                     ):
                         raise WorkflowError(
-                            f"mock script {case_id} has an invalid hybrid answer"
+                            f"mock script {case_id} has an invalid routed answer"
                         )
                     if executor == "llm":
                         events = finding.get("events", [])
@@ -114,7 +117,7 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                             )
                         ):
                             raise WorkflowError(
-                                f"mock script {case_id} has invalid hybrid citations"
+                                f"mock script {case_id} has invalid routed citations"
                             )
         object.__setattr__(self, "cases", copied)
 
@@ -126,6 +129,36 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
 
     def __len__(self) -> int:
         return len(self.cases)
+
+
+def _normalize_legacy_script(script, questions):
+    """Translate former provider-specific fixtures to task-routed findings."""
+    legacy = script["hybrid"]
+    llm_findings = legacy["llm"]
+    typesafe_findings = legacy["typesafe"]
+    routed = {"llm": {}, "typesafe": {}}
+    for question_id, question in questions.items():
+        llm_finding = (
+            llm_findings.get(question_id)
+            or typesafe_findings.get(question_id)
+            or script["llm_only"].get(question_id)
+            or script["api"].get(question_id)
+            or {"value": question.uncertain_value}
+        )
+        typesafe_finding = (
+            typesafe_findings.get(question_id)
+            or llm_findings.get(question_id)
+            or script["llm_only"].get(question_id)
+            or script["api"].get(question_id)
+            or {"value": question.uncertain_value}
+        )
+        routed["llm"][question_id] = deepcopy(llm_finding)
+        routed["typesafe"][question_id] = {"value": typesafe_finding["value"]}
+    return {
+        "tools": deepcopy(script["tools"]),
+        "llm_only": deepcopy(script["llm_only"]),
+        "routed": routed,
+    }
 
 
 def load_phishing_mock_scripts(path: str | Path) -> PhishingMockScripts:

@@ -3,13 +3,13 @@
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from soc_demo.api_contracts import WorkflowSpec
 from soc_demo.api_llm import ApiLlmDecisionComponent
-from soc_demo.api_llm_typesafe import ApiLlmTypeSafeDecisionComponent
 from soc_demo.api_only import ApiOnlyDecisionComponent
-from soc_demo.api_typesafe import ApiTypeSafeDecisionComponent
+from soc_demo.decision_contracts import DecisionContract, DecisionQuestion
+from soc_demo.decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from soc_demo.domain import (
     ActionProposal,
     ActionRisk,
@@ -23,6 +23,7 @@ from soc_demo.domain import (
     EvidenceRef,
     ExperimentArm,
     InitialContext,
+    Judgment,
     ModelReference,
     ReviewOutcome,
     RunConfiguration,
@@ -45,6 +46,7 @@ from soc_demo.experiment import (
     ScriptedResolution,
     TriageResult,
 )
+from soc_demo.routed_decision import RoutedDecisionComponent
 from soc_demo.llm_decision import LlmCostModel
 from soc_demo.llm_only import LlmOnlyDecisionComponent
 from soc_demo.mcp import McpToolDefinition
@@ -56,8 +58,12 @@ from soc_demo.models import (
     ToolCall,
 )
 from soc_demo.scenarios import scenario_fingerprint
-from soc_demo.typesafe import NoulAnswer, NoulQuestion, TypeSafeResponse, TypeSafeUsage
-from soc_demo.typesafe_decision import TypeSafeCostModel, TypeSafeDecisionStage
+from soc_demo.typesafe import ChoiceAnswer, TypeSafeResponse, TypeSafeUsage
+from soc_demo.typesafe_decision import (
+    ContractQuestionPlanner,
+    TypeSafeCostModel,
+    TypeSafeDecisionStage,
+)
 from test_workflow import TIMESTAMP, make_cost_model
 
 
@@ -112,7 +118,7 @@ class AnalystStub:
 class ReviewPolicy:
     """Propose a fixed approval-required action to exercise review controls."""
 
-    def __init__(self, scenario, review_step):
+    def __init__(self, scenario, review_step, decision_contract):
         self.steps = tuple(
             EnrichmentStep(fixture.fixture_id, fixture.provider, fixture.operation, fixture.target)
             for fixture in scenario.enrichment_fixtures
@@ -132,6 +138,17 @@ class ReviewPolicy:
                 decision_id="decision-fault",
                 component="fault-policy",
                 created_at=TIMESTAMP,
+                judgments=tuple(
+                    Judgment(
+                        f"api-{question.question_id}",
+                        question.question_id,
+                        "required" if "required" in question.choices
+                        else question.uncertain_value,
+                        "fault-policy",
+                        TIMESTAMP,
+                    )
+                    for question in decision_contract.questions
+                ),
                 proposed_action_ids=(proposal.proposal_id,),
             ),
             action_proposals=(proposal,),
@@ -155,9 +172,58 @@ class ReviewPolicy:
         return deepcopy(self.result)
 
 
-class ReviewQuestions:
-    def plan(self, state):
-        return {"requires_review": NoulQuestion("Does blocking this URL require analyst approval?")}
+class RoutedReviewPolicy:
+    """Adapt the fault policy to the shared routed decision contract."""
+
+    def __init__(self, policy, contract, question_ids):
+        self.policy = policy
+        self.questions = {question.question_id: question for question in contract.questions}
+        self.question_ids = tuple(question_ids)
+
+    def evaluate(self, context):
+        judgments = tuple(
+            Judgment(
+                judgment_id=f"api-{question_id}",
+                question_id=question_id,
+                value=(
+                    "required"
+                    if self.policy.result.review_specs
+                    and "required" in self.questions[question_id].choices
+                    else next(
+                        (
+                            choice for choice in ("not_required", self.questions[question_id]
+                                                  .uncertain_value)
+                            if choice in self.questions[question_id].choices
+                        ),
+                        self.questions[question_id].uncertain_value,
+                    )
+                ),
+                component="fault-policy",
+                created_at=context.logical_time or TIMESTAMP,
+            )
+            for question_id in self.question_ids
+        )
+        return PolicyResult(
+            DecisionRecord(
+                decision_id="decision-fault-api-assessment",
+                component="fault-policy",
+                created_at=context.logical_time or TIMESTAMP,
+                judgments=judgments,
+            )
+        )
+
+    def finalize_routed(self, decision, context):
+        result = self.policy.evaluate(context)
+        finalized = replace(
+            result.decision,
+            decision_id=decision.decision_id,
+            created_at=decision.created_at,
+            judgments=decision.judgments,
+            evidence_refs=decision.evidence_refs,
+            abstained=decision.abstained,
+            escalated=decision.escalated,
+        )
+        return PolicyResult(finalized, result.action_proposals, result.review_specs)
 
 
 @dataclass
@@ -181,13 +247,48 @@ def make_harness(
     mode: RunMode = RunMode.MOCK,
     measured_latency: bool = False,
     cache_seed: tuple[EnrichmentAttempt, ...] = (),
+    decision_contract: DecisionContract | None = None,
 ) -> FaultHarness:
     llm_only = arm is ExperimentArm.LLM_ONLY
-    placement = (
-        TypeSafePlacement.PRIMARY_DECISION
-        if arm is ExperimentArm.API_TYPESAFE
-        else TypeSafePlacement.VALIDATION
+    placement = TypeSafePlacement.ROUTING
+    contract = decision_contract or DecisionContract(
+        "fault-review-contract",
+        "1",
+        "Determine whether the response requires analyst review.",
+        (
+            DecisionQuestion(
+                "review_disposition",
+                "Does this response require analyst review?",
+                {
+                    "required": "The response requires analyst review.",
+                    "not_required": "No analyst review is required.",
+                    "unknown": "The evidence cannot determine review need.",
+                },
+                "unknown",
+            ),
+        ),
     )
+    routed_executors = {
+        ExperimentArm.API_LLM: (DecisionExecutor.LLM, (DecisionExecutor.API_AUTOMATION,)),
+        ExperimentArm.API_TYPESAFE: (
+            DecisionExecutor.TYPESAFE,
+            (DecisionExecutor.API_AUTOMATION,),
+        ),
+        ExperimentArm.API_LLM_TYPESAFE: (
+            DecisionExecutor.API_AUTOMATION,
+            (DecisionExecutor.LLM, DecisionExecutor.TYPESAFE),
+        ),
+    }
+    routing_plan = None
+    if arm in routed_executors:
+        primary, comparisons = routed_executors[arm]
+        routing_plan = TaskRoutingPlan(
+            "fault-routing-v1",
+            tuple(
+                DecisionTaskRoute(question.question_id, primary, comparisons)
+                for question in contract.questions
+            ),
+        )
     configuration = RunConfiguration(
         configuration_id=f"config-fault-{arm.value}",
         arm=arm,
@@ -206,6 +307,10 @@ def make_harness(
         llm_model=ModelReference("google", "gemini-test") if arm in LLM_ARMS else None,
         typesafe_model=ModelReference("typesafe", "jev-test") if arm in TYPESAFE_ARMS else None,
         typesafe_placements=(placement,) if arm in TYPESAFE_ARMS else (),
+        settings=(
+            {"decision_routing": routing_plan.as_input()}
+            if routing_plan is not None else {}
+        ),
     )
     spec_type = WorkflowSpec if arm is ExperimentArm.API_ONLY else ExperimentSpec
     spec = spec_type(
@@ -232,12 +337,28 @@ def make_harness(
         if outcome is ReviewOutcome.EXPIRED
         else ReviewStep(AnalystTier.TIER_1, 20, 40)
     )
-    policy = ReviewPolicy(scenario, review_step)
+    policy = ReviewPolicy(scenario, review_step, contract)
     output = {
-        "judgments": [],
+        "judgments": [
+            {
+                "question_id": question.question_id,
+                "value": (
+                    "required" if "required" in question.choices
+                    else next(iter(question.choices))
+                ),
+                "component": "fault-model",
+            }
+            for question in contract.questions
+        ] if arm in LLM_ARMS else [],
         "evidence_refs": [],
-        "action_proposals": [to_dict(proposal) for proposal in policy.result.action_proposals],
-        "reviews": [to_dict(review) for review in policy.result.review_specs],
+        "action_proposals": (
+            [to_dict(proposal) for proposal in policy.result.action_proposals]
+            if llm_only else []
+        ),
+        "reviews": (
+            [to_dict(review) for review in policy.result.review_specs]
+            if llm_only else []
+        ),
         "abstained": False,
         "escalated": False,
     }
@@ -286,14 +407,29 @@ def make_harness(
             actual_latency_ms=5 if measured_latency else None,
         )
     model = ModelStub(responses)
-    typesafe_call = f"typesafe-{placement.value.replace('_', '-')}"
+    typesafe_call = "typesafe-validation"
+    typesafe_answers = {
+        question.question_id: ChoiceAnswer(
+            "required" if "required" in question.choices
+            else next(iter(question.choices)),
+            {
+                choice: float(choice == (
+                    "required" if "required" in question.choices
+                    else next(iter(question.choices))
+                ))
+                for choice in question.choices
+            },
+            1.0,
+        )
+        for question in contract.questions
+    }
     typesafe = TypeSafeStub(
         {
             typesafe_call: TypeSafeResponse(
                 call_id=typesafe_call,
                 response_id="typesafe-review",
                 model="jev-test",
-                answers={"requires_review": NoulAnswer(1.0)},
+                answers=typesafe_answers,
                 usage=TypeSafeUsage(input_tokens=50, output_tokens=10),
                 received_at=TIMESTAMP,
                 simulated_latency_ms=0 if measured_latency else 3,
@@ -307,18 +443,37 @@ def make_harness(
         component = ApiOnlyDecisionComponent(policy)
     elif arm is ExperimentArm.LLM_ONLY:
         component = LlmOnlyDecisionComponent(model, tools, llm_cost)
-    elif arm is ExperimentArm.API_LLM:
-        component = ApiLlmDecisionComponent(model, policy, llm_cost)
-    elif arm is ExperimentArm.API_TYPESAFE:
-        component = ApiTypeSafeDecisionComponent(
-            typesafe, policy, ReviewQuestions(), policy, typesafe_cost
-        )
     else:
-        component = ApiLlmTypeSafeDecisionComponent(
-            ApiLlmDecisionComponent(model, policy, llm_cost),
-            TypeSafeDecisionStage(typesafe, ReviewQuestions(), typesafe_cost),
-            policy,
+        question_ids = routing_plan.question_ids_for(
+            DecisionExecutor.API_AUTOMATION,
+            include_comparisons=True,
         )
+        component = RoutedDecisionComponent(
+            arm=arm,
+            enrichment_planner=policy,
+            routing_plan=routing_plan,
+            api_policy=RoutedReviewPolicy(policy, contract, question_ids),
+            policy_latency_ms=0,
+            llm_component=(
+                ApiLlmDecisionComponent(model, policy, llm_cost)
+                if arm in LLM_ARMS else None
+            ),
+            typesafe_stage=(
+                TypeSafeDecisionStage(
+                    typesafe,
+                    ContractQuestionPlanner(contract),
+                    typesafe_cost,
+                )
+                if arm in TYPESAFE_ARMS else None
+            ),
+            llm_call_id="api-llm-decision",
+            typesafe_call_id=typesafe_call,
+        )
+    experiment_input = ExperimentInput(
+        spec,
+        scenario,
+        decision_contract=contract,
+    )
     return FaultHarness(
-        ExperimentInput(spec, scenario), component, model, typesafe, AnalystStub(outcome), policy
+        experiment_input, component, model, typesafe, AnalystStub(outcome), policy
     )
