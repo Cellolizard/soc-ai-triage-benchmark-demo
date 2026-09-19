@@ -54,6 +54,7 @@ class RunSnapshot:
     document_json: str = field(repr=False)
 
     def __post_init__(self) -> None:
+        document = None
         try:
             document = json.loads(
                 self.document_json,
@@ -65,7 +66,10 @@ class RunSnapshot:
                 document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
             )
         except (TypeError, ValueError, KeyError, AttributeError, OverflowError) as error:
-            raise RunFormatError("run snapshot is invalid") from error
+            context = _snapshot_context(document)
+            raise RunFormatError(
+                f"run snapshot{context} is invalid: {error}"
+            ) from error
         object.__setattr__(self, "document_json", canonical)
 
     @property
@@ -356,3 +360,19 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_constant(value: str) -> None:
     raise RunFormatError("snapshot JSON must contain only finite numbers")
+
+
+def _snapshot_context(document: Any) -> str:
+    """Return scenario and arm identifiers when a snapshot can provide them."""
+    if not isinstance(document, dict):
+        return ""
+    triage = document.get("triage_result")
+    run = triage.get("experiment_run") if isinstance(triage, dict) else None
+    if not isinstance(run, dict):
+        return ""
+    scenario = run.get("scenario_ref")
+    scenario_id = scenario.get("artifact_id") if isinstance(scenario, dict) else None
+    arm = run.get("arm")
+    if not all(isinstance(value, str) and value for value in (scenario_id, arm)):
+        return ""
+    return f" for {scenario_id}/{arm}"

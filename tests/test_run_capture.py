@@ -121,6 +121,19 @@ class RunCaptureTest(unittest.TestCase):
                 self.assertEqual(RunSnapshot(snapshot.document_json), snapshot)
                 self.assertEqual(len(snapshot.content_hash), 64)
 
+    def test_invalid_snapshot_reports_validation_reason(self):
+        harness = make_harness(ExperimentArm.API_ONLY, make_scenario())
+        snapshot = capture_run(harness.experiment_input, harness.run())
+        document = snapshot.to_dict()
+        document["experiment_input"]["spec"]["configuration"]["arm"] = "invalid_arm"
+        document["triage_result"]["experiment_run"]["arm"] = "invalid_arm"
+
+        with self.assertRaisesRegex(
+            RunFormatError,
+            r"scenario-.*?/invalid_arm is invalid: .*not a valid ExperimentArm",
+        ):
+            RunSnapshot(json.dumps(document))
+
     def test_retains_failed_metrics_and_unknown_accounting(self):
         harness = make_harness(ExperimentArm.LLM_ONLY, make_scenario())
         harness.model.responses["llm-decision-round-1"] = ModelError("private-error-payload")
