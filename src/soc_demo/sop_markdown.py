@@ -32,14 +32,18 @@ def load_sop_markdown_bundle(
     *,
     bundle_id: str,
     version: str = "0.1",
+    document_paths: tuple[str, ...] | None = None,
+    root_document_path: str = "README.md",
 ) -> SopBundle:
-    """Load Markdown documents below a directory into one SOP bundle."""
+    """Load a selected Markdown hierarchy into one SOP bundle."""
     sop_root = Path(root).resolve()
     if not sop_root.is_dir():
         raise SopLoadError(f"SOP directory does not exist: {sop_root}")
 
-    paths = _markdown_paths(sop_root)
-    root_path = sop_root / "README.md"
+    paths = _markdown_paths(sop_root, document_paths)
+    root_path = _resolve_document_path(sop_root, root_document_path, "root_document_path")
+    if root_path not in paths:
+        raise SopLoadError("SOP root document must be included in the selected documents")
 
     documents_by_path = {
         path: _read_document(path, sop_root, version) for path in paths
@@ -97,7 +101,7 @@ def load_sop_markdown_bundle_file(path: str | Path) -> SopBundle:
         raise SopLoadError("SOP manifest must be a JSON object", source=str(manifest_path))
 
     required = {"bundle_id", "version", "requirements"}
-    optional = {"parent_bundle_ref"}
+    optional = {"parent_bundle_ref", "documents", "root_document_path"}
     unknown = set(value) - required - optional
     missing = required - set(value)
     if missing:
@@ -113,10 +117,29 @@ def load_sop_markdown_bundle_file(path: str | Path) -> SopBundle:
 
     bundle_id = _manifest_text(value["bundle_id"], "bundle_id")
     version = _manifest_text(value["version"], "version")
+    has_documents = "documents" in value
+    has_root_document_path = "root_document_path" in value
+    if has_documents != has_root_document_path:
+        raise SopLoadError(
+            "SOP manifest documents and root_document_path must be specified together",
+            source=str(manifest_path),
+        )
+    document_paths = (
+        _manifest_document_paths(manifest_path.parent, value["documents"])
+        if has_documents
+        else None
+    )
+    root_document_path = (
+        _manifest_text(value["root_document_path"], "root_document_path")
+        if has_root_document_path
+        else "README.md"
+    )
     base_bundle = load_sop_markdown_bundle(
         manifest_path.parent,
         bundle_id=bundle_id,
         version=version,
+        document_paths=document_paths,
+        root_document_path=root_document_path,
     )
     documents_by_path = {
         path: next(
@@ -124,7 +147,7 @@ def load_sop_markdown_bundle_file(path: str | Path) -> SopBundle:
             for document in base_bundle.documents
             if document.document_id == _document_id(path, manifest_path.parent)
         )
-        for path in _markdown_paths(manifest_path.parent)
+        for path in _markdown_paths(manifest_path.parent, document_paths)
     }
     definitions = {
         path: _requirement_statements(document.content_markdown, document.document_id)
@@ -191,17 +214,37 @@ def _read_document(path: Path, root: Path, version: str) -> SopDocument:
         raise SopLoadError(str(error), source=str(path)) from error
 
 
-def _markdown_paths(root: Path) -> tuple[Path, ...]:
-    paths = tuple(
-        sorted(
-            (path.resolve() for path in root.rglob("*.md") if path.is_file()),
-            key=lambda path: path.relative_to(root).as_posix(),
+def _markdown_paths(root: Path, document_paths: tuple[str, ...] | None) -> tuple[Path, ...]:
+    if document_paths is None:
+        paths = tuple(
+            sorted(
+                (path.resolve() for path in root.rglob("*.md") if path.is_file()),
+                key=lambda path: path.relative_to(root).as_posix(),
+            )
         )
+    else:
+        paths = tuple(
+            _resolve_document_path(root, relative, f"documents[{index}]")
+            for index, relative in enumerate(document_paths)
+        )
+        if len(set(paths)) != len(paths):
+            raise SopLoadError("SOP manifest documents must not contain duplicates")
+        for path in paths:
+            if not path.is_file():
+                raise SopLoadError(f"SOP document does not exist: {path}")
+    if not paths:
+        raise SopLoadError("SOP bundle must include at least one Markdown document")
+    return tuple(sorted(paths, key=lambda path: path.relative_to(root).as_posix()))
+
+
+def _manifest_document_paths(root: Path, value: object) -> tuple[str, ...]:
+    paths = _manifest_list(value, "documents")
+    if not paths:
+        raise SopLoadError("SOP manifest documents must not be empty")
+    return tuple(
+        _manifest_text(item, f"documents[{index}]")
+        for index, item in enumerate(paths)
     )
-    root_path = root / "README.md"
-    if root_path not in paths:
-        raise SopLoadError(f"SOP directory must contain {root_path}")
-    return paths
 
 
 def _manifest_text(value: object, name: str) -> str:

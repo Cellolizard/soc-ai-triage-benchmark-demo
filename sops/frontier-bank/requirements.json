@@ -1,6 +1,18 @@
 {
   "bundle_id": "frontier-bank-phishing-sop",
   "version": "0.1",
+  "root_document_path": "README.md",
+  "documents": [
+    "README.md",
+    "glossary.md",
+    "incident-response.md",
+    "operating-model.md",
+    "phishing/README.md",
+    "phishing/credential-compromise.md",
+    "phishing/malware-delivery.md",
+    "phishing/payment-fraud.md",
+    "response-authority.md"
+  ],
   "requirements": [
     {
       "requirement_id": "IR-GOV-01",

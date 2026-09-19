@@ -88,6 +88,38 @@ class SopMarkdownTest(unittest.TestCase):
         )
         self.assertIn("Exit condition:", incident.content_markdown)
 
+    def test_explicit_manifest_documents_exclude_unrelated_procedures(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(
+                "# Response\n\n[Shared](shared.md)\n", encoding="utf-8"
+            )
+            (root / "shared.md").write_text("# Shared\n", encoding="utf-8")
+            manifest = root / "requirements.json"
+            manifest.write_text(json.dumps({
+                "bundle_id": "test-sop",
+                "version": "1",
+                "root_document_path": "README.md",
+                "documents": ["README.md", "shared.md"],
+                "requirements": [],
+            }), encoding="utf-8")
+
+            initial = load_sop_markdown_bundle_file(manifest)
+            (root / "endpoint-malware.md").write_text(
+                "# Endpoint malware\n\nNew procedure.\n", encoding="utf-8"
+            )
+            updated = load_sop_markdown_bundle_file(manifest)
+
+        self.assertEqual(
+            [document.title for document in initial.documents],
+            ["Response", "Shared"],
+        )
+        self.assertEqual(
+            [document.content_hash for document in initial.documents],
+            [document.content_hash for document in updated.documents],
+        )
+        self.assertEqual(initial.content_hash, updated.content_hash)
+
     def test_extracts_definition_bodies_without_adjacent_policy_text(self) -> None:
         markdown = """# Response
 
