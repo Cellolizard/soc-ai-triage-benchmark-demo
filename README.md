@@ -174,7 +174,9 @@ clears the selection. Comparisons accept triage snapshots only. Failed outcomes
 remain visible; unknown measurements are not converted to zero. Cost values retain
 their recorded decimal precision. MCP capabilities are part of the LLM-only
 architecture; shared human-task controls and experiment inputs must still match.
-No accuracy or compliance score is inferred.
+Saved evaluations are separate, immutable records linked to run and label references.
+Run details show their criterion-level results; execution metrics do not infer accuracy
+or full SOP compliance.
 
 ## Corpus run configuration
 

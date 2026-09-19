@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
-from .domain import ExperimentArm, RunMode
-from .run_records import RunConflictError, RunFormatError, RunSnapshot, RunStoreError, RunSummary
+from .domain import ArtifactRef, CriterionResult, Evaluation, ExperimentArm, RunMode, SchemaError
+from .run_records import (
+    RunConflictError, RunFormatError, RunSnapshot, RunStoreError, RunSummary,
+)
 
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SUMMARY_COLUMNS = (
     "run_id", "scenario_id", "arm", "mode", "started_at", "ended_at",
     "terminal_outcome", "total_latency_ms", "total_known_cost_usd",
@@ -23,6 +27,15 @@ _INSERT = (
     f"INSERT INTO runs ({', '.join(_COLUMNS)}) "
     f"VALUES ({', '.join('?' for _ in _COLUMNS)})"
 )
+_EVALUATION_COLUMNS = (
+    "evaluation_id", "run_id", "evaluated_at", "evaluator_version",
+    "document_json", "content_hash",
+)
+_SELECT_EVALUATIONS = f"SELECT {', '.join(_EVALUATION_COLUMNS)} FROM evaluations"
+_INSERT_EVALUATION = (
+    f"INSERT INTO evaluations ({', '.join(_EVALUATION_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _EVALUATION_COLUMNS)})"
+)
 
 
 class SqliteRunStore:
@@ -32,6 +45,7 @@ class SqliteRunStore:
         """Open a database, or validate an existing database in read-only mode."""
         self._connection: sqlite3.Connection | None = None
         self._read_only = read_only
+        self._schema_version = 0
         if not isinstance(path, (str, Path)) or not str(path):
             raise RunStoreError("Database path must be a non-empty string or Path")
         connection = None
@@ -45,13 +59,17 @@ class SqliteRunStore:
                     Path(path).parent.mkdir(parents=True, exist_ok=True)
                 connection = sqlite3.connect(str(path))
             connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
             if read_only:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version != _SCHEMA_VERSION:
+                if version not in {1, _SCHEMA_VERSION}:
                     raise RunStoreError("Unsupported run database schema version")
                 connection.execute(f"{_SELECT} LIMIT 0")
+                if version == _SCHEMA_VERSION:
+                    connection.execute(f"{_SELECT_EVALUATIONS} LIMIT 0")
+                self._schema_version = version
             else:
-                self._initialize(connection)
+                self._schema_version = self._initialize(connection)
         except (OSError, sqlite3.Error, ValueError):
             if connection is not None:
                 connection.close()
@@ -63,7 +81,7 @@ class SqliteRunStore:
         self._connection = connection
 
     @staticmethod
-    def _initialize(connection: sqlite3.Connection) -> None:
+    def _initialize(connection: sqlite3.Connection) -> int:
         with connection:
             # Hold the write lock while checking and creating the schema.
             connection.execute("BEGIN IMMEDIATE")
@@ -97,10 +115,28 @@ class SqliteRunStore:
                         f"ON runs ({column}, started_at DESC, run_id ASC)"
                     )
                 connection.execute("PRAGMA user_version = 1")
-            elif version != _SCHEMA_VERSION:
+                version = 1
+            elif version not in {1, _SCHEMA_VERSION}:
                 raise RunStoreError("Unsupported run database schema version")
-            # A version marker alone does not establish a usable schema.
             connection.execute(f"{_SELECT} LIMIT 0")
+            if version == 1:
+                connection.execute(
+                    """CREATE TABLE evaluations (
+                        evaluation_id TEXT PRIMARY KEY NOT NULL,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE RESTRICT,
+                        evaluated_at TEXT NOT NULL,
+                        evaluator_version TEXT NOT NULL,
+                        document_json TEXT NOT NULL,
+                        content_hash TEXT NOT NULL
+                    )"""
+                )
+                connection.execute(
+                    "CREATE INDEX evaluations_run_evaluated_at "
+                    "ON evaluations (run_id, evaluated_at DESC, evaluation_id ASC)"
+                )
+                connection.execute("PRAGMA user_version = 2")
+            connection.execute(f"{_SELECT_EVALUATIONS} LIMIT 0")
+            return _SCHEMA_VERSION
 
     def __enter__(self) -> SqliteRunStore:
         self._require_connection()
@@ -217,6 +253,91 @@ class SqliteRunStore:
             raise RunStoreError("Could not list run snapshots") from None
         return tuple(_load_snapshot(row).summary for row in rows)
 
+    def save_evaluation(self, evaluation: Evaluation) -> None:
+        """Save an evaluation once, rejecting run mismatches and ID conflicts."""
+        self.save_evaluations((evaluation,))
+
+    def save_evaluations(self, evaluations: Iterable[Evaluation]) -> None:
+        """Save evaluations atomically, rolling back conflicts or invalid references."""
+        connection = self._require_connection()
+        if self._read_only:
+            raise RunStoreError("Run database is read-only")
+        if self._schema_version < 2:
+            raise RunStoreError("Run database must be writable to store evaluations")
+        try:
+            batch = tuple(evaluations)
+        except TypeError:
+            raise RunStoreError("Evaluations must be an iterable of Evaluation values") from None
+        if any(not isinstance(item, Evaluation) for item in batch):
+            raise RunStoreError("Evaluations must contain Evaluation values")
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                for evaluation in batch:
+                    run_id = evaluation.run_ref.artifact_id
+                    row = connection.execute(
+                        f"{_SELECT} WHERE run_id = ?", (run_id,),
+                    ).fetchone()
+                    if row is None:
+                        raise RunStoreError("Evaluation requires a previously saved run")
+                    snapshot = _load_snapshot(row)
+                    _validate_evaluation_run(evaluation, snapshot)
+                    document_json = _evaluation_json(evaluation)
+                    digest = hashlib.sha256(document_json.encode("utf-8")).hexdigest()
+                    existing = connection.execute(
+                        f"{_SELECT_EVALUATIONS} WHERE evaluation_id = ?",
+                        (evaluation.evaluation_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        if _load_evaluation(existing) != evaluation:
+                            raise RunConflictError("Evaluation ID already has different content")
+                        continue
+                    connection.execute(
+                        _INSERT_EVALUATION,
+                        (
+                            evaluation.evaluation_id,
+                            run_id,
+                            evaluation.evaluated_at,
+                            evaluation.evaluator_version,
+                            document_json,
+                            digest,
+                        ),
+                    )
+        except (sqlite3.Error, OverflowError, UnicodeError):
+            raise RunStoreError("Could not save run evaluation") from None
+
+    def get_evaluation(self, evaluation_id: str) -> Evaluation | None:
+        """Return a verified evaluation, or None when its ID is absent."""
+        connection = self._require_connection()
+        if not isinstance(evaluation_id, str):
+            raise RunStoreError("Evaluation ID must be a string")
+        if self._schema_version < 2:
+            return None
+        try:
+            row = connection.execute(
+                f"{_SELECT_EVALUATIONS} WHERE evaluation_id = ?", (evaluation_id,),
+            ).fetchone()
+        except (sqlite3.Error, UnicodeError):
+            raise RunStoreError("Could not read run evaluation") from None
+        return None if row is None else _load_linked_evaluation(connection, row)
+
+    def list_evaluations(self, run_id: str) -> tuple[Evaluation, ...]:
+        """Return verified evaluations for one run in stable reverse chronology."""
+        connection = self._require_connection()
+        if not isinstance(run_id, str) or not run_id:
+            raise RunStoreError("Run ID must be a non-empty string")
+        if self._schema_version < 2:
+            return ()
+        try:
+            rows = connection.execute(
+                f"{_SELECT_EVALUATIONS} WHERE run_id = ? "
+                "ORDER BY evaluated_at DESC, evaluation_id ASC",
+                (run_id,),
+            ).fetchall()
+        except (sqlite3.Error, UnicodeError):
+            raise RunStoreError("Could not list run evaluations") from None
+        return tuple(_load_linked_evaluation(connection, row) for row in rows)
+
 
 def _summary_values(summary: RunSummary) -> tuple[str | int, ...]:
     return tuple(
@@ -242,3 +363,106 @@ def _load_snapshot(row: sqlite3.Row) -> RunSnapshot:
         return snapshot
     except (RunFormatError, ValueError, TypeError, UnicodeError):
         raise RunStoreError("Stored run document is invalid") from None
+
+
+def _evaluation_json(evaluation: Evaluation) -> str:
+    value = {
+        "evaluation_id": evaluation.evaluation_id,
+        "run_ref": {
+            "artifact_id": evaluation.run_ref.artifact_id,
+            "version": evaluation.run_ref.version,
+            "content_hash": evaluation.run_ref.content_hash,
+        },
+        "expert_label_ref": {
+            "artifact_id": evaluation.expert_label_ref.artifact_id,
+            "version": evaluation.expert_label_ref.version,
+            "content_hash": evaluation.expert_label_ref.content_hash,
+        },
+        "evaluator_version": evaluation.evaluator_version,
+        "evaluated_at": evaluation.evaluated_at,
+        "criteria": [
+            {
+                "criterion": item.criterion,
+                "passed": item.passed,
+                "score": item.score,
+                "details": item.details,
+            }
+            for item in evaluation.criteria
+        ],
+    }
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _load_evaluation(row: sqlite3.Row) -> Evaluation:
+    try:
+        document = row["document_json"]
+        if not isinstance(document, str):
+            raise RunStoreError("Stored evaluation document is invalid")
+        digest = hashlib.sha256(document.encode("utf-8")).hexdigest()
+        if digest != row["content_hash"]:
+            raise RunStoreError("Stored evaluation checksum does not match")
+        value = json.loads(document, object_pairs_hook=_unique_evaluation_object)
+        if not isinstance(value, dict) or set(value) != {
+            "evaluation_id", "run_ref", "expert_label_ref", "evaluator_version",
+            "evaluated_at", "criteria",
+        }:
+            raise RunStoreError("Stored evaluation fields are invalid")
+        if not isinstance(value["criteria"], list):
+            raise RunStoreError("Stored evaluation criteria are invalid")
+        evaluation = Evaluation(
+            evaluation_id=value["evaluation_id"],
+            run_ref=ArtifactRef(**value["run_ref"]),
+            expert_label_ref=ArtifactRef(**value["expert_label_ref"]),
+            evaluator_version=value["evaluator_version"],
+            evaluated_at=value["evaluated_at"],
+            criteria=tuple(CriterionResult(**item) for item in value["criteria"]),
+        )
+        if _evaluation_json(evaluation) != document or (
+            evaluation.evaluation_id != row["evaluation_id"]
+            or evaluation.run_ref.artifact_id != row["run_id"]
+            or evaluation.evaluated_at != row["evaluated_at"]
+            or evaluation.evaluator_version != row["evaluator_version"]
+        ):
+            raise RunStoreError("Stored evaluation metadata does not match")
+        return evaluation
+    except (KeyError, TypeError, ValueError, SchemaError, UnicodeError):
+        raise RunStoreError("Stored evaluation document is invalid") from None
+
+
+def _load_linked_evaluation(
+    connection: sqlite3.Connection,
+    row: sqlite3.Row,
+) -> Evaluation:
+    evaluation = _load_evaluation(row)
+    run_row = connection.execute(
+        f"{_SELECT} WHERE run_id = ?", (evaluation.run_ref.artifact_id,),
+    ).fetchone()
+    if run_row is None:
+        raise RunStoreError("Stored evaluation references a missing run")
+    _validate_evaluation_run(evaluation, _load_snapshot(run_row))
+    return evaluation
+
+
+def _validate_evaluation_run(evaluation: Evaluation, snapshot: RunSnapshot) -> None:
+    document = snapshot.to_dict()
+    run = document["action_result"] or document["triage_result"]
+    experiment_run = run["experiment_run"]
+    run_json = json.dumps(
+        experiment_run, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False,
+    )
+    expected_ref = ArtifactRef(
+        experiment_run["run_id"], "1.0",
+        hashlib.sha256(run_json.encode("utf-8")).hexdigest(),
+    )
+    if evaluation.run_ref != expected_ref:
+        raise RunStoreError("Evaluation run reference does not match the saved run")
+
+
+def _unique_evaluation_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Stored evaluation JSON contains duplicate fields")
+        result[key] = value
+    return result

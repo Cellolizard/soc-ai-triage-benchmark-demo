@@ -10,7 +10,7 @@ import streamlit as st
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.dashboard_investigation import render_investigation
-from soc_demo.domain import ExperimentArm, RunMode, to_dict
+from soc_demo.domain import Evaluation, ExperimentArm, RunMode, to_dict
 from soc_demo.run_records import RunSnapshot, RunStoreError, RunSummary
 from soc_demo.sqlite_runs import SqliteRunStore
 
@@ -88,7 +88,7 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
                 snapshot = store.get(run_id)
                 if snapshot is None:
                     raise RunStoreError("Selected run is no longer available. Refresh saved runs.")
-                _run_detail(snapshot)
+                _run_detail(snapshot, store.list_evaluations(run_id))
             else:
                 _comparison(store, visible)
     except (RunStoreError, OSError, ValueError) as error:
@@ -131,11 +131,11 @@ def _measurement_note(mode: RunMode) -> None:
         st.info("Live-run records. This viewer does not make new provider calls.")
     st.caption(
         "Execution time includes failures and human delays. It does not measure safe disposition. "
-        "Known subtotals exclude unknown measurements. Accuracy and SOP compliance are not scored."
+        "Known subtotals exclude unknown measurements. Accuracy is not inferred from run metrics."
     )
 
 
-def _run_detail(snapshot: RunSnapshot) -> None:
+def _run_detail(snapshot: RunSnapshot, evaluations: tuple[Evaluation, ...] = ()) -> None:
     summary, metrics = snapshot.summary, snapshot.metrics
     document = snapshot.to_dict()
     st.header(_ARM_LABELS[summary.arm])
@@ -176,6 +176,7 @@ def _run_detail(snapshot: RunSnapshot) -> None:
                      hide_index=True, width="stretch", key="cost")
         st.caption("Category values include known charges only.")
     render_investigation(document, snapshot_hash=snapshot.content_hash)
+    _evaluation_detail(evaluations)
     with st.expander("Stage timing"):
         st.caption("Recorded durations are subtotals when stage timing is incomplete.")
         st.dataframe([
@@ -196,6 +197,28 @@ def _run_detail(snapshot: RunSnapshot) -> None:
         st.json(document["experiment_input"], expanded=False)
     with st.expander("All recorded metrics"):
         st.json(document["metrics"], expanded=False)
+
+
+def _evaluation_detail(evaluations: tuple[Evaluation, ...]) -> None:
+    st.subheader("Saved evaluations")
+    if not evaluations:
+        st.caption("No expert-label evaluations are saved for this run.")
+        return
+    for evaluation in evaluations:
+        label = evaluation.expert_label_ref
+        st.caption(
+            f"Label {label.artifact_id} v{label.version} · "
+            f"{evaluation.evaluator_version} · {evaluation.evaluated_at}"
+        )
+        st.dataframe([
+            {
+                "Criterion": result.criterion,
+                "Result": "Pass" if result.passed else "Fail",
+                "Score": result.score if result.score is not None else "Not scored",
+                "Details": result.details or "",
+            }
+            for result in evaluation.criteria
+        ], hide_index=True, width="stretch", key=evaluation.evaluation_id)
 
 
 def _comparison(store: SqliteRunStore, rows: tuple[RunSummary, ...]) -> None:

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from .domain import ExperimentArm, RunMode
+from .domain import Evaluation, ExperimentArm, RunMode
 from .metric_records import CostBreakdown, RunMetrics, StageMetrics
 from .run_validation import validate_snapshot_metrics
 
@@ -128,6 +129,18 @@ class RunStore(Protocol):
         offset: int = 0,
     ) -> tuple[RunSummary, ...]:
         """List summaries by descending start time, then ascending run ID."""
+
+    def save_evaluation(self, evaluation: Evaluation) -> None:
+        """Save an immutable evaluation bound to a previously saved run."""
+
+    def save_evaluations(self, evaluations: Iterable[Evaluation]) -> None:
+        """Save a batch of evaluations atomically."""
+
+    def get_evaluation(self, evaluation_id: str) -> Evaluation | None:
+        """Return a saved evaluation, or None when its ID is unknown."""
+
+    def list_evaluations(self, run_id: str) -> tuple[Evaluation, ...]:
+        """List a run's evaluations by descending evaluation time, then ID."""
 
 
 def _validate_document(document: Any) -> None:

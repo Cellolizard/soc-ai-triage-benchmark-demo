@@ -19,7 +19,7 @@ from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
 from soc_demo.run_capture import capture_run
 from soc_demo.sqlite_runs import SqliteRunStore
 from test_api_typesafe_investigation import run_investigation as run_typesafe_investigation
-from test_sqlite_runs import make_snapshot
+from test_sqlite_runs import make_evaluation, make_snapshot
 
 
 _HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
@@ -164,6 +164,24 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(table.loc["LLM-only", "Total cost delta (USD)"], "Unavailable")
         self.assertEqual(table.loc["LLM-only", "Known cost (USD)"], "0.024")
         self.assertFalse(app.exception)
+
+    def test_saved_evaluation_is_inspectable_without_changing_the_run_database(self):
+        snapshot = make_snapshot()
+        evaluation = make_evaluation(snapshot, passed=False)
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+            store.save_evaluation(evaluation)
+        before = self.path.read_bytes()
+
+        app = self.app()
+        app.selectbox(key="inspect_run").set_value(snapshot.summary.run_id).run()
+
+        criteria = table_with(app, "Criterion")
+        self.assertEqual(criteria.iloc[0]["Criterion"], "judgment_accuracy")
+        self.assertEqual(criteria.iloc[0]["Result"], "Fail")
+        self.assertEqual(criteria.iloc[0]["Score"], 0.0)
+        self.assertTrue(any("frontier-label-1" in item.value for item in app.caption))
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_investigation_inspection_separates_collection_and_findings_without_writes(self):
         snapshot = bec_snapshot(bec_investigation())

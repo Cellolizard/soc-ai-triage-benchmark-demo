@@ -14,7 +14,9 @@ from threading import Barrier
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, make_harness
-from soc_demo.domain import ExperimentArm, ReviewOutcome, RunMode
+from soc_demo.domain import (
+    ArtifactRef, CriterionResult, Evaluation, ExperimentArm, ReviewOutcome, RunMode,
+)
 from soc_demo.experiment import DecisionResult
 from soc_demo.failures import RunFailure
 from soc_demo.models import ModelError
@@ -63,6 +65,21 @@ def make_snapshot(
     else:
         result = harness.run()
     return capture_run(harness.experiment_input, result)
+
+
+def make_evaluation(snapshot, *, passed=True):
+    run = snapshot.to_dict()["triage_result"]["experiment_run"]
+    run_json = json.dumps(run, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return Evaluation(
+        evaluation_id="evaluation-1",
+        run_ref=ArtifactRef(
+            run["run_id"], "1.0", hashlib.sha256(run_json.encode("utf-8")).hexdigest(),
+        ),
+        expert_label_ref=ArtifactRef("frontier-label-1", "1", "a" * 64),
+        evaluator_version="evaluator-v1",
+        evaluated_at=TIMESTAMP,
+        criteria=(CriterionResult("judgment_accuracy", passed, 1.0 if passed else 0.0),),
+    )
 
 
 class SqliteRunStoreTest(unittest.TestCase):
@@ -124,6 +141,65 @@ class SqliteRunStoreTest(unittest.TestCase):
             )
             store.save(make_snapshot(run_id="another-run"))
             self.assertEqual(len(store.list_runs()), 2)
+
+    def test_evaluations_are_immutable_and_bound_to_the_saved_run(self):
+        snapshot = make_snapshot()
+        evaluation = make_evaluation(snapshot)
+        conflict = make_evaluation(snapshot, passed=False)
+        wrong_run = replace(evaluation, run_ref=replace(
+            evaluation.run_ref, content_hash="0" * 64,
+        ))
+        with SqliteRunStore(self.path) as store:
+            with self.assertRaisesRegex(RunStoreError, "saved run"):
+                store.save_evaluation(evaluation)
+            store.save(snapshot)
+            store.save_evaluation(evaluation)
+            store.save_evaluation(evaluation)
+
+            self.assertEqual(store.get_evaluation(evaluation.evaluation_id), evaluation)
+            self.assertEqual(store.list_evaluations(snapshot.summary.run_id), (evaluation,))
+            self.assertIsNone(store.get_evaluation("missing-evaluation"))
+            with self.assertRaisesRegex(RunStoreError, "run reference"):
+                store.save_evaluation(wrong_run)
+            with self.assertRaisesRegex(RunConflictError, "Evaluation ID"):
+                store.save_evaluation(conflict)
+            self.assertEqual(store.list_evaluations(snapshot.summary.run_id), (evaluation,))
+
+    def test_saved_evaluation_checksum_does_not_replace_run_reference_validation(self):
+        snapshot = make_snapshot()
+        evaluation = make_evaluation(snapshot)
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+            store.save_evaluation(evaluation)
+            with closing(sqlite3.connect(self.path)) as database, database:
+                row = database.execute(
+                    "SELECT document_json FROM evaluations WHERE evaluation_id = ?",
+                    (evaluation.evaluation_id,),
+                ).fetchone()
+                document = json.loads(row[0])
+                document["run_ref"]["content_hash"] = "0" * 64
+                encoded = json.dumps(document, sort_keys=True, separators=(",", ":"))
+                database.execute(
+                    "UPDATE evaluations SET document_json = ?, content_hash = ? "
+                    "WHERE evaluation_id = ?",
+                    (encoded, hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+                     evaluation.evaluation_id),
+                )
+
+            with self.assertRaisesRegex(RunStoreError, "run reference"):
+                store.get_evaluation(evaluation.evaluation_id)
+
+    def test_evaluation_batch_rolls_back_when_an_id_conflicts(self):
+        snapshot = make_snapshot()
+        evaluation = make_evaluation(snapshot)
+        conflict = make_evaluation(snapshot, passed=False)
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+
+            with self.assertRaisesRegex(RunConflictError, "Evaluation ID"):
+                store.save_evaluations((evaluation, conflict))
+
+            self.assertEqual(store.list_evaluations(snapshot.summary.run_id), ())
 
     def test_read_only_reads_existing_database_and_rejects_writes(self):
         path = self.path.with_name("runs ?mode=rwc#100%25.sqlite3")
@@ -305,9 +381,67 @@ class SqliteRunStoreTest(unittest.TestCase):
         with SqliteRunStore(self.path):
             pass
         with closing(sqlite3.connect(self.path)) as database, database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
             indexes = database.execute("PRAGMA index_list(runs)").fetchall()
             self.assertGreaterEqual(len(indexes), 5)
+            self.assertEqual(
+                database.execute("SELECT name FROM sqlite_schema WHERE type = 'table' "
+                                 "AND name = 'evaluations'").fetchone(),
+                ("evaluations",),
+            )
+
+    def test_version_one_database_migrates_without_changing_saved_runs(self):
+        snapshot = make_snapshot()
+        summary = snapshot.summary
+        columns = (
+            "run_id", "scenario_id", "arm", "mode", "started_at", "ended_at",
+            "terminal_outcome", "total_latency_ms", "total_known_cost_usd",
+            "unknown_charge_count", "unknown_duration_count", "document_json", "content_hash",
+        )
+        values = (
+            summary.run_id, summary.scenario_id, summary.arm.value, summary.mode.value,
+            summary.started_at, summary.ended_at, summary.terminal_outcome,
+            summary.total_latency_ms, summary.total_known_cost_usd,
+            summary.unknown_charge_count, summary.unknown_duration_count,
+            snapshot.document_json, snapshot.content_hash,
+        )
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("""CREATE TABLE runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                scenario_id TEXT NOT NULL,
+                arm TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                terminal_outcome TEXT NOT NULL,
+                total_latency_ms INTEGER NOT NULL,
+                total_known_cost_usd TEXT NOT NULL,
+                unknown_charge_count INTEGER NOT NULL,
+                unknown_duration_count INTEGER NOT NULL,
+                document_json TEXT NOT NULL,
+                content_hash TEXT NOT NULL
+            )""")
+            database.execute(
+                f"INSERT INTO runs ({', '.join(columns)}) "
+                f"VALUES ({', '.join('?' for _ in columns)})", values,
+            )
+            database.execute("PRAGMA user_version = 1")
+
+        before = self.path.read_bytes()
+        with SqliteRunStore(self.path, read_only=True) as reader:
+            self.assertEqual(reader.get(summary.run_id), snapshot)
+            self.assertEqual(reader.list_evaluations(summary.run_id), ())
+        self.assertEqual(self.path.read_bytes(), before)
+
+        evaluation = make_evaluation(snapshot)
+        with SqliteRunStore(self.path) as store:
+            self.assertEqual(store.get(summary.run_id), snapshot)
+            store.save_evaluation(evaluation)
+            self.assertEqual(store.get_evaluation(evaluation.evaluation_id), evaluation)
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(database.execute("SELECT run_id FROM runs").fetchone(),
+                             (summary.run_id,))
 
     def test_future_and_unversioned_unrelated_databases_are_unchanged(self):
         for version in (0, 2, 999):
