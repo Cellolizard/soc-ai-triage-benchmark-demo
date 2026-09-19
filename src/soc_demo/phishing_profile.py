@@ -2,44 +2,36 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
 from .approval_profile import load_approval_simulation_plans
 from .corpus_configuration import CorpusRunFactory
 from .corpus_profile import CorpusExperimentProfile
-from .domain import (
-    AnalystTier,
-    CacheMode,
-    DecisionAccessPolicy,
-    EnrichmentAccess,
-    ExperimentArm,
-    InitialContext,
-    ModelReference,
-    ReviewOutcome,
-    RunConfiguration,
-    RunMode,
-    ScenarioFamily,
-    TypeSafePlacement,
-)
+from .domain import AnalystTier, ExperimentArm, ScenarioFamily
 from .decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from .errors import WorkflowError
-from .experiment import (
-    AnalystCostModel,
-    AnalystRate,
-    ReviewStep,
-    ScriptedResolution,
-)
 from .llm_decision import LlmCostModel
 from .phishing_corpus import PhishingCorpusAssembly
 from .phishing_decision import phishing_decision_contract
-from .scenario_mock_scripts import ScenarioMockClientFactory, load_scenario_mock_scripts
 from .phishing_response import PHISHING_RESPONSE_PLANNER_VERSION
 from .models import ModelUsage
+from .scenario_mock_scripts import ScenarioMockClientFactory, load_scenario_mock_scripts
+from .profile_support import (
+    analyst_cost_model as _analyst_cost_model,
+    analyst_responses as _analyst_responses,
+    build_run_configuration as _configuration,
+    fingerprint as _fingerprint,
+    identifier as _identifier,
+    nonnegative_integer as _nonnegative_integer,
+    positive_integer as _positive_integer,
+    provider_calls as _provider_calls,
+    reject_constant as _reject_constant,
+    review_timing as _review_timing,
+    unique_object as _unique_object,
+)
 from .scenario_corpus import load_scenario_corpus
 from .sop_markdown import load_sop_markdown_bundle_file
 from .sops import SopBundleCatalog
@@ -231,45 +223,6 @@ def load_phishing_experiment_profile(
     return CorpusExperimentProfile(profile_id, version, entries, factories, assembly)
 
 
-def _configuration(
-    arm: ExperimentArm,
-    profile_id: str,
-    version: str,
-    seed: int,
-    settings: Mapping[str, Any],
-) -> RunConfiguration:
-    llm_only = arm is ExperimentArm.LLM_ONLY
-    placements = ()
-    if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
-        placements = (TypeSafePlacement.ROUTING,)
-    return RunConfiguration(
-        configuration_id=f"{profile_id}-{arm.value}",
-        arm=arm,
-        mode=RunMode.MOCK,
-        cache_mode=CacheMode.COLD,
-        seed=seed,
-        decision_access=DecisionAccessPolicy(
-            initial_context=(
-                InitialContext.ALERT_AND_CASE
-                if llm_only else InitialContext.STRUCTURED_ENRICHMENT
-            ),
-            enrichment_access=(
-                EnrichmentAccess.MCP_TOOLS if llm_only else EnrichmentAccess.PRECOMPUTED
-            ),
-            mcp_tools_enabled=llm_only,
-        ),
-        llm_model=(
-        ModelReference("google", "gemini-scripted", version) if arm in LLM_ARMS else None
-        ),
-        typesafe_model=(
-            ModelReference("typesafe", "jev-scripted", version)
-            if arm in TYPESAFE_ARMS else None
-        ),
-        typesafe_placements=placements,
-        settings=settings,
-    )
-
-
 def _default_routing_plans(contract, hybrid: TaskRoutingPlan | None):
     """Create task routes for each API-backed model arm."""
     api_questions = {
@@ -320,132 +273,4 @@ def _default_routing_plans(contract, hybrid: TaskRoutingPlan | None):
             "phishing-api-typesafe-routing-v1", typesafe_routes,
         ),
         ExperimentArm.API_LLM_TYPESAFE: hybrid,
-    }
-
-
-def _analyst_cost_model(value: object, version: str) -> AnalystCostModel:
-    records = _records(value, "analyst_rates")
-    rates = []
-    for record in records:
-        if set(record) != {"tier", "annual_loaded_cost_usd", "annual_workable_hours"}:
-            raise WorkflowError("analyst rate fields are invalid")
-        try:
-            tier = AnalystTier(record["tier"])
-            rates.append(AnalystRate(
-                tier, record["annual_loaded_cost_usd"], record["annual_workable_hours"],
-            ))
-        except (TypeError, ValueError) as error:
-            raise WorkflowError("analyst rate entry is invalid") from error
-    return AnalystCostModel(tuple(rates), version=version)
-
-
-def _review_timing(value: object) -> tuple[ReviewStep, ...]:
-    records = _records(value, "review_timing")
-    steps = []
-    for record in records:
-        if set(record) != {"tier", "queue_delay_ms", "active_handling_time_ms"}:
-            raise WorkflowError("review timing fields are invalid")
-        try:
-            steps.append(ReviewStep(
-                AnalystTier(record["tier"]),
-                _nonnegative_integer(record["queue_delay_ms"], "queue_delay_ms"),
-                _nonnegative_integer(
-                    record["active_handling_time_ms"], "active_handling_time_ms",
-                ),
-            ))
-        except ValueError as error:
-            raise WorkflowError("review timing entry is invalid") from error
-    if {item.tier for item in steps} != set(AnalystTier) or len(steps) != len(AnalystTier):
-        raise WorkflowError("review_timing must define every analyst tier exactly once")
-    return tuple(steps)
-
-
-def _analyst_responses(
-    value: object,
-    scenario_ids: set[str],
-) -> dict[str, dict[str, ScriptedResolution]]:
-    if not isinstance(value, Mapping) or set(value) != scenario_ids:
-        raise WorkflowError("analyst_responses must define exactly the profile scenarios")
-    parsed = {}
-    for scenario_id, script in value.items():
-        if not isinstance(script, Mapping):
-            raise WorkflowError("each analyst response script must be an object")
-        parsed_script = {}
-        for request_id, response in script.items():
-            if not isinstance(response, Mapping) or set(response) != {"outcome", "response"}:
-                raise WorkflowError("analyst response fields are invalid")
-            try:
-                parsed_script[request_id] = ScriptedResolution(
-                    ReviewOutcome(response["outcome"]), response["response"],
-                )
-            except (TypeError, ValueError) as error:
-                raise WorkflowError("analyst response is invalid") from error
-        parsed[scenario_id] = parsed_script
-    return parsed
-
-
-def _provider_calls(value: object) -> dict[str, Any]:
-    fields = {
-        "model_latency_ms", "model_input_tokens", "model_output_tokens",
-        "model_input_cost_per_1k_usd", "model_output_cost_per_1k_usd",
-        "typesafe_latency_ms", "typesafe_input_tokens", "typesafe_output_tokens",
-        "typesafe_input_cost_per_1k_usd", "typesafe_output_cost_per_1k_usd",
-    }
-    if not isinstance(value, Mapping) or set(value) != fields:
-        raise WorkflowError("provider_calls fields are invalid")
-    result = dict(value)
-    for key in (
-        "model_latency_ms", "model_input_tokens", "model_output_tokens",
-        "typesafe_latency_ms", "typesafe_input_tokens", "typesafe_output_tokens",
-    ):
-        result[key] = _nonnegative_integer(result[key], key)
-    for key in (
-        "model_input_cost_per_1k_usd", "model_output_cost_per_1k_usd",
-        "typesafe_input_cost_per_1k_usd", "typesafe_output_cost_per_1k_usd",
-    ):
-        if not isinstance(result[key], (str, int, float)) or isinstance(result[key], bool):
-            raise WorkflowError(f"{key} must be a decimal value")
-    return result
-
-
-def _records(value: object, name: str) -> tuple[Mapping[str, Any], ...]:
-    if not isinstance(value, list) or any(not isinstance(item, Mapping) for item in value):
-        raise WorkflowError(f"{name} must be a list of objects")
-    return tuple(value)
-
-
-def _fingerprint(value: Mapping[str, Any]) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("profile JSON must not contain duplicate keys")
-        result[key] = value
-    return result
-
-
-def _reject_constant(value: str) -> None:
-    raise ValueError(f"profile JSON contains invalid value: {value}")
-
-
-def _identifier(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip() or any(char.isspace() for char in value):
-        raise WorkflowError(f"{name} must be a non-empty identifier")
-    return value
-
-
-def _nonnegative_integer(value: object, name: str) -> int:
-    if type(value) is not int or value < 0:
-        raise WorkflowError(f"{name} must be a non-negative integer")
-    return value
-
-
-def _positive_integer(value: object, name: str) -> int:
-    result = _nonnegative_integer(value, name)
-    if result == 0:
-        raise WorkflowError(f"{name} must be a positive integer")
-    return result
+}
