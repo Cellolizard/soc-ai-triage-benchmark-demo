@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 from soc_demo.api_llm import LlmCostModel, run_api_llm
+from soc_demo.api_llm import ApiLlmDecisionComponent
 from soc_demo.api_llm_typesafe import TypeSafeValidationContext, run_api_llm_typesafe
 from soc_demo.domain import (
     AnalystTier,
@@ -34,6 +35,7 @@ from soc_demo.models import (
     NormalizedJsonOutput,
 )
 from soc_demo.scenarios import scenario_fingerprint
+from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.scripted import ScriptedModelClient
 from soc_demo.sops import load_sop_bundle, resolve_sop_bundle, sop_bundle_fingerprint
 from soc_demo.typesafe import (
@@ -254,6 +256,47 @@ class ApiLlmTypeSafeTest(unittest.TestCase):
         self.assertEqual(metrics.cost.llm_cost_usd, "0.27")
         self.assertEqual(metrics.cost.typesafe_cost_usd, "0.14")
         self.assertEqual(result.cost.analyst_cost_usd, baseline.cost.analyst_cost_usd)
+
+    def test_llm_can_assess_only_its_assigned_contract_questions(self):
+        experiment_input = replace(
+            make_input(), decision_contract=phishing_decision_contract(),
+        )
+        contract = experiment_input.decision_contract.select_questions(("message_assessment",))
+        output = deepcopy(make_model_response().normalized_output.value)
+        output["judgments"] = [{"question_id": "message_assessment", "value": "malicious"}]
+        output_text = json.dumps(output)
+        base = make_model_response()
+        response = replace(
+            base,
+            call_id="routed-llm-decision",
+            response_id="routed-llm-response",
+            output_text=output_text,
+            normalized_output=NormalizedJsonOutput(output, output_text),
+        )
+        model = ScriptedModelClient({response.call_id: response})
+        component = ApiLlmDecisionComponent(
+            model,
+            MaliciousUrlPolicy(),
+            LlmCostModel("1", "2"),
+        )
+
+        enrichment = component.collect_enrichment(experiment_input)
+        result = component.propose_from_enrichment(
+            experiment_input,
+            enrichment,
+            decision_contract=contract,
+            call_id="routed-llm-decision",
+        )
+
+        request, = result.model_requests
+        self.assertEqual(
+            tuple(item["question_id"] for item in request.input["decision_contract"]["questions"]),
+            ("message_assessment",),
+        )
+        decision = result.decision
+        self.assertEqual(tuple(item.question_id for item in decision.judgments),
+                         ("message_assessment",))
+        self.assertEqual(result.enrichment_attempts, enrichment.attempts)
 
     def test_rejection_preserves_candidate_without_scheduling_its_review(self):
         response = make_typesafe_response("reject")

@@ -5,9 +5,11 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .domain import ExperimentArm, SchemaError, to_dict
+from .decision_contracts import DecisionContract
 from .enrichment_plan import (
     EnrichmentPlanner,
     InvestigationLayer,
+    PrecomputedEnrichmentResult,
     run_precomputed_enrichment,
     validate_investigation_layers,
 )
@@ -77,15 +79,54 @@ class ApiLlmDecisionComponent:
 
     def propose(self, experiment_input: ExperimentInput) -> DecisionResult:
         """Generate a proposal for an API+LLM arm before validation or review."""
+        enrichment = self.collect_enrichment(experiment_input)
+        return self.propose_from_enrichment(experiment_input, enrichment)
+
+    def collect_enrichment(
+        self,
+        experiment_input: ExperimentInput,
+    ) -> PrecomputedEnrichmentResult:
+        """Run the shared deterministic enrichment plan once for a case."""
         _validate_input(experiment_input)
+        case = deepcopy(experiment_input.scenario.case)
+        return run_precomputed_enrichment(
+            experiment_input,
+            self.enrichment_planner.plan(case),
+            investigation_layers=self.investigation_layers,
+        )
+
+    def propose_from_enrichment(
+        self,
+        experiment_input: ExperimentInput,
+        enrichment: PrecomputedEnrichmentResult,
+        *,
+        decision_contract: DecisionContract | None = None,
+        call_id: str = "api-llm-decision",
+        system_instruction: str | None = None,
+    ) -> DecisionResult:
+        """Assess assigned questions from already collected case evidence."""
+        _validate_input(experiment_input)
+        if not isinstance(enrichment, PrecomputedEnrichmentResult):
+            raise LlmDecisionError("enrichment must be a PrecomputedEnrichmentResult value")
+        if decision_contract is not None and not isinstance(decision_contract, DecisionContract):
+            raise LlmDecisionError("decision_contract must be a DecisionContract value")
+        full_contract = experiment_input.decision_contract
+        if decision_contract is None:
+            decision_contract = full_contract
+        elif full_contract is None or decision_contract != full_contract.select_questions(
+            tuple(item.question_id for item in decision_contract.questions)
+        ):
+            raise LlmDecisionError("decision_contract must be a projection of the shared contract")
+        if system_instruction is not None and (
+            not isinstance(system_instruction, str) or not system_instruction.strip()
+        ):
+            raise LlmDecisionError("system_instruction must be a non-empty string")
         model_reference = experiment_input.spec.configuration.llm_model
         if model_reference is None:
             raise LlmDecisionError("API+LLM configuration requires llm_model")
+        if not isinstance(call_id, str) or not call_id.strip():
+            raise LlmDecisionError("call_id must be a non-empty string")
         case = deepcopy(experiment_input.scenario.case)
-        steps = self.enrichment_planner.plan(case)
-        enrichment = run_precomputed_enrichment(
-            experiment_input, steps, investigation_layers=self.investigation_layers
-        )
         state = {
             "case": to_dict(case),
             "enrichment": {
@@ -95,11 +136,11 @@ class ApiLlmDecisionComponent:
         }
         if experiment_input.sop_bundle is not None:
             state["sop"] = to_dict(experiment_input.sop_bundle)
-        if experiment_input.decision_contract is not None:
-            state["decision_contract"] = experiment_input.decision_contract.as_input()
+        if decision_contract is not None:
+            state["decision_contract"] = decision_contract.as_input()
         request = ModelRequest(
             run_id=experiment_input.spec.run_id,
-            call_id="api-llm-decision",
+            call_id=call_id,
             provider=model_reference.provider,
             model=model_reference.model,
             input=state,
@@ -107,8 +148,8 @@ class ApiLlmDecisionComponent:
                 experiment_input.spec.started_at,
                 enrichment.completion_offset_ms,
             ),
-            system_instruction=self.system_instruction,
-            response_schema=decision_response_schema(experiment_input.decision_contract),
+            system_instruction=system_instruction or self.system_instruction,
+            response_schema=decision_response_schema(decision_contract),
             tools=(),
         )
         call = record_provider_call(
@@ -134,9 +175,9 @@ class ApiLlmDecisionComponent:
                     response.normalized_output,
                     experiment_input.spec.run_id,
                     response,
-                    experiment_input.scenario,
+                    case,
                     enrichment.attempts,
-                    contract=experiment_input.decision_contract,
+                    contract=decision_contract,
                 )
             except SchemaError as error:
                 failure = RunFailure(

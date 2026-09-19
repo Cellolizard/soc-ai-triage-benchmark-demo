@@ -70,6 +70,28 @@ class DecisionContract:
         """Return an isolated description without scenario answers or evidence."""
         return to_dict(self)
 
+    def select_questions(self, question_ids: tuple[str, ...]) -> DecisionContract:
+        """Return a contract projection containing only the selected questions."""
+        try:
+            selected_ids = tuple(question_ids)
+        except TypeError as error:
+            raise DecisionContractError("question_ids must be iterable") from error
+        available = {question.question_id for question in self.questions}
+        if not selected_ids or any(
+            not isinstance(question_id, str) or question_id not in available
+            for question_id in selected_ids
+        ):
+            raise DecisionContractError("question_ids must select available contract questions")
+        if len(selected_ids) != len(set(selected_ids)):
+            raise DecisionContractError("question_ids must not contain duplicates")
+        selected = set(selected_ids)
+        return DecisionContract(
+            self.contract_id,
+            self.version,
+            self.instructions,
+            tuple(question for question in self.questions if question.question_id in selected),
+        )
+
     def judgments_schema(self) -> dict[str, Any]:
         """Describe judgment output; runtime validation binds answers to questions."""
         return {
