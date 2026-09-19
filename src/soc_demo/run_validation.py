@@ -29,6 +29,7 @@ from .approvals import (
 )
 from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness
 from .action_gates.approval_release import evaluate_a3_release
+from .action_gates.endpoint_isolation_release import evaluate_endpoint_isolation_release
 from .approval_simulation import (
     ApprovalResponseScript,
     ApprovalSimulationPlan,
@@ -154,6 +155,10 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
         _record(ResolvedSopBundle, inputs["sop_bundle"])
         if has_endpoint_gate and inputs.get("sop_bundle") is not None else None
     )
+    if approval_simulation is not None and approval_simulation.release_decision is not None:
+        _validate_approval_release(
+            approval_simulation, triage_run, case, sop_bundle,
+        )
     _validate_action_gate_evidence(run, case, sop_bundle)
     expected_task_stage_ids = set(approval_stage_ids)
     if investigation is not None:
@@ -241,17 +246,6 @@ def _validate_approval_simulation(
     if schema_version == 5:
         if authority_class != "A3":
             raise SchemaError("saved A2 releases require a supported release policy")
-        expected_release = evaluate_a3_release(
-            run.run_id,
-            gate,
-            simulation.plan.policy,
-            simulation.plan.owner_bindings,
-            replayed.approval_records,
-            simulation.as_of,
-            simulation.plan.action_script,
-        )
-        if simulation.release_decision != expected_release:
-            raise SchemaError("saved A3 release does not match its approvals and action fixture")
     elif simulation.release_decision is not None:
         raise SchemaError("A3 release decisions require snapshot schema version 5")
 
@@ -316,6 +310,41 @@ def _validate_approval_simulation(
     if run.ended_at != expected_ended_at:
         raise SchemaError("approval completion does not match the recorded run duration")
     return tuple(span.stage_id for span in task_spans)
+
+
+def _validate_approval_release(simulation, run, case, sop_bundle):
+    """Reconcile a saved release against its gate, evidence, and approval records."""
+    gate, = (
+        item for item in run.action_gate_decisions
+        if item.gate_id == simulation.gate_id
+    )
+    if gate.proposal.action_name == "isolate_endpoint":
+        decision, = run.decisions
+        expected = evaluate_endpoint_isolation_release(
+            run.run_id,
+            gate,
+            simulation.plan.policy,
+            simulation.plan.owner_bindings,
+            simulation.result.approval_records,
+            simulation.as_of,
+            simulation.plan.action_script,
+            case,
+            decision,
+            run.enrichment_attempts,
+            sop_bundle,
+        )
+    else:
+        expected = evaluate_a3_release(
+            run.run_id,
+            gate,
+            simulation.plan.policy,
+            simulation.plan.owner_bindings,
+            simulation.result.approval_records,
+            simulation.as_of,
+            simulation.plan.action_script,
+        )
+    if simulation.release_decision != expected:
+        raise SchemaError("saved release does not match its gate and approval evidence")
 
 
 def _unknown_provider_charges(triage, settings):
