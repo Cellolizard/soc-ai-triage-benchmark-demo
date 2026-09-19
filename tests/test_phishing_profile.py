@@ -406,6 +406,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
     def test_schema_one_profiles_remain_loadable_without_approval_simulation(self):
         document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
         document["schema_version"] = 1
+        document.pop("scenario_family")
         del document["approval_simulation_scripts"]
         del document["decision_routing"]
 
@@ -421,6 +422,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
     def test_schema_two_profiles_derive_task_routes_for_model_arms(self):
         document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
         document["schema_version"] = 2
+        document.pop("scenario_family")
         del document["decision_routing"]
 
         with tempfile.NamedTemporaryFile(

@@ -58,6 +58,12 @@ class CorpusExperimentProfileTest(unittest.TestCase):
 
 class _Assembly:
     live_provider_clients = None
+    max_mcp_tool_calls = 4
+
+    def with_live_provider_clients(self, clients):
+        assembly = _Assembly()
+        assembly.live_provider_clients = clients
+        return assembly
 
     def run(self, entries, factories):
         self.entries = tuple(entries)

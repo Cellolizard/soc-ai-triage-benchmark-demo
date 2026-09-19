@@ -95,6 +95,14 @@ class PhishingCorpusAssembly:
             raise WorkflowError("approval_simulations must map scenario IDs to plans")
         object.__setattr__(self, "approval_simulations", approval_simulations)
 
+    def with_live_provider_clients(
+        self, clients: LiveProviderClients,
+    ) -> PhishingCorpusAssembly:
+        """Return an assembly configured with the supplied live clients."""
+        if not isinstance(clients, LiveProviderClients):
+            raise WorkflowError("clients must be a LiveProviderClients value")
+        return replace(self, live_provider_clients=clients)
+
     def run(
         self,
         entries: Iterable[ScenarioCorpusEntry],

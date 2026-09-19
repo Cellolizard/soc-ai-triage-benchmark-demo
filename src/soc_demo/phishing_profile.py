@@ -78,10 +78,14 @@ def load_phishing_experiment_profile(
         required |= {"approval_simulation_scripts"}
     if schema_version >= 3:
         required |= {"decision_routing"}
+    if schema_version >= 5:
+        required |= {"scenario_family"}
     if set(document) != required:
         raise WorkflowError(f"phishing profile fields do not match schema version {schema_version}")
-    if schema_version not in {1, 2, 3, 4}:
+    if schema_version not in {1, 2, 3, 4, 5}:
         raise WorkflowError("unsupported phishing profile schema version")
+    if schema_version >= 5 and document["scenario_family"] != ScenarioFamily.PHISHING.value:
+        raise WorkflowError("phishing profile scenario_family must be phishing")
 
     profile_id = _identifier(document["profile_id"], "profile_id")
     version = _identifier(document["version"], "version")

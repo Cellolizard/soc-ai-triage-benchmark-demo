@@ -69,6 +69,26 @@ class PhishingCorpusCliTest(unittest.TestCase):
                 snapshot = store.get(llm_summary.run_id)
                 self.assertTrue(snapshot.to_dict()["investigation_config"]["mcp_tool_definitions"])
 
+    def test_generic_corpus_command_dispatches_the_profile_family(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            output = io.StringIO()
+
+            with redirect_stdout(output):
+                result = main([
+                    "corpus",
+                    "--profile", str(PROFILE_PATH),
+                    "--database", str(database),
+                    "--scenario", "frontier-phishing-malware-001",
+                    "--arm", ExperimentArm.API_ONLY.value,
+                ])
+
+            report = json.loads(output.getvalue())
+            self.assertEqual(result, 0)
+            self.assertEqual(report["scenario_family"], "phishing")
+            self.assertEqual(report["run_count"], 1)
+            self.assertEqual(report["comparison_status"], "waiting_for_all_arms")
+
     def test_live_mode_requires_explicit_scope_and_confirmation_before_client_setup(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"

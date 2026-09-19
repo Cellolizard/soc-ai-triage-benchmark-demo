@@ -1,5 +1,6 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
+  "scenario_family": "phishing",
   "profile_id": "frontier-bank-phishing-mock",
   "version": "3",
   "run_group": "frontier-phishing-mock-v3",

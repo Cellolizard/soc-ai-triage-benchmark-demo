@@ -1,0 +1,61 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from soc_demo.domain import ScenarioFamily
+from soc_demo.errors import WorkflowError
+from soc_demo.phishing_profile import load_phishing_experiment_profile
+
+
+ROOT = Path(__file__).parents[1]
+PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v3.json"
+LEGACY_PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v2.json"
+
+
+class ScenarioProfileDispatchTest(unittest.TestCase):
+    def test_dispatches_an_explicit_family_profile(self) -> None:
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        profile = load_corpus_profile(PROFILE_PATH)
+
+        self.assertIs(profile.family, ScenarioFamily.PHISHING)
+        self.assertEqual(profile.profile_id, "frontier-bank-phishing-mock")
+
+    def test_legacy_profile_without_a_family_remains_phishing(self) -> None:
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        profile = load_corpus_profile(LEGACY_PROFILE_PATH)
+        legacy = load_phishing_experiment_profile(LEGACY_PROFILE_PATH)
+
+        self.assertIs(profile.family, ScenarioFamily.PHISHING)
+        self.assertEqual(profile.profile_id, legacy.profile_id)
+
+    def test_known_family_without_a_registered_loader_fails_explicitly(self) -> None:
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "endpoint-profile.json"
+            path.write_text(json.dumps({
+                "schema_version": 5,
+                "scenario_family": ScenarioFamily.ENDPOINT_MALWARE.value,
+            }), encoding="utf-8")
+
+            with self.assertRaisesRegex(WorkflowError, "no loader.*endpoint_malware"):
+                load_corpus_profile(path)
+
+    def test_new_schema_requires_an_explicit_family(self) -> None:
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        document.pop("scenario_family")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "missing-family.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+
+            with self.assertRaisesRegex(WorkflowError, "requires scenario_family"):
+                load_corpus_profile(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,7 +8,6 @@ import json
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
@@ -23,6 +22,7 @@ from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
 from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
+from .scenario_profiles import load_corpus_profile
 from .sqlite_runs import SqliteRunStore
 
 
@@ -50,32 +50,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Save the investigation to this SQLite file (default: report only)",
     )
     corpus = commands.add_parser(
-        "phishing-corpus", help="Run selected phishing cases through all five mock arms",
+        "corpus", help="Run a scenario-family profile through the five experiment arms",
     )
-    corpus.add_argument(
-        "--profile", type=Path,
-        default=Path("profiles/frontier-bank/phishing-mock-v3.json"),
+    _add_corpus_arguments(corpus)
+    phishing_corpus = commands.add_parser(
+        "phishing-corpus", help="Run a phishing profile through the five experiment arms",
     )
-    corpus.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
-    corpus.add_argument("--mode", choices=(RunMode.MOCK.value, RunMode.LIVE.value),
-                        default=RunMode.MOCK.value)
-    corpus.add_argument(
-        "--scenario", action="append", dest="scenario_ids",
-        help="Scenario ID to run; repeat to select multiple cases (default: all)",
-    )
-    corpus.add_argument(
-        "--arm", action="append", choices=tuple(arm.value for arm in ExperimentArm),
-        help="Experiment arm to run; repeat to select multiple arms (default: all)",
-    )
-    corpus.add_argument("--run-group", help="Run group for this saved experiment")
-    corpus.add_argument(
-        "--max-provider-calls", type=int,
-        help="Required live-run request budget; set it to the reported upper bound",
-    )
-    corpus.add_argument(
-        "--confirm-live-provider-calls", action="store_true",
-        help="Allow direct Gemini or TypeSafe requests for the selected live arms",
-    )
+    _add_corpus_arguments(phishing_corpus)
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     dashboard.add_argument("--port", type=int, default=8501)
@@ -98,8 +79,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report.update(saved=True, database=str(args.database),
                               snapshot_hash=snapshot.content_hash)
             exit_code = int(run.triage_result.failure is not None)
-        elif args.command == "phishing-corpus":
-            profile = load_phishing_experiment_profile(args.profile)
+        elif args.command in {"corpus", "phishing-corpus"}:
+            profile = (
+                load_corpus_profile(args.profile)
+                if args.command == "corpus"
+                else load_phishing_experiment_profile(args.profile)
+            )
             mode = RunMode(args.mode)
             selected_arms = tuple(
                 ExperimentArm(value) for value in args.arm
@@ -150,12 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 live_clients = create_live_provider_clients(
                     selected_arms, args.max_provider_calls,
                 )
-                profile = replace(
-                    profile,
-                    assembly=replace(
-                        profile.assembly, live_provider_clients=live_clients,
-                    ),
-                )
+                profile = profile.with_live_provider_clients(live_clients)
             elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
                 parser.error("live-provider flags require --mode live")
             runs = profile.run(
@@ -199,6 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = {
                 "profile_id": profile.profile_id,
                 "profile_version": profile.version,
+                "scenario_family": profile.family.value,
                 "mode": mode.value,
                 "run_group": args.run_group or next(
                     iter(profile.factories.values())
@@ -258,6 +239,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     json.dump(report, sys.stdout, indent=2, sort_keys=True, allow_nan=False)
     sys.stdout.write("\n")
     return exit_code
+
+
+def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--profile", type=Path,
+        default=Path("profiles/frontier-bank/phishing-mock-v3.json"),
+    )
+    parser.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
+    parser.add_argument(
+        "--mode", choices=(RunMode.MOCK.value, RunMode.LIVE.value),
+        default=RunMode.MOCK.value,
+    )
+    parser.add_argument(
+        "--scenario", action="append", dest="scenario_ids",
+        help="Scenario ID to run; repeat to select multiple cases (default: all)",
+    )
+    parser.add_argument(
+        "--arm", action="append", choices=tuple(arm.value for arm in ExperimentArm),
+        help="Experiment arm to run; repeat to select multiple arms (default: all)",
+    )
+    parser.add_argument("--run-group", help="Run group for this saved experiment")
+    parser.add_argument(
+        "--max-provider-calls", type=int,
+        help="Required live-run request budget; set it to the reported upper bound",
+    )
+    parser.add_argument(
+        "--confirm-live-provider-calls", action="store_true",
+        help="Allow direct Gemini or TypeSafe requests for the selected live arms",
+    )
 
 
 def _launch_dashboard(database: Path, port: int) -> int:

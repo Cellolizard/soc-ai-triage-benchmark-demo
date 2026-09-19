@@ -19,6 +19,12 @@ class CorpusAssembly(Protocol):
     """Execute shared run factories using family-specific decision behavior."""
 
     live_provider_clients: LiveProviderClients | None
+    max_mcp_tool_calls: int
+
+    def with_live_provider_clients(
+        self, clients: LiveProviderClients,
+    ) -> CorpusAssembly:
+        """Return an assembly configured with the supplied live clients."""
 
     def run(
         self,
@@ -50,8 +56,11 @@ class CorpusExperimentProfile:
             raise WorkflowError("a corpus profile must contain one scenario family")
         if not isinstance(self.factories, Mapping) or set(self.factories) != set(ExperimentArm):
             raise WorkflowError("factories must define every experiment arm")
-        if not callable(getattr(self.assembly, "run", None)) or not hasattr(
-            self.assembly, "live_provider_clients"
+        if (
+            not callable(getattr(self.assembly, "run", None))
+            or not callable(getattr(self.assembly, "with_live_provider_clients", None))
+            or type(getattr(self.assembly, "max_mcp_tool_calls", None)) is not int
+            or self.assembly.max_mcp_tool_calls < 1
         ):
             raise WorkflowError("assembly must implement the corpus assembly interface")
         object.__setattr__(self, "entries", entries)
@@ -161,6 +170,15 @@ class CorpusExperimentProfile:
                 configuration=configuration,
             )
         return self.assembly.run(selected, factories)
+
+    def with_live_provider_clients(
+        self, clients: LiveProviderClients,
+    ) -> CorpusExperimentProfile:
+        """Return a profile using budgeted clients for one live invocation."""
+        if not isinstance(clients, LiveProviderClients):
+            raise WorkflowError("clients must be a LiveProviderClients value")
+        assembly = self.assembly.with_live_provider_clients(clients)
+        return replace(self, assembly=assembly)
 
 
 def _identifier(value: str, name: str) -> None:
