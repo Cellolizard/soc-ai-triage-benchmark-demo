@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from threading import Lock
 from typing import Any
 
+from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
 from .domain import ExperimentArm, ModelReference
 from .errors import WorkflowError
 from .experiment import ExperimentInput
@@ -25,14 +26,6 @@ from .typesafe import (
     TypeSafeSystemOneClient,
 )
 from .typesafe_decision import TypeSafeCostModel
-
-
-_LLM_ARMS = frozenset({
-    ExperimentArm.LLM_ONLY,
-    ExperimentArm.API_LLM,
-    ExperimentArm.API_LLM_TYPESAFE,
-})
-_TYPESAFE_ARMS = frozenset({ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE})
 
 
 class ProviderCallBudgetExceeded(WorkflowError):
@@ -183,8 +176,8 @@ class LiveProviderClients:
         selected = tuple(arms)
         if any(not isinstance(arm, ExperimentArm) for arm in selected):
             raise WorkflowError("arms must contain ExperimentArm values")
-        needs_llm = bool(_LLM_ARMS.intersection(selected))
-        needs_typesafe = bool(_TYPESAFE_ARMS.intersection(selected))
+        needs_llm = bool(LLM_ARMS.intersection(selected))
+        needs_typesafe = bool(TYPESAFE_ARMS.intersection(selected))
         return (
             (not needs_llm or self.gemini_config is not None
              or self.model_client_override is not None)
@@ -228,22 +221,22 @@ def create_live_provider_clients(
         raise WorkflowError("arms must not contain duplicates")
     values = os.environ if environ is None else environ
     gemini_config = (
-        GeminiClientConfig.from_env(values) if _LLM_ARMS.intersection(selected) else None
+        GeminiClientConfig.from_env(values) if LLM_ARMS.intersection(selected) else None
     )
     typesafe_config = (
-        TypeSafeClientConfig.from_env(values) if _TYPESAFE_ARMS.intersection(selected) else None
+        TypeSafeClientConfig.from_env(values) if TYPESAFE_ARMS.intersection(selected) else None
     )
     llm_cost_model = (
         LlmCostModel(
             _optional_rate(values, "GEMINI_INPUT_COST_PER_1K_USD"),
             _optional_rate(values, "GEMINI_OUTPUT_COST_PER_1K_USD"),
-        ) if _LLM_ARMS.intersection(selected) else LlmCostModel()
+        ) if LLM_ARMS.intersection(selected) else LlmCostModel()
     )
     typesafe_cost_model = (
         TypeSafeCostModel(
             _optional_rate(values, "TYPESAFE_INPUT_COST_PER_1K_USD"),
             _optional_rate(values, "TYPESAFE_OUTPUT_COST_PER_1K_USD"),
-        ) if _TYPESAFE_ARMS.intersection(selected) else TypeSafeCostModel()
+        ) if TYPESAFE_ARMS.intersection(selected) else TypeSafeCostModel()
     )
     return LiveProviderClients(
         ProviderCallBudget(maximum_provider_calls),

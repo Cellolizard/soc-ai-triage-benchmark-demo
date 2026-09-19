@@ -5,13 +5,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
 from .comparison_records import ComparisonError, ComparisonPair
 from .domain import ExperimentArm, ModelReference, SchemaError
 from .run_records import RunSnapshot
 
 
-_LLM_ARMS = {ExperimentArm.LLM_ONLY, ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}
-_TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
 _SHARED_SPEC_FIELDS = (
     "scenario_ref", "sop_bundle_ref", "workflow_version", "policy_version",
     "cache_latency_ms", "cache_seed", "analyst_cost_model",
@@ -114,8 +113,8 @@ def validate_pairs(
                         raise ComparisonError(f"{label} must match within each pair")
             controls = current_controls
 
-            for name, required_arms in (("llm_model", _LLM_ARMS),
-                                        ("typesafe_model", _TYPESAFE_ARMS)):
+            for name, required_arms in (("llm_model", LLM_ARMS),
+                                        ("typesafe_model", TYPESAFE_ARMS)):
                 model = _required(configuration, name, f"configuration.{name}")
                 if arm in required_arms and model is None:
                     raise ComparisonError(f"configuration.{name} is required for this arm")
