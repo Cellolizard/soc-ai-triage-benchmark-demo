@@ -10,6 +10,7 @@ from pathlib import Path
 from soc_demo.approval_profile import load_approval_simulation_plans
 from soc_demo.corpus_configuration import CorpusRunFactory
 from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, TypeSafePlacement, to_dict
+from soc_demo.decision_contracts import DecisionContract, DecisionQuestion
 from soc_demo.decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from soc_demo.experiment import ReviewStep, ScriptedResolution
 from soc_demo.errors import WorkflowError
@@ -21,8 +22,8 @@ from soc_demo.models import (
 )
 from soc_demo.phishing_corpus import PhishingCorpusAssembly
 from soc_demo.phishing_decision import phishing_decision_contract
-from soc_demo.phishing_mock_scripts import (
-    PhishingMockClientFactory, PhishingMockScripts, load_phishing_mock_scripts,
+from soc_demo.scenario_mock_scripts import (
+    ScenarioMockClientFactory, ScenarioMockScripts, load_scenario_mock_scripts,
 )
 from soc_demo.scenario_corpus import load_scenario_corpus
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
@@ -183,26 +184,65 @@ class ConservativeTypeSafe:
 
 
 class PhishingCorpusAssemblyTest(unittest.TestCase):
+    def test_mock_scripts_validate_against_the_selected_family_contract(self):
+        contract = DecisionContract(
+            "endpoint-malware-mock-v1",
+            "1",
+            "Assess payload execution and host scope.",
+            (
+                DecisionQuestion(
+                    "execution", "Did the payload execute?",
+                    {"yes": "Execution is established.", "unknown": "Execution is unknown."},
+                    "unknown",
+                ),
+                DecisionQuestion(
+                    "host_scope", "What host is affected?",
+                    {"ordinary": "An ordinary workstation.", "unknown": "Scope is unknown."},
+                    "unknown",
+                ),
+            ),
+        )
+        scripts = {
+            "frontier-endpoint-malware-001": {
+                "tools": [{"name": mcp_tools()[0].name, "target": "host-001"}],
+                "llm_only": {"execution": {"value": "yes"}},
+                "routed": {
+                    "llm": {"execution": {"value": "yes"}},
+                    "typesafe": {"host_scope": {"value": "ordinary"}},
+                },
+            },
+        }
+
+        selected = ScenarioMockScripts("endpoint-mock-v1", scripts, contract)
+
+        self.assertEqual(tuple(selected), ("frontier-endpoint-malware-001",))
+        invalid = deepcopy(scripts)
+        invalid["frontier-endpoint-malware-001"]["llm_only"]["execution"]["value"] = (
+            "malicious"
+        )
+        with self.assertRaisesRegex(WorkflowError, "invalid answer"):
+            ScenarioMockScripts("invalid-endpoint-mock-v1", invalid, contract)
+
     def test_mock_hybrid_answer_requires_a_permitted_contract_choice(self):
         scenario_id = "frontier-phishing-cloud-privileged-001"
-        scripts = load_phishing_mock_scripts(
+        scripts = load_scenario_mock_scripts(
             ROOT / "mock_scripts/frontier-bank/phishing-v3.json"
         )
         cases = deepcopy(dict(scripts.cases))
         del cases[scenario_id]["routed"]["llm"]["message_assessment"]["value"]
 
         with self.assertRaisesRegex(WorkflowError, "invalid routed answer"):
-            PhishingMockScripts("invalid-hybrid-v1", cases)
+            ScenarioMockScripts("invalid-hybrid-v1", cases)
 
     def test_mock_mcp_selection_rejects_a_target_absent_from_case_observables(self):
         entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries[0]
-        scripts = PhishingMockScripts("unobservable-test-v1", {
+        scripts = ScenarioMockScripts("unobservable-test-v1", {
             entry.scenario.scenario_id: {
                 "tools": [{"name": "lookup_payment_context", "target": "hidden-payment-id"}],
                 "llm_only": {}, "routed": {"llm": {}, "typesafe": {}},
             },
         })
-        clients = PhishingMockClientFactory(
+        clients = ScenarioMockClientFactory(
             scripts, model_latency_ms=5, typesafe_latency_ms=5,
             model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
         )
@@ -214,10 +254,10 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
         entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").select(
             scenario_ids=("frontier-phishing-bec-pending-001",)
         )[0]
-        scripts = load_phishing_mock_scripts(
+        scripts = load_scenario_mock_scripts(
             ROOT / "mock_scripts/frontier-bank/phishing-v3.json"
         )
-        clients = PhishingMockClientFactory(
+        clients = ScenarioMockClientFactory(
             scripts, model_latency_ms=5, typesafe_latency_ms=5,
             model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
         )
@@ -242,11 +282,11 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
             ROOT / "sops/frontier-bank/requirements.json"
         ),))
         entries = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries
-        scripts = load_phishing_mock_scripts(
+        scripts = load_scenario_mock_scripts(
             ROOT / "mock_scripts/frontier-bank/phishing-v3.json"
         )
         self.assertEqual(set(scripts), {entry.scenario.scenario_id for entry in entries})
-        clients = PhishingMockClientFactory(
+        clients = ScenarioMockClientFactory(
             scripts, model_latency_ms=5, typesafe_latency_ms=5,
             model_usage=ModelUsage(100, 20), typesafe_usage=TypeSafeUsage(50, 10),
         )

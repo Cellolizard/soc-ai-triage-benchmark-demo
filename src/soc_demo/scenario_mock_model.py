@@ -1,4 +1,4 @@
-"""Replay authored phishing model decisions against released case evidence."""
+"""Replay authored model decisions against released case evidence."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from .decision_contracts import DecisionContract
 from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import Case, ExperimentArm
 from .llm_decision import timestamp_at
@@ -21,7 +22,7 @@ from .phishing_decision import phishing_decision_contract
 
 
 @dataclass(slots=True)
-class PhishingMockModelClient:
+class ScenarioMockModelClient:
     """Replay authored decisions and case-observable MCP selections."""
 
     script: Mapping[str, Any]
@@ -30,6 +31,9 @@ class PhishingMockModelClient:
     version: str
     latency_ms: int
     usage: ModelUsage
+    decision_contract: DecisionContract = field(
+        default_factory=phishing_decision_contract, repr=False,
+    )
     calls: list[ModelRequest] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
@@ -39,6 +43,8 @@ class PhishingMockModelClient:
             raise ModelError("mock model requires an LLM arm")
         if not isinstance(self.case, Case):
             raise ModelError("mock model requires a Case")
+        if not isinstance(self.decision_contract, DecisionContract):
+            raise ModelError("mock model requires a DecisionContract")
         observable = {item.normalized_value for item in self.case.entities}
         observable.update(item.target for item in DefaultEnrichmentPlanner().plan(self.case))
         for event in self.case.events:
@@ -94,7 +100,7 @@ class PhishingMockModelClient:
                 raise ModelError("routed LLM assessment requires shared enrichment")
             evidence = tuple(enrichment.values())
         judgments = []
-        contract = phishing_decision_contract()
+        contract = self.decision_contract
         contract_input = request.input.get("decision_contract")
         if isinstance(contract_input, Mapping):
             questions = contract_input.get("questions")

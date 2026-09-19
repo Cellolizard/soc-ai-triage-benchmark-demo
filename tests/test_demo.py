@@ -174,7 +174,7 @@ class DemoTest(unittest.TestCase):
         error = StringIO()
         with (
             patch(
-                "soc_demo.phishing_mock_model.PhishingMockModelClient.generate",
+                "soc_demo.scenario_mock_model.ScenarioMockModelClient.generate",
                 side_effect=ModelError("Synthetic provider failure"),
             ),
             redirect_stderr(error),
@@ -197,7 +197,7 @@ class DemoTest(unittest.TestCase):
         output = StringIO()
         with (
             patch(
-                "soc_demo.phishing_mock_model.PhishingMockModelClient.generate",
+                "soc_demo.scenario_mock_model.ScenarioMockModelClient.generate",
                 side_effect=ModelError("Synthetic provider failure"),
             ),
             redirect_stdout(output),

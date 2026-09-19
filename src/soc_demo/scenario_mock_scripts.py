@@ -1,38 +1,43 @@
-"""Load explicit phishing mock responses without consulting expert labels."""
+"""Provide scripted model and TypeSafe clients for scenario experiments."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .decision_contracts import DecisionContract
 from .errors import WorkflowError
 from .experiment import ExperimentInput
 from .lookup_catalog import mcp_tools
 from .models import ModelUsage
 from .phishing_decision import phishing_decision_contract
-from .phishing_mock_model import PhishingMockModelClient
-from .phishing_mock_typesafe import PhishingMockTypeSafeClient
+from .scenario_mock_model import ScenarioMockModelClient
+from .scenario_mock_typesafe import ScenarioMockTypeSafeClient
 from .typesafe import TypeSafeUsage
 
 
 @dataclass(frozen=True, slots=True)
-class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
+class ScenarioMockScripts(Mapping[str, Mapping[str, Any]]):
     """Hold case-specific mock decisions independently of scenario ground truth."""
 
     version: str
     cases: Mapping[str, Mapping[str, Any]]
+    decision_contract: DecisionContract | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.version, str) or not self.version.strip():
             raise WorkflowError("mock script version must be a non-empty string")
         if not isinstance(self.cases, Mapping) or not self.cases:
             raise WorkflowError("mock scripts must define cases")
+        contract = self.decision_contract or phishing_decision_contract()
+        if not isinstance(contract, DecisionContract):
+            raise WorkflowError("decision_contract must be a DecisionContract value")
         copied = deepcopy(dict(self.cases))
-        questions = {item.question_id: item for item in phishing_decision_contract().questions}
+        questions = {item.question_id: item for item in contract.questions}
         tools = {item.name for item in mcp_tools()}
         for case_id, script in tuple(copied.items()):
             if not isinstance(case_id, str) or not case_id.strip():
@@ -120,6 +125,7 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                                 f"mock script {case_id} has invalid routed citations"
                             )
         object.__setattr__(self, "cases", copied)
+        object.__setattr__(self, "decision_contract", contract)
 
     def __getitem__(self, key: str) -> Mapping[str, Any]:
         return deepcopy(self.cases[key])
@@ -161,30 +167,34 @@ def _normalize_legacy_script(script, questions):
     }
 
 
-def load_phishing_mock_scripts(path: str | Path) -> PhishingMockScripts:
-    """Read versioned mock inputs from a file outside the scenario corpus."""
+def load_scenario_mock_scripts(
+    path: str | Path,
+    *,
+    decision_contract: DecisionContract | None = None,
+) -> ScenarioMockScripts:
+    """Read versioned mock inputs for scenarios in one family."""
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise WorkflowError("cannot load phishing mock scripts") from error
+        raise WorkflowError("cannot load scenario mock scripts") from error
     if not isinstance(payload, Mapping) or set(payload) != {"version", "cases"}:
-        raise WorkflowError("phishing mock script file must contain version and cases")
-    return PhishingMockScripts(payload["version"], payload["cases"])
+        raise WorkflowError("mock script file must contain version and cases")
+    return ScenarioMockScripts(payload["version"], payload["cases"], decision_contract)
 
 
 @dataclass(frozen=True, slots=True)
-class PhishingMockClientFactory:
+class ScenarioMockClientFactory:
     """Create per-run mock providers from explicit case scripts and usage controls."""
 
-    scripts: PhishingMockScripts
+    scripts: ScenarioMockScripts
     model_latency_ms: int
     typesafe_latency_ms: int
     model_usage: ModelUsage
     typesafe_usage: TypeSafeUsage
 
     def __post_init__(self) -> None:
-        if not isinstance(self.scripts, PhishingMockScripts):
-            raise WorkflowError("scripts must be PhishingMockScripts")
+        if not isinstance(self.scripts, ScenarioMockScripts):
+            raise WorkflowError("scripts must be ScenarioMockScripts")
         for name in ("model_latency_ms", "typesafe_latency_ms"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -194,19 +204,20 @@ class PhishingMockClientFactory:
         if not isinstance(self.typesafe_usage, TypeSafeUsage):
             raise WorkflowError("typesafe_usage must be TypeSafeUsage")
 
-    def model_for(self, experiment_input: ExperimentInput) -> PhishingMockModelClient:
+    def model_for(self, experiment_input: ExperimentInput) -> ScenarioMockModelClient:
         """Bind a model script to the case and arm, excluding expert labels."""
         scenario = experiment_input.scenario
-        return PhishingMockModelClient(
+        return ScenarioMockModelClient(
             self.scripts[scenario.scenario_id], scenario.case,
             experiment_input.spec.configuration.arm,
             self.scripts.version, self.model_latency_ms, self.model_usage,
+            decision_contract=self.scripts.decision_contract,
         )
 
-    def typesafe_for(self, experiment_input: ExperimentInput) -> PhishingMockTypeSafeClient:
+    def typesafe_for(self, experiment_input: ExperimentInput) -> ScenarioMockTypeSafeClient:
         """Bind TypeSafe answers to the case and configured placement."""
         scenario = experiment_input.scenario
-        return PhishingMockTypeSafeClient(
+        return ScenarioMockTypeSafeClient(
             self.scripts[scenario.scenario_id], scenario.case,
             experiment_input.spec.configuration.arm,
             self.scripts.version, self.typesafe_latency_ms, self.typesafe_usage,

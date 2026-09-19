@@ -1,4 +1,4 @@
-"""Replay authored phishing TypeSafe choices for primary and routed tasks."""
+"""Replay authored TypeSafe choices for primary and routed tasks."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .typesafe import (
 
 
 @dataclass(slots=True)
-class PhishingMockTypeSafeClient:
+class ScenarioMockTypeSafeClient:
     """Replay authored TypeSafe choices against the requested contract."""
 
     script: Mapping[str, Any]

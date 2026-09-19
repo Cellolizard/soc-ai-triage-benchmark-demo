@@ -37,7 +37,7 @@ from .experiment import (
 from .llm_decision import LlmCostModel
 from .phishing_corpus import PhishingCorpusAssembly
 from .phishing_decision import phishing_decision_contract
-from .phishing_mock_scripts import PhishingMockClientFactory, load_phishing_mock_scripts
+from .scenario_mock_scripts import ScenarioMockClientFactory, load_scenario_mock_scripts
 from .phishing_response import PHISHING_RESPONSE_PLANNER_VERSION
 from .models import ModelUsage
 from .scenario_corpus import load_scenario_corpus
@@ -114,7 +114,10 @@ def load_phishing_experiment_profile(
     entries = load_scenario_corpus(resolve_path("scenario_directory"), sop_catalog=catalog).entries
     if any(entry.scenario.family is not ScenarioFamily.PHISHING for entry in entries):
         raise WorkflowError("phishing profile scenario_directory must contain only phishing cases")
-    scripts = load_phishing_mock_scripts(resolve_path("mock_scripts"))
+    contract = phishing_decision_contract()
+    scripts = load_scenario_mock_scripts(
+        resolve_path("mock_scripts"), decision_contract=contract,
+    )
     scenario_ids = {entry.scenario.scenario_id for entry in entries}
     if set(scripts) != scenario_ids:
         raise WorkflowError("mock scripts must define exactly the profile scenarios")
@@ -124,7 +127,6 @@ def load_phishing_experiment_profile(
     )
     if not set(approval_simulations).issubset(scenario_ids):
         raise WorkflowError("approval simulation scripts reference an unknown scenario")
-    contract = phishing_decision_contract()
     if schema_version >= 4:
         routing_documents = document["decision_routing"]
         expected_arms = {
@@ -154,7 +156,7 @@ def load_phishing_experiment_profile(
     policy_latency_ms = _nonnegative_integer(
         document["policy_latency_ms"], "policy_latency_ms",
     )
-    client_factory = PhishingMockClientFactory(
+    client_factory = ScenarioMockClientFactory(
         scripts,
         calls["model_latency_ms"],
         calls["typesafe_latency_ms"],
