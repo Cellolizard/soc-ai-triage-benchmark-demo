@@ -22,7 +22,6 @@ from .experiment import (
     DecisionPostprocessingResult,
     ReviewSpec,
 )
-from .phishing_sop_check import PHISHING_SOP_CHECK_REVIEW_ID
 
 
 PHISHING_RESPONSE_PLANNER_VERSION = "phishing-response-planner-v1"
@@ -90,12 +89,7 @@ class PhishingResponsePlanner:
         retained = tuple(
             item for item in action_proposals if item.proposal_id not in removed_ids
         )
-        held_by_sop_check = any(
-            review.review_id == PHISHING_SOP_CHECK_REVIEW_ID for review in review_specs
-        )
-        generated = () if held_by_sop_check else self._plan_quarantine(
-            decision, case, enrichment_attempts,
-        )
+        generated = self._plan_quarantine(decision, case, enrichment_attempts)
         proposals = retained + generated
         proposal_ids = tuple(item.proposal_id for item in proposals)
         reviews = _retain_reviews(review_specs, removed_ids)

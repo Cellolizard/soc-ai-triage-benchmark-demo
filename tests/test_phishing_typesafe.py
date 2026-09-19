@@ -102,6 +102,35 @@ class PhishingTypeSafeAssessmentTest(unittest.TestCase):
         self.assertIn("message-1", review.reason)
         self.assertIn(EvidenceRef("event", message.event_id), review.evidence_refs)
 
+    def test_message_intent_review_stays_open_when_recipient_scope_is_ambiguous(self):
+        scenario = make_scenario()
+        messages = tuple(Event(
+            event_id=f"event-message-received-{index}",
+            source_namespace="google-workspace-lab",
+            event_type="message_received",
+            occurred_at=TIMESTAMP,
+            payload={"message_id": "message-1", "recipient": recipient},
+        ) for index, recipient in enumerate((
+            "analyst@frontier.example", "shared@frontier.example",
+        )))
+        alert, = scenario.case.alerts
+        case = replace(
+            scenario.case,
+            alerts=(replace(alert, event_ids=(*alert.event_ids,
+                                               *(item.event_id for item in messages))),),
+            events=(*scenario.case.events, *messages),
+        )
+
+        result = self.policy.evaluate(TypeSafePolicyContext(
+            case=case,
+            evidence_by_step={},
+            response=make_response({"message_assessment": "undetermined"}),
+        ))
+
+        review, = result.review_specs
+        self.assertIsNone(review.assessment_question_id)
+        self.assertEqual(review.permitted_responses, ("continue_investigation", "escalate"))
+
     def test_unresolved_findings_request_question_specific_tier_2_review(self):
         result = self.evaluate(make_response({
             "credential_exposure": "suspected",

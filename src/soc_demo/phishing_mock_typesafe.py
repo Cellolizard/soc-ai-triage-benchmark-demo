@@ -1,4 +1,4 @@
-"""Replay authored phishing TypeSafe choices for primary and SOP-check stages."""
+"""Replay authored phishing TypeSafe choices for primary and routed tasks."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class PhishingMockTypeSafeClient:
     calls: list[TypeSafeRequest] = field(default_factory=list, init=False)
 
     def evaluate(self, request: TypeSafeRequest) -> TypeSafeResponse:
-        """Return primary assessment choices or the scripted SOP check."""
+        """Return the choices assigned to this TypeSafe task."""
         if not isinstance(request, TypeSafeRequest):
             raise TypeSafeError("request must be TypeSafeRequest")
         if not isinstance(request.state, Mapping) or (
@@ -73,14 +73,20 @@ class PhishingMockTypeSafeClient:
                     choice, {key: float(key == choice) for key in question.choices}, 1,
                 )
         elif self.arm is ExperimentArm.API_LLM_TYPESAFE:
-            if request.call_id != "typesafe-sop-check" or "candidate" not in request.state:
-                raise TypeSafeError("mock SOP check requires the candidate")
-            choice = self.script["sop_check"]
-            answers = {"sop_adherence": ChoiceAnswer(
-                choice,
-                {key: float(key == choice) for key in ("supported", "unsupported", "unknown")},
-                1,
-            )}
+            if request.call_id != "routed-typesafe-assessment":
+                raise TypeSafeError("mock TypeSafe assessment requires its routed call ID")
+            findings = self.script["hybrid"]["typesafe"]
+            answers = {}
+            for question_id, question in request.questions.items():
+                finding = findings.get(question_id, {})
+                choice = finding.get("value", next(iter(question.criteria)))
+                if choice not in question.criteria:
+                    raise TypeSafeError("mock TypeSafe answer is outside the assigned choices")
+                answers[question_id] = ChoiceAnswer(
+                    choice,
+                    {key: float(key == choice) for key in question.criteria},
+                    1,
+                )
         else:
             raise TypeSafeError("mock TypeSafe client requires a TypeSafe arm")
         if set(answers) != set(request.questions):

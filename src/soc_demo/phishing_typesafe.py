@@ -9,7 +9,10 @@ from .decision_contracts import DecisionContract
 from .domain import AnalystTier, DecisionRecord, EntityType, EvidenceRef
 from .errors import WorkflowError
 from .experiment import PolicyResult, ReviewSpec, ReviewStep
-from .phishing_assessment import PHISHING_REVIEW_EVIDENCE, message_intent_scope
+from .phishing_assessment import (
+    PHISHING_REVIEW_EVIDENCE,
+    phishing_assessment_review,
+)
 from .phishing_decision import phishing_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
 from .typesafe_contract_policy import ContractTypeSafeAssessmentPolicy
@@ -82,53 +85,16 @@ class PhishingTypeSafeAssessmentPolicy:
                 "suspected",
             }
         )
-        review_specs = ()
-        if unresolved:
-            reason = "Tier 2 review: " + " ".join(
-                f"{judgment.question_id}: {PHISHING_REVIEW_EVIDENCE[judgment.question_id]} "
-                f"TypeSafe assessment: {judgment.value}."
-                for judgment in unresolved
-            )
-            message_scope = message_intent_scope(context.case.events)
-            assess_message = (
-                "message_assessment" in {item.question_id for item in unresolved}
-                and message_scope is not None
-            )
-            assessment_question_id = None
-            permitted_responses = ("continue_investigation", "escalate")
-            evidence_refs = ()
-            if assess_message:
-                message_id, = message_scope
-                reason = (
-                    f"Tier 2 must establish intent for message {message_id} from the reviewed "
-                    "case evidence and independent business context. This response resolves "
-                    "message intent only; other findings remain open. " + reason
-                )
-                message_question = next(
-                    question for question in self.contract.questions
-                    if question.question_id == "message_assessment"
-                )
-                permitted_responses = (
-                    *message_question.choices,
-                    *permitted_responses,
-                )
-                assessment_question_id = "message_assessment"
-                evidence_refs = tuple(dict.fromkeys((
-                    *(EvidenceRef("event", event.event_id) for event in context.case.events),
-                    *(
-                        EvidenceRef("enrichment", attempt.attempt_id)
-                        for attempt in context.evidence_by_step.values()
-                    ),
-                )))
-            review_specs = (ReviewSpec(
-                "phishing-assessment-review",
-                reason,
-                permitted_responses,
-                (self.review_step,),
-                requirement_refs=(self.review_requirement,),
-                evidence_refs=evidence_refs,
-                assessment_question_id=assessment_question_id,
-            ),)
+        review = phishing_assessment_review(
+            decision,
+            context.case,
+            tuple(context.evidence_by_step.values()),
+            self.contract,
+            self.review_step,
+            self.review_requirement,
+            decision.created_at,
+        )
+        review_specs = (review,) if review is not None else ()
         decision = replace(
             decision,
             abstained=bool(unresolved),

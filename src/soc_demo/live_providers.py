@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from threading import Lock
 from typing import Any
 
 from .domain import ExperimentArm, ModelReference
@@ -44,6 +45,7 @@ class ProviderCallBudget:
 
     maximum_calls: int
     calls: int = 0
+    _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.maximum_calls) is not int or self.maximum_calls < 0:
@@ -55,9 +57,10 @@ class ProviderCallBudget:
 
     def acquire(self) -> None:
         """Reserve one request or fail before a provider client is invoked."""
-        if self.calls >= self.maximum_calls:
-            raise ProviderCallBudgetExceeded("provider call budget is exhausted")
-        self.calls += 1
+        with self._lock:
+            if self.calls >= self.maximum_calls:
+                raise ProviderCallBudgetExceeded("provider call budget is exhausted")
+            self.calls += 1
 
 
 @dataclass(slots=True)

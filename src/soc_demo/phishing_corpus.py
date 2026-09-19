@@ -13,12 +13,12 @@ from .actions import (
     execution_input_from_triage,
 )
 from .api_llm import ApiLlmDecisionComponent
-from .api_llm_typesafe import ApiLlmTypeSafeDecisionComponent
 from .api_only import ApiOnlyDecisionComponent
 from .api_typesafe import ApiTypeSafeDecisionComponent
 from .approval_simulation import ApprovalSimulationPlan, record_pending_approval_simulation
 from .corpus_configuration import CorpusRunFactory
 from .default_enrichment import DefaultEnrichmentPlanner
+from .decision_routing import DecisionExecutor, TaskRoutingPlan
 from .domain import (
     AnalystTier,
     ActionGateOutcome,
@@ -42,7 +42,7 @@ from .phishing_assessment import PhishingAssessmentPolicy
 from .phishing_decision import phishing_decision_contract
 from .phishing_investigation import PhishingInvestigationPlanner
 from .phishing_response import PhishingResponsePlanner
-from .phishing_sop_check import PhishingSopCheckPolicy, PhishingSopCheckQuestions
+from .routed_hybrid import RoutedHybridDecisionComponent
 from .phishing_typesafe import PhishingTypeSafeAssessmentPolicy
 from .scenario_corpus import ScenarioCorpusEntry
 from .scenario_execution import CorpusExperimentRunner, CorpusRun
@@ -271,13 +271,38 @@ class PhishingCorpusAssembly:
         if arm is ExperimentArm.API_LLM:
             return llm
         if arm is ExperimentArm.API_LLM_TYPESAFE:
-            return ApiLlmTypeSafeDecisionComponent(
-                llm,
-                TypeSafeDecisionStage(
-                    typesafe_client_for(experiment_input), PhishingSopCheckQuestions(),
+            routing_value = experiment_input.spec.configuration.settings.get(
+                "decision_routing"
+            )
+            if not isinstance(routing_value, Mapping):
+                raise WorkflowError("routed hybrid requires a versioned decision_routing plan")
+            routing = TaskRoutingPlan.from_mapping(routing_value)
+            contract = experiment_input.decision_contract
+            if contract is None:
+                raise WorkflowError("routed hybrid requires a shared decision contract")
+            routing.validate_contract(contract)
+            routing.validate_executor_coverage(tuple(DecisionExecutor))
+            api_policy = PhishingAssessmentPolicy(
+                experiment_input.sop_bundle,
+                review_step=self.review_step,
+                payment_max_age_ms=self.payment_max_age_ms,
+                question_ids=routing.question_ids_for(DecisionExecutor.API_AUTOMATION),
+            )
+            typesafe_contract = contract.select_questions(
+                routing.question_ids_for(
+                    DecisionExecutor.TYPESAFE, include_comparisons=True,
+                )
+            )
+            return RoutedHybridDecisionComponent(
+                llm_component=llm,
+                typesafe_stage=TypeSafeDecisionStage(
+                    typesafe_client_for(experiment_input),
+                    ContractQuestionPlanner(typesafe_contract),
                     typesafe_cost_model,
                 ),
-                PhishingSopCheckPolicy(experiment_input.sop_bundle, self.review_step),
+                routing_plan=routing,
+                api_policy=api_policy,
+                policy_latency_ms=_configured_policy_latency(experiment_input),
             )
         raise WorkflowError("unsupported experiment arm")
 
@@ -353,5 +378,12 @@ def _require_typesafe_placement(configuration: RunConfiguration) -> None:
             and configuration.typesafe_placements != (TypeSafePlacement.PRIMARY_DECISION,)):
         raise WorkflowError("phishing API+TypeSafe requires PRIMARY_DECISION")
     if (configuration.arm is ExperimentArm.API_LLM_TYPESAFE
-            and configuration.typesafe_placements != (TypeSafePlacement.SOP_CHECK,)):
-        raise WorkflowError("phishing API+LLM+TypeSafe requires SOP_CHECK")
+            and configuration.typesafe_placements != (TypeSafePlacement.ROUTING,)):
+        raise WorkflowError("phishing API+LLM+TypeSafe requires ROUTING")
+
+
+def _configured_policy_latency(experiment_input: ExperimentInput) -> int:
+    value = experiment_input.spec.configuration.settings.get("policy_latency_ms", 0)
+    if type(value) is not int or value < 0:
+        raise WorkflowError("policy_latency_ms must be a non-negative integer")
+    return value

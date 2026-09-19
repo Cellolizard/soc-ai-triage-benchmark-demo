@@ -10,6 +10,7 @@ from pathlib import Path
 from soc_demo.approval_profile import load_approval_simulation_plans
 from soc_demo.corpus_configuration import CorpusRunFactory
 from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, TypeSafePlacement, to_dict
+from soc_demo.decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from soc_demo.experiment import ReviewStep, ScriptedResolution
 from soc_demo.errors import WorkflowError
 from soc_demo.llm_decision import LlmCostModel, timestamp_at
@@ -35,14 +36,31 @@ from fault_support import make_harness
 ROOT = Path(__file__).parents[1]
 LLM_ARMS = {ExperimentArm.LLM_ONLY, ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}
 TYPESAFE_ARMS = {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}
+ROUTING_PLAN = TaskRoutingPlan("test-routing-v1", (
+    DecisionTaskRoute("message_assessment", DecisionExecutor.LLM),
+    DecisionTaskRoute("credential_exposure", DecisionExecutor.API_AUTOMATION),
+    DecisionTaskRoute("application_access_exposure", DecisionExecutor.TYPESAFE),
+    DecisionTaskRoute("payload_execution", DecisionExecutor.API_AUTOMATION),
+    DecisionTaskRoute("financial_exposure", DecisionExecutor.API_AUTOMATION),
+    DecisionTaskRoute("instruction_verification", DecisionExecutor.API_AUTOMATION),
+    DecisionTaskRoute(
+        "privileged_access_exposure", DecisionExecutor.TYPESAFE,
+        (DecisionExecutor.LLM,),
+    ),
+))
 
 
 def make_factories(entries):
     factories = {}
     for arm in ExperimentArm:
         config = make_harness(arm, entries[0].scenario).experiment_input.spec.configuration
+        config = replace(config, settings={
+            **config.settings,
+            "decision_routing": ROUTING_PLAN.as_input(),
+            "policy_latency_ms": 10,
+        })
         if arm is ExperimentArm.API_LLM_TYPESAFE:
-            config = replace(config, typesafe_placements=(TypeSafePlacement.SOP_CHECK,))
+            config = replace(config, typesafe_placements=(TypeSafePlacement.ROUTING,))
         factories[arm] = CorpusRunFactory(
             run_group="phishing-integration", configuration=config,
             configuration_version="1", trial_index=0,
@@ -54,7 +72,7 @@ def make_factories(entries):
                 "phishing-assessment-review-tier_2": ScriptedResolution(
                     ReviewOutcome.ESCALATED, "continue_investigation"
                 ),
-                "phishing-sop-check-review-tier_2": ScriptedResolution(
+                "phishing-message-assessment-review-tier_2": ScriptedResolution(
                     ReviewOutcome.ESCALATED, "continue_investigation"
                 ),
             } for entry in entries},
@@ -86,6 +104,11 @@ class ConservativeModel:
                 simulated_latency_ms=5,
             )
         contract = phishing_decision_contract()
+        contract_input = request.input.get("decision_contract")
+        if isinstance(contract_input, dict):
+            contract = contract.select_questions(tuple(
+                item["question_id"] for item in contract_input["questions"]
+            ))
         values = {question.question_id: question.uncertain_value for question in contract.questions}
         output = {
             "judgments": [{"question_id": key, "value": value} for key, value in values.items()],
@@ -118,10 +141,23 @@ class ConservativeTypeSafe:
                      for choice in question.choices}, 1,
                 ) for question in phishing_decision_contract().questions
             }
+        elif request.call_id == "routed-typesafe-assessment":
+            answers = {
+                question_id: ChoiceAnswer(
+                    "unknown" if "unknown" in question.criteria else next(iter(question.criteria)),
+                    {
+                        choice: float(choice == (
+                            "unknown" if "unknown" in question.criteria
+                            else next(iter(question.criteria))
+                        ))
+                        for choice in question.criteria
+                    },
+                    1,
+                )
+                for question_id, question in request.questions.items()
+            }
         else:
-            answers = {"sop_adherence": ChoiceAnswer(
-                "unknown", {"supported": 0, "unsupported": 0, "unknown": 1}, 1,
-            )}
+            raise TypeSafeError("unexpected TypeSafe call in corpus assembly test")
         return TypeSafeResponse(
             call_id=request.call_id, response_id="uncertain-typesafe", model=request.model,
             answers=answers, usage=TypeSafeUsage(50, 10),
@@ -130,12 +166,23 @@ class ConservativeTypeSafe:
 
 
 class PhishingCorpusAssemblyTest(unittest.TestCase):
+    def test_mock_hybrid_answer_requires_a_permitted_contract_choice(self):
+        scenario_id = "frontier-phishing-cloud-privileged-001"
+        scripts = load_phishing_mock_scripts(
+            ROOT / "mock_scripts/frontier-bank/phishing-v2.json"
+        )
+        cases = deepcopy(dict(scripts.cases))
+        del cases[scenario_id]["hybrid"]["llm"]["message_assessment"]["value"]
+
+        with self.assertRaisesRegex(WorkflowError, "invalid hybrid answer"):
+            PhishingMockScripts("invalid-hybrid-v1", cases)
+
     def test_mock_mcp_selection_rejects_a_target_absent_from_case_observables(self):
         entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").entries[0]
         scripts = PhishingMockScripts("unobservable-test-v1", {
             entry.scenario.scenario_id: {
                 "tools": [{"name": "lookup_payment_context", "target": "hidden-payment-id"}],
-                "llm_only": {}, "api": {}, "sop_check": "unknown",
+                "llm_only": {}, "api": {}, "hybrid": {"llm": {}, "typesafe": {}},
             },
         })
         clients = PhishingMockClientFactory(
@@ -283,9 +330,14 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
         self.assertEqual(len(by_case_arm[("frontier-phishing-undetermined-001",
                                           ExperimentArm.API_LLM_TYPESAFE)]
                              .triage_result.experiment_run.review_requests), 1)
-        self.assertEqual(len(by_case_arm[("frontier-phishing-legitimate-001",
-                                          ExperimentArm.API_LLM_TYPESAFE)]
-                             .triage_result.experiment_run.review_requests), 0)
+        legitimate_hybrid = by_case_arm[(
+            "frontier-phishing-legitimate-001", ExperimentArm.API_LLM_TYPESAFE,
+        )].triage_result.experiment_run
+        self.assertEqual(len(legitimate_hybrid.review_requests), 1)
+        self.assertIn(
+            "application_access_exposure",
+            legitimate_hybrid.review_requests[0].reason,
+        )
 
     def test_approval_simulation_is_skipped_when_no_a3_candidate_exists(self):
         entry = load_scenario_corpus(ROOT / "scenarios/frontier-bank/phishing").select(
@@ -404,7 +456,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
                 typesafe_placements=(TypeSafePlacement.VALIDATION,),
             ),
         )
-        with self.assertRaisesRegex(WorkflowError, "SOP_CHECK"):
+        with self.assertRaisesRegex(WorkflowError, "ROUTING"):
             assembly.run(entries, {
                 **factories, ExperimentArm.API_LLM_TYPESAFE: invalid_placement,
             })

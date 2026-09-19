@@ -109,6 +109,24 @@ class PhishingAssessmentTest(unittest.TestCase):
         })
         self.assertEqual(result, self.policy.evaluate(aliased))
 
+    def test_routed_policy_emits_only_questions_assigned_to_api_automation(self):
+        policy = PhishingAssessmentPolicy(
+            self.resolved,
+            review_step=ReviewStep(AnalystTier.TIER_2, 60, 144_000),
+            payment_max_age_ms=10_000,
+            question_ids=(
+                "credential_exposure", "payload_execution", "financial_exposure",
+                "instruction_verification",
+            ),
+        )
+
+        result = policy.evaluate(example_context())
+
+        self.assertEqual(set(values(result)), {
+            "credential_exposure", "payload_execution", "financial_exposure",
+            "instruction_verification",
+        })
+
     def test_case_membership_reputation_and_privilege_do_not_supply_missing_attribution(self):
         context = example_context()
         events = context.case.events
@@ -259,6 +277,9 @@ class PhishingAssessmentTest(unittest.TestCase):
             analyst_version="assessment-review-v1", analyst_responses={
                 entry.scenario.scenario_id: {
                     "phishing-assessment-review-tier_2": ScriptedResolution(
+                        ReviewOutcome.ESCALATED, "continue_investigation",
+                    ),
+                    "phishing-message-assessment-review-tier_2": ScriptedResolution(
                         ReviewOutcome.ESCALATED, "continue_investigation",
                     )
                 } for entry in entries

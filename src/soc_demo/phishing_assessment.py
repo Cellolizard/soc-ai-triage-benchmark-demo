@@ -6,16 +6,18 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from .api_contracts import PolicyContext
+from .decision_contracts import DecisionContract
 from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import (
-    AnalystTier, Case, DecisionRecord, EnrichmentAttempt, EntityType, EvidenceRef, EvidenceStatus,
-    Judgment,
+    AnalystTier, ArtifactRef, Case, DecisionRecord, EnrichmentAttempt, EntityType,
+    EvidenceRef, EvidenceStatus, Judgment,
 )
 from .enrichment_plan import EnrichmentStep
 from .errors import WorkflowError
 from .experiment import PolicyResult, ReviewSpec, ReviewStep
 from .instruction_verification import (
-    InstructionVerificationPolicy, assess_instruction_verification,
+    InstructionVerificationPolicy, InstructionVerificationResult,
+    assess_instruction_verification,
 )
 from .phishing_decision import phishing_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
@@ -60,6 +62,7 @@ class PhishingAssessmentPolicy:
         review_step: ReviewStep,
         payment_max_age_ms: int,
         instruction_verification: InstructionVerificationPolicy | None = None,
+        question_ids: tuple[str, ...] | None = None,
     ) -> None:
         if not isinstance(resolved_sop, ResolvedSopBundle):
             raise WorkflowError("resolved_sop must be a ResolvedSopBundle value")
@@ -74,13 +77,25 @@ class PhishingAssessmentPolicy:
         self.review_requirement = sop_requirement_ref(requirement, resolved_sop.bundle)
         self.review_step = review_step
         self.payment_max_age_ms = payment_max_age_ms
+        self.contract = phishing_decision_contract()
+        self.assessment_contract = (
+            self.contract if question_ids is None
+            else self.contract.select_questions(question_ids)
+        )
+        self.question_ids = tuple(
+            question.question_id for question in self.assessment_contract.questions
+        )
         if instruction_verification is not None:
             if not isinstance(instruction_verification, InstructionVerificationPolicy):
-                raise WorkflowError("instruction_verification must be an InstructionVerificationPolicy")
+                raise WorkflowError(
+                    "instruction_verification must be an InstructionVerificationPolicy"
+                )
             if not {"IR-GOV-02", "PH-ID-03", "BF-ID-03"}.issubset({
                 item.requirement_id for item in resolved_sop.requirements
             }):
-                raise WorkflowError("instruction verification requires IR-GOV-02, PH-ID-03, BF-ID-03")
+                raise WorkflowError(
+                    "instruction verification requires IR-GOV-02, PH-ID-03, BF-ID-03"
+                )
             self.version = (
                 f"{PHISHING_ASSESSMENT_VERSION}:{instruction_verification.reference.content_hash}"
             )
@@ -97,93 +112,194 @@ class PhishingAssessmentPolicy:
         now = _time(context.logical_time)
         attempts = _unique_attempts(context)
         events = tuple(event for event in context.case.events if _time(event.occurred_at) <= now)
+        requested = set(self.question_ids)
         messages = {}
-        for event in events:
-            message_id = event.payload.get("message_id")
-            if event.event_type == "message_received" and _identifier(message_id):
-                messages.setdefault((event.source_namespace, message_id), []).append(event)
-        contract = phishing_decision_contract()
-        findings = {question.question_id: (question.uncertain_value, ())
-                    for question in contract.questions}
-        findings["credential_exposure"] = _credential_exposure(events, messages)
-        findings["payload_execution"] = _payload_execution(events, messages, context.case)
-        findings["financial_exposure"] = _financial_exposure(
-            events, attempts, now, self.payment_max_age_ms
-        )
-        instructions = assess_instruction_verification(events, now, self.instruction_verification)
-        findings["instruction_verification"] = (instructions.value, instructions.evidence_refs)
+        if requested.intersection({"credential_exposure", "payload_execution"}):
+            for event in events:
+                message_id = event.payload.get("message_id")
+                if event.event_type == "message_received" and _identifier(message_id):
+                    messages.setdefault((event.source_namespace, message_id), []).append(event)
+        findings = {
+            question.question_id: (question.uncertain_value, ())
+            for question in self.assessment_contract.questions
+        }
+        if "credential_exposure" in requested:
+            findings["credential_exposure"] = _credential_exposure(events, messages)
+        if "payload_execution" in requested:
+            findings["payload_execution"] = _payload_execution(events, messages, context.case)
+        if "financial_exposure" in requested:
+            findings["financial_exposure"] = _financial_exposure(
+                events, attempts, now, self.payment_max_age_ms
+            )
+        instructions = None
+        if "instruction_verification" in requested:
+            instructions = assess_instruction_verification(
+                events, now, self.instruction_verification
+            )
+            findings["instruction_verification"] = (
+                instructions.value, instructions.evidence_refs
+            )
         judgments = tuple(Judgment(
             f"assessment-{context.case.case_id}-{question.question_id}", question.question_id,
             findings[question.question_id][0], self.version, context.logical_time,
             evidence_refs=findings[question.question_id][1],
-            event_findings=(instructions.findings
-                            if question.question_id == "instruction_verification" else ()),
-        ) for question in contract.questions)
+            event_findings=(
+                instructions.findings
+                if question.question_id == "instruction_verification" and instructions
+                else ()
+            ),
+        ) for question in self.assessment_contract.questions)
+        question_by_id = {
+            question.question_id: question for question in self.assessment_contract.questions
+        }
         unresolved = tuple(item.question_id for item in judgments
-                           if item.value in {"unknown", "undetermined", "suspected"}
-                           or (item.question_id == "instruction_verification"
-                               and instructions.unresolved))
+                           if item.value in {
+                               question_by_id[item.question_id].uncertain_value, "suspected",
+                           } or (
+                               item.question_id == "instruction_verification"
+                               and instructions is not None and instructions.unresolved
+                           ))
         decision = DecisionRecord(
             f"assessment-{context.case.case_id}", self.version, context.logical_time,
             judgments=judgments,
             evidence_refs=_refs(ref for item in judgments for ref in item.evidence_refs),
             abstained=bool(unresolved), escalated=bool(unresolved),
         )
-        contract.validate(decision, context.case, attempts)
-        reviews = ()
-        if unresolved:
-            instruction_gaps = " ".join(
-                f"{item.source_namespace}/{item.event_id}: {item.reason}."
-                for item in instructions.findings if item.value == "unknown"
-            )
-            if not instructions.scope_complete:
-                instruction_gaps += " Instruction scope review remains incomplete."
-            message_scope = message_intent_scope(events)
-            assess_message_intent = (
-                "message_assessment" in unresolved and message_scope is not None
-            )
-            reason = "Unresolved assessment: " + " ".join(
-                f"{key}: {PHISHING_REVIEW_EVIDENCE[key]}" for key in unresolved
-            ) + (" " + instruction_gaps if "instruction_verification" in unresolved else "")
-            review_evidence_refs = ()
-            assessment_question_id = None
-            responses = ("continue_investigation", "escalate")
-            if assess_message_intent:
-                message_id, = message_scope
-                reason = (
-                    f"Tier 2 must establish intent for message {message_id} from the reviewed "
-                    "case evidence and independent business context. This response resolves "
-                    "message intent only; other findings remain open. " + reason
-                )
-                completed_attempts = tuple(
-                    item for item in attempts
-                    if _time(item.attempted_at)
-                    + timedelta(milliseconds=item.simulated_latency_ms) <= now
-                    and _time(item.observed_at) <= now
-                )
-                review_evidence_refs = _refs((
-                    *(_event_ref(event) for event in events),
-                    *(EvidenceRef("enrichment", item.attempt_id)
-                      for item in completed_attempts),
-                ))
-                assessment_question_id = "message_assessment"
-                message_question = next(
-                    question for question in contract.questions
-                    if question.question_id == assessment_question_id
-                )
-                responses = (*message_question.choices, *responses)
-            reviews = (ReviewSpec(
-                "phishing-assessment-review",
-                reason,
-                responses,
-                (self.review_step,),
-                requirement_refs=(self.review_requirement,),
-                evidence_refs=review_evidence_refs,
-                assessment_question_id=assessment_question_id,
-            ),)
+        self.assessment_contract.validate(decision, context.case, attempts)
+        review = phishing_assessment_review(
+            decision,
+            context.case,
+            attempts,
+            self.assessment_contract,
+            self.review_step,
+            self.review_requirement,
+            context.logical_time,
+            instructions,
+        )
+        reviews = (review,) if review is not None else ()
         return PolicyResult(
             decision, review_specs=reviews, sop_requirement_refs=(self.review_requirement,),
         )
+
+    def finalize_routed(
+        self,
+        decision: DecisionRecord,
+        context: PolicyContext,
+    ) -> PolicyResult:
+        """Validate routed findings and create one shared Tier 2 review if needed."""
+        if not isinstance(context, PolicyContext) or context.logical_time is None:
+            raise WorkflowError("routed finalization requires a timed PolicyContext")
+        attempts = _unique_attempts(context)
+        self.contract.validate(decision, context.case, attempts)
+        review = phishing_assessment_review(
+            decision,
+            context.case,
+            attempts,
+            self.contract,
+            self.review_step,
+            self.review_requirement,
+            context.logical_time,
+        )
+        return PolicyResult(
+            decision,
+            review_specs=(review,) if review is not None else (),
+            sop_requirement_refs=(self.review_requirement,),
+        )
+
+
+def phishing_assessment_review(
+    decision: DecisionRecord,
+    case: Case,
+    attempts: tuple[EnrichmentAttempt, ...],
+    contract: DecisionContract,
+    review_step: ReviewStep,
+    requirement_ref: ArtifactRef,
+    as_of: str,
+    instruction_verification: InstructionVerificationResult | None = None,
+) -> ReviewSpec | None:
+    """Create one Tier 2 review for unresolved findings in a shared contract."""
+    if not isinstance(decision, DecisionRecord) or not isinstance(case, Case):
+        raise WorkflowError("assessment review requires a decision and case")
+    if not isinstance(contract, DecisionContract):
+        raise WorkflowError("contract must be a DecisionContract value")
+    if not isinstance(review_step, ReviewStep) or not isinstance(requirement_ref, ArtifactRef):
+        raise WorkflowError("assessment review requires a ReviewStep and SOP reference")
+    now = _time(as_of)
+    visible_events = tuple(
+        event for event in case.events if _time(event.occurred_at) <= now
+    )
+    question_by_id = {question.question_id: question for question in contract.questions}
+    unresolved = tuple(
+        judgment for judgment in decision.judgments
+        if judgment.question_id in question_by_id and (
+            judgment.value in {
+                question_by_id[judgment.question_id].uncertain_value, "suspected",
+            }
+            or any(finding.value == "unknown" for finding in judgment.event_findings)
+            or (
+                judgment.question_id == "instruction_verification"
+                and instruction_verification is not None
+                and instruction_verification.unresolved
+            )
+        )
+    )
+    if not unresolved:
+        return None
+
+    unresolved_ids = {judgment.question_id for judgment in unresolved}
+    reason = "Tier 2 review: " + " ".join(
+        f"{judgment.question_id}: {PHISHING_REVIEW_EVIDENCE[judgment.question_id]} "
+        f"Assessment: {judgment.value}."
+        for judgment in unresolved
+    )
+    if instruction_verification is not None and "instruction_verification" in unresolved_ids:
+        gaps = " ".join(
+            f"{finding.source_namespace}/{finding.event_id}: {finding.reason}."
+            for finding in instruction_verification.findings if finding.value == "unknown"
+        )
+        if not instruction_verification.scope_complete:
+            gaps += " Instruction scope review remains incomplete."
+        if gaps:
+            reason += " " + gaps
+
+    responses = ("continue_investigation", "escalate")
+    assessment_question_id = None
+    evidence_refs = ()
+    message_scope = message_intent_scope(visible_events)
+    if "message_assessment" in unresolved_ids and message_scope is not None:
+        message_id, = message_scope
+        reason = (
+            f"Tier 2 must establish intent for message {message_id} from the reviewed case "
+            "evidence and independent business context. This response resolves message intent "
+            "only; other findings remain open. " + reason
+        )
+        message_question = question_by_id["message_assessment"]
+        responses = (*message_question.choices, *responses)
+        assessment_question_id = "message_assessment"
+        completed_attempts = tuple(
+            attempt for attempt in attempts
+            if _time(attempt.attempted_at)
+            + timedelta(milliseconds=attempt.simulated_latency_ms) <= now
+            and _time(attempt.observed_at) <= now
+        )
+        evidence_refs = _refs((
+            *(_event_ref(event) for event in visible_events),
+            *(EvidenceRef("enrichment", attempt.attempt_id)
+              for attempt in completed_attempts),
+        ))
+    return ReviewSpec(
+        (
+            "phishing-message-assessment-review"
+            if assessment_question_id == "message_assessment"
+            else "phishing-assessment-review"
+        ),
+        reason,
+        responses,
+        (review_step,),
+        requirement_refs=(requirement_ref,),
+        evidence_refs=evidence_refs,
+        assessment_question_id=assessment_question_id,
+    )
 
 
 def _credential_exposure(events, messages):
@@ -320,13 +436,12 @@ def message_intent_scope(events):
     messages = tuple(
         event for event in events
         if event.event_type == "message_received"
-        and _identifier(event.payload.get("message_id"))
-        and _identifier(event.payload.get("recipient"))
     )
-    message_ids = {event.payload["message_id"] for event in messages}
-    if len(message_ids) != 1:
+    if len(messages) != 1 or not _identifier(
+        messages[0].payload.get("message_id")
+    ) or not _identifier(messages[0].payload.get("recipient")):
         return None
-    return (next(iter(message_ids)),)
+    return (messages[0].payload["message_id"],)
 
 
 def _refs(values):

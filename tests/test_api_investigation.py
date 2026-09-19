@@ -1,4 +1,4 @@
-"""Verify deterministic acquisition, reassessment, retained evidence, and failure accounting."""
+"""Verify deterministic acquisition, reassessment, evidence, and failures."""
 
 import unittest
 from copy import deepcopy
@@ -9,7 +9,9 @@ from unittest.mock import Mock
 
 from soc_demo.api_investigation import API_INVESTIGATION_VERSION, ApiOnlyInvestigationComponent
 from soc_demo.attestations import AttestationResponse
-from soc_demo.domain import AnalystTier, EnrichmentFixture, Event, EvidenceStatus, ReviewOutcome, to_dict
+from soc_demo.domain import (
+    AnalystTier, EnrichmentFixture, Event, EvidenceStatus, ReviewOutcome, to_dict,
+)
 from soc_demo.enrichment_plan import InvestigationLayer
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment import ExperimentInput, ExperimentRunner, ReviewStep, ScriptedAnalyst
@@ -130,6 +132,9 @@ class ApiInvestigationTest(unittest.TestCase):
     def run_component(self, inputs, config, component):
         return ExperimentRunner().run(inputs, component, ScriptedAnalyst({
             "phishing-assessment-review-tier_2": ScriptedResolution(
+                ReviewOutcome.ESCALATED, "continue_investigation",
+            ),
+            "phishing-message-assessment-review-tier_2": ScriptedResolution(
                 ReviewOutcome.ESCALATED, "continue_investigation",
             ),
         }), investigation=config)

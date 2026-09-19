@@ -1,7 +1,9 @@
 """Verify live provider setup remains explicit, bounded, and secret-safe."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Barrier
 
 from soc_demo.domain import ExperimentArm
 from soc_demo.errors import WorkflowError
@@ -49,6 +51,25 @@ class LiveProviderTest(unittest.TestCase):
 
         self.assertEqual(model.calls, 1)
         self.assertEqual(typesafe.calls, 0)
+        self.assertEqual(budget.calls, 1)
+
+    def test_shared_budget_limits_concurrent_provider_requests(self):
+        budget = ProviderCallBudget(1)
+        barrier = Barrier(8)
+
+        def acquire():
+            barrier.wait(timeout=5)
+            try:
+                budget.acquire()
+                return "reserved"
+            except ProviderCallBudgetExceeded:
+                return "blocked"
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            results = tuple(executor.map(lambda _: acquire(), range(8)))
+
+        self.assertEqual(results.count("reserved"), 1)
+        self.assertEqual(results.count("blocked"), 7)
         self.assertEqual(budget.calls, 1)
 
     def test_provider_setup_reads_only_selected_credentials_and_excludes_secrets(self):

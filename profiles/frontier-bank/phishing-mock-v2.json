@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "profile_id": "frontier-bank-phishing-mock",
   "version": "2",
   "run_group": "frontier-phishing-mock-v2",
@@ -13,6 +13,48 @@
   "sop_catalog": "../../sops/frontier-bank/requirements.json",
   "mock_scripts": "../../mock_scripts/frontier-bank/phishing-v2.json",
   "approval_simulation_scripts": "../../mock_scripts/frontier-bank/phishing-approval-v2.json",
+  "decision_routing": {
+    "version": "phishing-hybrid-routing-v1",
+    "routes": [
+      {
+        "question_id": "message_assessment",
+        "primary_executor": "llm",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "credential_exposure",
+        "primary_executor": "api_automation",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "application_access_exposure",
+        "primary_executor": "typesafe",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "payload_execution",
+        "primary_executor": "api_automation",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "financial_exposure",
+        "primary_executor": "api_automation",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "instruction_verification",
+        "primary_executor": "api_automation",
+        "comparison_executors": []
+      },
+      {
+        "question_id": "privileged_access_exposure",
+        "primary_executor": "typesafe",
+        "comparison_executors": [
+          "llm"
+        ]
+      }
+    ]
+  },
   "payment_max_age_ms": 3600000,
   "max_mcp_tool_calls": 4,
   "policy_latency_ms": 10,
@@ -30,47 +72,119 @@
     "typesafe_output_cost_per_1k_usd": "0.002"
   },
   "analyst_rates": [
-    {"tier": "tier_1", "annual_loaded_cost_usd": "104000", "annual_workable_hours": "2080"},
-    {"tier": "tier_2", "annual_loaded_cost_usd": "156000", "annual_workable_hours": "2080"},
-    {"tier": "tier_3", "annual_loaded_cost_usd": "208000", "annual_workable_hours": "2080"}
+    {
+      "tier": "tier_1",
+      "annual_loaded_cost_usd": "104000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_2",
+      "annual_loaded_cost_usd": "156000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_3",
+      "annual_loaded_cost_usd": "208000",
+      "annual_workable_hours": "2080"
+    }
   ],
   "review_timing": [
-    {"tier": "tier_1", "queue_delay_ms": 120000, "active_handling_time_ms": 90000},
-    {"tier": "tier_2", "queue_delay_ms": 300000, "active_handling_time_ms": 180000},
-    {"tier": "tier_3", "queue_delay_ms": 900000, "active_handling_time_ms": 600000}
+    {
+      "tier": "tier_1",
+      "queue_delay_ms": 120000,
+      "active_handling_time_ms": 90000
+    },
+    {
+      "tier": "tier_2",
+      "queue_delay_ms": 300000,
+      "active_handling_time_ms": 180000
+    },
+    {
+      "tier": "tier_3",
+      "queue_delay_ms": 900000,
+      "active_handling_time_ms": 600000
+    }
   ],
   "analyst_responses": {
     "frontier-phishing-bec-pending-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-bec-sent-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-credential-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-legitimate-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "legitimate"
+      }
     },
     "frontier-phishing-malware-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-multibranch-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-cloud-privileged-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "completed", "response": "malicious"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
     },
     "frontier-phishing-undetermined-001": {
-      "phishing-assessment-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"},
-      "phishing-sop-check-review-tier_2": {"outcome": "escalated", "response": "continue_investigation"}
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      }
     }
   }
 }

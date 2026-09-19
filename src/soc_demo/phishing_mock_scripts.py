@@ -38,7 +38,7 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
             if not isinstance(case_id, str) or not case_id.strip():
                 raise WorkflowError("mock script case IDs must be non-empty strings")
             if not isinstance(script, Mapping) or set(script) != {
-                "tools", "llm_only", "api", "sop_check",
+                "tools", "llm_only", "api", "hybrid",
             }:
                 raise WorkflowError(f"mock script {case_id} has invalid fields")
             calls = script["tools"]
@@ -75,8 +75,47 @@ class PhishingMockScripts(Mapping[str, Mapping[str, Any]]):
                         raise WorkflowError(f"mock script {case_id} has invalid citations")
                     if arm == "llm_only" and any(item not in calls for item in lookups):
                         raise WorkflowError(f"mock script {case_id} cites an uncalled MCP tool")
-            if script["sop_check"] not in {"supported", "unsupported", "unknown"}:
-                raise WorkflowError(f"mock script {case_id} has an invalid SOP check")
+            hybrid = script["hybrid"]
+            if not isinstance(hybrid, Mapping) or set(hybrid) != {"llm", "typesafe"}:
+                raise WorkflowError(f"mock script {case_id} has invalid hybrid findings")
+            for executor, findings in hybrid.items():
+                if not isinstance(findings, Mapping) or set(findings) - set(questions):
+                    raise WorkflowError(
+                        f"mock script {case_id} has invalid hybrid {executor} findings"
+                    )
+                for question_id, finding in findings.items():
+                    allowed_fields = (
+                        {"value", "events", "lookups"}
+                        if executor == "llm" else {"value"}
+                    )
+                    if (
+                        not isinstance(finding, Mapping)
+                        or "value" not in finding
+                        or set(finding) - allowed_fields
+                        or finding["value"] not in questions[question_id].choices
+                    ):
+                        raise WorkflowError(
+                            f"mock script {case_id} has an invalid hybrid answer"
+                        )
+                    if executor == "llm":
+                        events = finding.get("events", [])
+                        lookups = finding.get("lookups", [])
+                        if (
+                            not isinstance(events, list)
+                            or any(not isinstance(item, str) or not item.strip() for item in events)
+                            or not isinstance(lookups, list)
+                            or any(
+                                not isinstance(item, Mapping)
+                                or set(item) != {"name", "target"}
+                                or item["name"] not in tools
+                                or not isinstance(item["target"], str)
+                                or not item["target"].strip()
+                                for item in lookups
+                            )
+                        ):
+                            raise WorkflowError(
+                                f"mock script {case_id} has invalid hybrid citations"
+                            )
         object.__setattr__(self, "cases", copied)
 
     def __getitem__(self, key: str) -> Mapping[str, Any]:

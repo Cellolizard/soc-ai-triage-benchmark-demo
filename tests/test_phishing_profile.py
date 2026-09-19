@@ -7,6 +7,7 @@ import unittest
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
 
 from soc_demo.approval_simulation import record_pending_approval_simulation
 from soc_demo.domain import (
@@ -17,9 +18,11 @@ from soc_demo.domain import (
     ModelReference,
     ReviewOutcome,
     RunMode,
+    TypeSafePlacement,
     to_dict,
     to_json,
 )
+from soc_demo.decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from soc_demo.errors import WorkflowError
 from soc_demo.gemini import GeminiClientConfig
 from soc_demo.live_providers import LiveProviderClients, ProviderCallBudget
@@ -31,9 +34,11 @@ from soc_demo.metrics import (
     trace_from_triage,
 )
 from soc_demo.phishing_profile import load_phishing_experiment_profile
+from soc_demo.phishing_decision import phishing_decision_contract
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunFormatError, RunSnapshot
-from soc_demo.typesafe import TypeSafeClientConfig
+from soc_demo.models import ModelError, NormalizedJsonOutput
+from soc_demo.typesafe import TypeSafeClientConfig, TypeSafeError
 
 
 ROOT = Path(__file__).parents[1]
@@ -41,6 +46,256 @@ PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v2.json"
 
 
 class PhishingExperimentProfileTest(unittest.TestCase):
+    def test_profile_pins_task_ownership_and_selected_comparison(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+
+        configuration = profile.factories[ExperimentArm.API_LLM_TYPESAFE].configuration
+        plan = TaskRoutingPlan.from_mapping(configuration.settings["decision_routing"])
+        plan.validate_contract(phishing_decision_contract())
+
+        self.assertEqual(configuration.typesafe_placements, (TypeSafePlacement.ROUTING,))
+        self.assertEqual(
+            plan.question_ids_for(DecisionExecutor.LLM, include_comparisons=True),
+            ("message_assessment", "privileged_access_exposure"),
+        )
+
+    def test_hybrid_routes_scoped_questions_and_merges_primary_findings(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+
+        runs = profile.run(
+            scenario_ids=("frontier-phishing-cloud-privileged-001",),
+            arms=(ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE),
+        )
+
+        by_arm = {
+            item.experiment_input.spec.configuration.arm: item for item in runs
+        }
+        api_llm = by_arm[ExperimentArm.API_LLM].triage_result
+        run = by_arm[ExperimentArm.API_LLM_TYPESAFE]
+        triage = run.triage_result
+        self.assertIsNone(triage.failure)
+        llm_request, = triage.model_requests
+        typesafe_request, = triage.typesafe_requests
+        llm_questions = tuple(
+            item["question_id"]
+            for item in llm_request.input["decision_contract"]["questions"]
+        )
+        typesafe_questions = tuple(typesafe_request.questions)
+        self.assertEqual(
+            llm_questions,
+            ("message_assessment", "privileged_access_exposure"),
+        )
+        self.assertEqual(
+            typesafe_questions,
+            ("application_access_exposure", "privileged_access_exposure"),
+        )
+        self.assertEqual(
+            {item.question_id for item in triage.experiment_run.decisions[-1].judgments},
+            {question.question_id for question in phishing_decision_contract().questions},
+        )
+        self.assertNotIn("candidate", typesafe_request.state)
+        self.assertEqual(llm_request.requested_at, typesafe_request.requested_at)
+        self.assertIn(
+            "action proposals and reviews must be empty arrays",
+            llm_request.system_instruction.lower(),
+        )
+        self.assertEqual(
+            typesafe_request.state["sop"]["bundle"]["bundle_id"],
+            llm_request.input["sop"]["bundle"]["bundle_id"],
+        )
+        self.assertEqual(
+            typesafe_request.state["sop"]["requirements"],
+            llm_request.input["sop"]["requirements"],
+        )
+        self.assertNotIn("content_markdown", json.dumps(typesafe_request.state["sop"]))
+        attempt_ids = {
+            item.attempt_id for item in triage.experiment_run.enrichment_attempts
+        }
+        self.assertEqual(set(llm_request.input["enrichment"]), attempt_ids)
+        self.assertEqual(
+            {item["attempt_id"] for item in typesafe_request.state["enrichment"].values()},
+            attempt_ids,
+        )
+        baseline_enrichment = [
+            {key: value for key, value in to_dict(item).items() if key != "attempt_id"}
+            for item in api_llm.experiment_run.enrichment_attempts
+        ]
+        hybrid_enrichment = [
+            {key: value for key, value in to_dict(item).items() if key != "attempt_id"}
+            for item in triage.experiment_run.enrichment_attempts
+        ]
+        self.assertEqual(baseline_enrichment, hybrid_enrichment)
+        self.assertEqual(triage.cost.llm_cost_usd, "0.00014")
+        self.assertEqual(triage.cost.typesafe_cost_usd, "0.00007")
+        llm_response, = triage.model_responses
+        typesafe_response, = triage.typesafe_responses
+        llm_findings = {
+            item["question_id"]: item["value"]
+            for item in llm_response.normalized_output.value["judgments"]
+        }
+        self.assertEqual(llm_findings["privileged_access_exposure"], "suspected")
+        self.assertEqual(
+            typesafe_response.answers["privileged_access_exposure"].choice,
+            "confirmed",
+        )
+        primary_findings = {
+            item.question_id: item.value
+            for item in triage.experiment_run.decisions[-1].judgments
+        }
+        self.assertEqual(primary_findings["privileged_access_exposure"], "confirmed")
+        provider_spans = tuple(
+            span for span in triage.stage_spans
+            if span.kind in {"llm_call", "typesafe_call"}
+        )
+        self.assertEqual(len(provider_spans), 2)
+        self.assertEqual(
+            {span.start_offset_ms for span in provider_spans},
+            {provider_spans[0].start_offset_ms},
+        )
+        composition, = (
+            span for span in triage.stage_spans
+            if span.stage_id == "routed-decision-composition"
+        )
+        api_span, = (
+            span for span in triage.stage_spans
+            if span.stage_id == "routed-api-assessment"
+        )
+        self.assertEqual(
+            composition.start_offset_ms,
+            max(api_span.end_offset_ms, *(span.end_offset_ms for span in provider_spans)),
+        )
+
+    def test_hybrid_starts_llm_and_typesafe_calls_concurrently(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        barrier = Barrier(2)
+        original_assembly = profile.assembly
+
+        class ConcurrentModel:
+            version = "concurrent-test-model"
+
+            def __init__(self, delegate):
+                self.delegate = delegate
+
+            def generate(self, request):
+                try:
+                    barrier.wait(timeout=2)
+                except BrokenBarrierError as error:
+                    raise ModelError("provider calls did not overlap") from error
+                return self.delegate.generate(request)
+
+        class ConcurrentTypeSafe:
+            version = "concurrent-test-typesafe"
+
+            def __init__(self, delegate):
+                self.delegate = delegate
+
+            def evaluate(self, request):
+                try:
+                    barrier.wait(timeout=2)
+                except BrokenBarrierError as error:
+                    raise TypeSafeError("provider calls did not overlap") from error
+                return self.delegate.evaluate(request)
+
+        assembly = replace(
+            profile.assembly,
+            model_client_for=lambda inputs: ConcurrentModel(
+                original_assembly.model_client_for(inputs)
+            ),
+            typesafe_client_for=lambda inputs: ConcurrentTypeSafe(
+                original_assembly.typesafe_client_for(inputs)
+            ),
+        )
+        profile = replace(profile, assembly=assembly)
+
+        run, = profile.run(
+            scenario_ids=("frontier-phishing-cloud-privileged-001",),
+            arms=(ExperimentArm.API_LLM_TYPESAFE,),
+        )
+
+        self.assertIsNone(run.triage_result.failure)
+        self.assertEqual(barrier.n_waiting, 0)
+
+    def test_hybrid_rejects_route_maps_without_all_three_executors(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        run, = profile.run(
+            scenario_ids=("frontier-phishing-cloud-privileged-001",),
+            arms=(ExperimentArm.API_LLM_TYPESAFE,),
+        )
+        experiment_input = run.experiment_input
+        configuration = experiment_input.spec.configuration
+        api_only_routing = TaskRoutingPlan(
+            "api-only-routing",
+            tuple(
+                DecisionTaskRoute(question.question_id, DecisionExecutor.API_AUTOMATION)
+                for question in phishing_decision_contract().questions
+            ),
+        )
+        invalid_configuration = replace(
+            configuration,
+            settings={**configuration.settings, "decision_routing": api_only_routing.as_input()},
+        )
+        invalid_input = replace(
+            experiment_input,
+            spec=replace(experiment_input.spec, configuration=invalid_configuration),
+        )
+
+        with self.assertRaisesRegex(WorkflowError, "at least one question assigned"):
+            profile.assembly.component_for(invalid_input).decide(invalid_input)
+
+    def test_hybrid_retains_both_executor_failures_and_unknown_duration(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        original_assembly = profile.assembly
+
+        class InvalidModel:
+            version = "invalid-output-model"
+
+            def __init__(self, delegate):
+                self.delegate = delegate
+
+            def generate(self, request):
+                response = self.delegate.generate(request)
+                output = dict(response.normalized_output.value)
+                output["judgments"] = output["judgments"][:-1]
+                text = json.dumps(output, sort_keys=True)
+                return replace(
+                    response,
+                    output_text=text,
+                    normalized_output=NormalizedJsonOutput(output, text),
+                )
+
+        class FailedTypeSafe:
+            version = "failed-typesafe"
+
+            def evaluate(self, request):
+                raise TypeSafeError("simulated TypeSafe request failure")
+
+        profile = replace(
+            profile,
+            assembly=replace(
+                original_assembly,
+                model_client_for=lambda inputs: InvalidModel(
+                    original_assembly.model_client_for(inputs)
+                ),
+                typesafe_client_for=lambda inputs: FailedTypeSafe(),
+            ),
+        )
+        run, = profile.run(
+            scenario_ids=("frontier-phishing-cloud-privileged-001",),
+            arms=(ExperimentArm.API_LLM_TYPESAFE,),
+        )
+
+        failure = run.triage_result.failure
+        self.assertIsNotNone(failure)
+        self.assertEqual(failure.stage_id, "routed-decision-composition")
+        self.assertEqual(failure.code, "llm:invalid_decision+typesafe:provider_error")
+        self.assertEqual(
+            failure.exception_type,
+            "DecisionContractError+TypeSafeError",
+        )
+        self.assertFalse(failure.duration_known)
+        metrics = calculate_run_metrics(trace_from_triage(run.triage_result))
+        self.assertEqual(metrics.unknown_duration_count, 1)
+
     def test_profile_runs_one_selected_case_through_all_five_mock_arms(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)
 
@@ -81,6 +336,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
         document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
         document["schema_version"] = 1
         del document["approval_simulation_scripts"]
+        del document["decision_routing"]
 
         with tempfile.NamedTemporaryFile(
             mode="w+", encoding="utf-8", dir=PROFILE_PATH.parent,
@@ -90,6 +346,23 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             profile = load_phishing_experiment_profile(legacy_file.name)
 
         self.assertEqual(profile.assembly.approval_simulations, {})
+
+    def test_schema_two_profiles_remain_loadable_without_task_routing(self):
+        document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        document["schema_version"] = 2
+        del document["decision_routing"]
+
+        with tempfile.NamedTemporaryFile(
+            mode="w+", encoding="utf-8", dir=PROFILE_PATH.parent,
+        ) as legacy_file:
+            json.dump(document, legacy_file)
+            legacy_file.flush()
+            profile = load_phishing_experiment_profile(legacy_file.name)
+
+        self.assertNotIn(
+            "decision_routing",
+            profile.factories[ExperimentArm.API_LLM_TYPESAFE].configuration.settings,
+        )
 
     def test_profile_applies_shared_response_planning_and_records_gate_outcomes(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)
@@ -112,13 +385,24 @@ class PhishingExperimentProfileTest(unittest.TestCase):
         self.assertEqual(len(blocked.action_gate_decisions), 1)
         self.assertIs(blocked.action_gate_decisions[0].outcome, ActionGateOutcome.BLOCKED)
 
-        held = by_arm[ExperimentArm.API_LLM_TYPESAFE].triage_result.experiment_run
-        self.assertEqual(held.action_proposals, ())
-        self.assertEqual(held.action_gate_decisions, ())
-        self.assertTrue(any(
-            request.request_id.startswith("phishing-sop-check")
-            for request in held.review_requests
-        ))
+        routed_run = by_arm[ExperimentArm.API_LLM_TYPESAFE].triage_result
+        routed = routed_run.experiment_run
+        self.assertEqual(
+            [
+                (item.action_name, item.target, item.target_scope, item.risk)
+                for item in routed.action_proposals
+            ],
+            [
+                (item.action_name, item.target, item.target_scope, item.risk)
+                for item in allowed.action_proposals
+            ],
+        )
+        self.assertEqual(len(routed.action_gate_decisions), 1)
+        self.assertIs(routed.action_gate_decisions[0].outcome, ActionGateOutcome.ALLOWED)
+        self.assertEqual(
+            tuple(request.call_id for request in routed_run.typesafe_requests),
+            ("routed-typesafe-assessment",),
+        )
 
     def test_privileged_cloud_case_releases_a3_after_auditable_approvals(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)

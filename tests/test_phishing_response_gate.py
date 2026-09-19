@@ -301,11 +301,11 @@ class PhishingResponseGateTest(unittest.TestCase):
                 ))
                 self.assertEqual(result.status, "ready_for_action")
 
-    def test_sop_check_hold_cannot_be_reversed_by_response_planning(self):
+    def test_unrelated_review_does_not_suppress_shared_action_planning(self):
         candidate, _ = self.make_candidate()
         review = ReviewSpec(
-            "phishing-sop-check-review",
-            "The SOP check did not support the candidate action.",
+            "phishing-assessment-review",
+            "Tier 2 must resolve a separate exposure question.",
             ("continue_investigation", "escalate"),
             (ReviewStep(AnalystTier.TIER_2, 0, 0),),
         )
@@ -318,8 +318,11 @@ class PhishingResponseGateTest(unittest.TestCase):
             candidate.enrichment_attempts,
         )
 
-        self.assertEqual(result.action_proposals, ())
-        self.assertEqual(result.decision.proposed_action_ids, ())
+        self.assertEqual(len(result.action_proposals), 1)
+        self.assertEqual(
+            result.decision.proposed_action_ids,
+            tuple(item.proposal_id for item in result.action_proposals),
+        )
         self.assertEqual(result.review_specs, (review,))
 
     def test_shared_and_privileged_mailboxes_create_pending_a3_requests(self):
@@ -658,7 +661,7 @@ class PhishingResponseGateTest(unittest.TestCase):
             decision_contract=phishing_decision_contract(),
         )
         analyst = ScriptedAnalyst({
-            "phishing-assessment-review-tier_2": ScriptedResolution(
+            "phishing-message-assessment-review-tier_2": ScriptedResolution(
                 outcome, intent,
             ),
         }, version="tier-2-intent-review-v1")

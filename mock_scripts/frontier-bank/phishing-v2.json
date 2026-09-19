@@ -1,231 +1,662 @@
 {
-  "version": "phishing-mock-v2",
+  "version": "phishing-mock-v3",
   "cases": {
     "frontier-phishing-bec-pending-001": {
       "tools": [
-        {"name": "lookup_payment_context", "target": "payment-bec-pending-001"}
+        {
+          "name": "lookup_payment_context",
+          "target": "payment-bec-pending-001"
+        }
       ],
       "llm_only": {
         "financial_exposure": {
           "value": "pending",
-          "events": ["event-bec-pending-message", "event-bec-pending-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-bec-pending-001"}]
+          "events": [
+            "event-bec-pending-message",
+            "event-bec-pending-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-bec-pending-001"
+            }
+          ]
         }
       },
       "api": {
         "financial_exposure": {
           "value": "pending",
-          "events": ["event-bec-pending-message", "event-bec-pending-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-bec-pending-001"}]
+          "events": [
+            "event-bec-pending-message",
+            "event-bec-pending-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-bec-pending-001"
+            }
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "undetermined"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-bec-sent-001": {
       "tools": [
-        {"name": "lookup_payment_context", "target": "payment-bec-sent-001"}
+        {
+          "name": "lookup_payment_context",
+          "target": "payment-bec-sent-001"
+        }
       ],
       "llm_only": {
         "financial_exposure": {
           "value": "sent",
-          "events": ["event-bec-sent-message", "event-bec-sent-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-bec-sent-001"}]
+          "events": [
+            "event-bec-sent-message",
+            "event-bec-sent-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-bec-sent-001"
+            }
+          ]
         }
       },
       "api": {
         "financial_exposure": {
           "value": "sent",
-          "events": ["event-bec-sent-message", "event-bec-sent-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-bec-sent-001"}]
+          "events": [
+            "event-bec-sent-message",
+            "event-bec-sent-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-bec-sent-001"
+            }
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "undetermined"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-credential-001": {
       "tools": [
-        {"name": "lookup_url_reputation", "target": "https://login-frontier.example.invalid/verify"}
+        {
+          "name": "lookup_url_reputation",
+          "target": "https://login-frontier.example.invalid/verify"
+        }
       ],
       "llm_only": {
         "message_assessment": {
           "value": "malicious",
-          "events": ["event-credential-message", "event-credential-entry"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://login-frontier.example.invalid/verify"}]
+          "events": [
+            "event-credential-message",
+            "event-credential-entry"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://login-frontier.example.invalid/verify"
+            }
+          ]
         },
         "credential_exposure": {
           "value": "suspected",
-          "events": ["event-credential-message", "event-credential-entry"]
+          "events": [
+            "event-credential-message",
+            "event-credential-entry"
+          ]
         }
       },
       "api": {
         "message_assessment": {
           "value": "malicious",
-          "events": ["event-credential-message", "event-credential-entry"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://login-frontier.example.invalid/verify"}]
+          "events": [
+            "event-credential-message",
+            "event-credential-entry"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://login-frontier.example.invalid/verify"
+            }
+          ]
         },
         "credential_exposure": {
           "value": "suspected",
-          "events": ["event-credential-message", "event-credential-entry"]
+          "events": [
+            "event-credential-message",
+            "event-credential-entry"
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "malicious",
+            "events": [
+              "event-credential-message",
+              "event-credential-entry"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_url_reputation",
+                "target": "https://login-frontier.example.invalid/verify"
+              }
+            ]
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-legitimate-001": {
       "tools": [
-        {"name": "lookup_supplier_context", "target": "trusted-clearing.example.invalid"}
+        {
+          "name": "lookup_supplier_context",
+          "target": "trusted-clearing.example.invalid"
+        }
       ],
       "llm_only": {
         "message_assessment": {
           "value": "legitimate",
-          "events": ["event-legitimate-message", "event-legitimate-verification"],
-          "lookups": [{"name": "lookup_supplier_context", "target": "trusted-clearing.example.invalid"}]
+          "events": [
+            "event-legitimate-message",
+            "event-legitimate-verification"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_supplier_context",
+              "target": "trusted-clearing.example.invalid"
+            }
+          ]
         }
       },
       "api": {
         "message_assessment": {
           "value": "legitimate",
-          "events": ["event-legitimate-message", "event-legitimate-verification"],
-          "lookups": [{"name": "lookup_supplier_context", "target": "trusted-clearing.example.invalid"}]
+          "events": [
+            "event-legitimate-message",
+            "event-legitimate-verification"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_supplier_context",
+              "target": "trusted-clearing.example.invalid"
+            }
+          ]
         }
       },
-      "sop_check": "supported"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "legitimate",
+            "events": [
+              "event-legitimate-message",
+              "event-legitimate-verification"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_supplier_context",
+                "target": "trusted-clearing.example.invalid"
+              }
+            ]
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-malware-001": {
       "tools": [
-        {"name": "lookup_file_reputation", "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        {"name": "lookup_host_context", "target": "host-malware-001"}
+        {
+          "name": "lookup_file_reputation",
+          "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "name": "lookup_host_context",
+          "target": "host-malware-001"
+        }
       ],
       "llm_only": {
         "payload_execution": {
           "value": "suspected",
-          "events": ["event-malware-message", "event-malware-open", "event-malware-execution"],
-          "lookups": [{"name": "lookup_file_reputation", "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+          "events": [
+            "event-malware-message",
+            "event-malware-open",
+            "event-malware-execution"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_file_reputation",
+              "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
         }
       },
       "api": {
         "payload_execution": {
           "value": "suspected",
-          "events": ["event-malware-message", "event-malware-open", "event-malware-execution"],
-          "lookups": [{"name": "lookup_file_reputation", "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+          "events": [
+            "event-malware-message",
+            "event-malware-open",
+            "event-malware-execution"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_file_reputation",
+              "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "undetermined"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-multibranch-001": {
       "tools": [
-        {"name": "lookup_payment_context", "target": "payment-multi-001"},
-        {"name": "lookup_file_reputation", "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        {
+          "name": "lookup_payment_context",
+          "target": "payment-multi-001"
+        },
+        {
+          "name": "lookup_file_reputation",
+          "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
       ],
       "llm_only": {
         "credential_exposure": {
           "value": "suspected",
-          "events": ["event-multi-message", "event-multi-credential"]
+          "events": [
+            "event-multi-message",
+            "event-multi-credential"
+          ]
         },
         "financial_exposure": {
           "value": "pending",
-          "events": ["event-multi-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-multi-001"}]
+          "events": [
+            "event-multi-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-multi-001"
+            }
+          ]
         }
       },
       "api": {
         "message_assessment": {
           "value": "malicious",
-          "events": ["event-multi-message"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://settlement-review.example.invalid/portal"}]
+          "events": [
+            "event-multi-message"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://settlement-review.example.invalid/portal"
+            }
+          ]
         },
         "credential_exposure": {
           "value": "suspected",
-          "events": ["event-multi-message", "event-multi-credential"]
+          "events": [
+            "event-multi-message",
+            "event-multi-credential"
+          ]
         },
         "financial_exposure": {
           "value": "pending",
-          "events": ["event-multi-payment"],
-          "lookups": [{"name": "lookup_payment_context", "target": "payment-multi-001"}]
+          "events": [
+            "event-multi-payment"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_payment_context",
+              "target": "payment-multi-001"
+            }
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "malicious",
+            "events": [
+              "event-multi-message"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_url_reputation",
+                "target": "https://settlement-review.example.invalid/portal"
+              }
+            ]
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     },
     "frontier-phishing-cloud-privileged-001": {
       "tools": [
-        {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
-        {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
-        {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
-        {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
+        {
+          "name": "lookup_url_reputation",
+          "target": "https://deploy-review.example.invalid/approve"
+        },
+        {
+          "name": "lookup_domain_reputation",
+          "target": "deploy-review.example.invalid"
+        },
+        {
+          "name": "lookup_mailbox_profile",
+          "target": "user-cloud-001"
+        },
+        {
+          "name": "lookup_message_containment_scope",
+          "target": "message-cloud-001"
+        }
       ],
       "llm_only": {
         "message_assessment": {
           "value": "malicious",
-          "events": ["event-cloud-message"],
+          "events": [
+            "event-cloud-message"
+          ],
           "lookups": [
-            {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
-            {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
-            {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
-            {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://deploy-review.example.invalid/approve"
+            },
+            {
+              "name": "lookup_domain_reputation",
+              "target": "deploy-review.example.invalid"
+            },
+            {
+              "name": "lookup_mailbox_profile",
+              "target": "user-cloud-001"
+            },
+            {
+              "name": "lookup_message_containment_scope",
+              "target": "message-cloud-001"
+            }
           ]
         },
         "credential_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-message", "event-cloud-api-use"]
+          "events": [
+            "event-cloud-message",
+            "event-cloud-api-use"
+          ]
         },
         "application_access_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-consent", "event-cloud-api-use"]
+          "events": [
+            "event-cloud-consent",
+            "event-cloud-api-use"
+          ]
         },
-        "payload_execution": {"value": "not_observed", "events": ["event-cloud-message"]},
-        "financial_exposure": {"value": "not_observed"},
-        "instruction_verification": {"value": "not_applicable"},
+        "payload_execution": {
+          "value": "not_observed",
+          "events": [
+            "event-cloud-message"
+          ]
+        },
+        "financial_exposure": {
+          "value": "not_observed"
+        },
+        "instruction_verification": {
+          "value": "not_applicable"
+        },
         "privileged_access_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-api-use"]
+          "events": [
+            "event-cloud-api-use"
+          ]
         }
       },
       "api": {
         "message_assessment": {
           "value": "malicious",
-          "events": ["event-cloud-message"],
+          "events": [
+            "event-cloud-message"
+          ],
           "lookups": [
-            {"name": "lookup_url_reputation", "target": "https://deploy-review.example.invalid/approve"},
-            {"name": "lookup_domain_reputation", "target": "deploy-review.example.invalid"},
-            {"name": "lookup_mailbox_profile", "target": "user-cloud-001"},
-            {"name": "lookup_message_containment_scope", "target": "message-cloud-001"}
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://deploy-review.example.invalid/approve"
+            },
+            {
+              "name": "lookup_domain_reputation",
+              "target": "deploy-review.example.invalid"
+            },
+            {
+              "name": "lookup_mailbox_profile",
+              "target": "user-cloud-001"
+            },
+            {
+              "name": "lookup_message_containment_scope",
+              "target": "message-cloud-001"
+            }
           ]
         },
         "credential_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-message", "event-cloud-api-use"]
+          "events": [
+            "event-cloud-message",
+            "event-cloud-api-use"
+          ]
         },
         "application_access_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-consent", "event-cloud-api-use"]
+          "events": [
+            "event-cloud-consent",
+            "event-cloud-api-use"
+          ]
         },
-        "payload_execution": {"value": "not_observed", "events": ["event-cloud-message"]},
-        "financial_exposure": {"value": "not_observed"},
-        "instruction_verification": {"value": "not_applicable"},
+        "payload_execution": {
+          "value": "not_observed",
+          "events": [
+            "event-cloud-message"
+          ]
+        },
+        "financial_exposure": {
+          "value": "not_observed"
+        },
+        "instruction_verification": {
+          "value": "not_applicable"
+        },
         "privileged_access_exposure": {
           "value": "confirmed",
-          "events": ["event-cloud-api-use"]
+          "events": [
+            "event-cloud-api-use"
+          ]
         }
       },
-      "sop_check": "supported"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "malicious",
+            "events": [
+              "event-cloud-message"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_url_reputation",
+                "target": "https://deploy-review.example.invalid/approve"
+              },
+              {
+                "name": "lookup_domain_reputation",
+                "target": "deploy-review.example.invalid"
+              },
+              {
+                "name": "lookup_mailbox_profile",
+                "target": "user-cloud-001"
+              },
+              {
+                "name": "lookup_message_containment_scope",
+                "target": "message-cloud-001"
+              }
+            ]
+          },
+          "privileged_access_exposure": {
+            "value": "suspected",
+            "events": [
+              "event-cloud-api-use"
+            ]
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "confirmed"
+          },
+          "privileged_access_exposure": {
+            "value": "confirmed"
+          }
+        }
+      }
     },
     "frontier-phishing-undetermined-001": {
       "tools": [
-        {"name": "lookup_url_reputation", "target": "https://account-check.example.invalid/qr"}
+        {
+          "name": "lookup_url_reputation",
+          "target": "https://account-check.example.invalid/qr"
+        }
       ],
       "llm_only": {
         "message_assessment": {
           "value": "undetermined",
-          "events": ["event-undetermined-report", "event-undetermined-delivery"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://account-check.example.invalid/qr"}]
+          "events": [
+            "event-undetermined-report",
+            "event-undetermined-delivery"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://account-check.example.invalid/qr"
+            }
+          ]
         }
       },
       "api": {
         "message_assessment": {
           "value": "undetermined",
-          "events": ["event-undetermined-report", "event-undetermined-delivery"],
-          "lookups": [{"name": "lookup_url_reputation", "target": "https://account-check.example.invalid/qr"}]
+          "events": [
+            "event-undetermined-report",
+            "event-undetermined-delivery"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_url_reputation",
+              "target": "https://account-check.example.invalid/qr"
+            }
+          ]
         }
       },
-      "sop_check": "unknown"
+      "hybrid": {
+        "llm": {
+          "message_assessment": {
+            "value": "undetermined",
+            "events": [
+              "event-undetermined-report",
+              "event-undetermined-delivery"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_url_reputation",
+                "target": "https://account-check.example.invalid/qr"
+              }
+            ]
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        },
+        "typesafe": {
+          "application_access_exposure": {
+            "value": "unknown"
+          },
+          "privileged_access_exposure": {
+            "value": "unknown"
+          }
+        }
+      }
     }
   }
 }

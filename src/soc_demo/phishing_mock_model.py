@@ -85,6 +85,14 @@ class PhishingMockModelClient:
                 raise ModelError("mock decision requires every selected MCP result")
             findings = self.script["llm_only"]
             evidence = tuple(item["output"] for item in delivered)
+        elif self.arm is ExperimentArm.API_LLM_TYPESAFE:
+            if request.call_id != "routed-llm-assessment" or request.tools:
+                raise ModelError("routed LLM assessment requires its assigned questions")
+            findings = self.script["hybrid"]["llm"]
+            enrichment = request.input.get("enrichment")
+            if not isinstance(enrichment, Mapping):
+                raise ModelError("routed LLM assessment requires shared enrichment")
+            evidence = tuple(enrichment.values())
         else:
             if request.call_id != "api-llm-decision" or request.tools:
                 raise ModelError("mock API+LLM decision requires precomputed enrichment")
@@ -95,6 +103,17 @@ class PhishingMockModelClient:
             evidence = tuple(enrichment.values())
         judgments = []
         contract = phishing_decision_contract()
+        contract_input = request.input.get("decision_contract")
+        if isinstance(contract_input, Mapping):
+            questions = contract_input.get("questions")
+            if not isinstance(questions, list) or not questions:
+                raise ModelError("mock model request requires assigned contract questions")
+            question_ids = tuple(
+                item.get("question_id") for item in questions if isinstance(item, Mapping)
+            )
+            if len(question_ids) != len(questions):
+                raise ModelError("mock model request has invalid contract questions")
+            contract = contract.select_questions(question_ids)
         known_events = {
             item.get("event_id") for item in visible_case.get("events", ())
             if isinstance(item, Mapping)
@@ -126,8 +145,12 @@ class PhishingMockModelClient:
                 "value": finding.get("value", question.uncertain_value),
                 "evidence_refs": refs,
             })
-        unresolved = any(item["value"] in {"unknown", "undetermined", "suspected"}
-                         for item in judgments)
+        unresolved = any(
+            item["value"] in {
+                question.uncertain_value, "suspected",
+            }
+            for item, question in zip(judgments, contract.questions, strict=True)
+        )
         output = {
             "judgments": judgments, "evidence_refs": [], "action_proposals": [],
             "reviews": [], "abstained": unresolved, "escalated": unresolved,

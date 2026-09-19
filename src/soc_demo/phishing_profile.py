@@ -25,6 +25,7 @@ from .domain import (
     ScenarioFamily,
     TypeSafePlacement,
 )
+from .decision_routing import TaskRoutingPlan
 from .errors import WorkflowError
 from .experiment import (
     AnalystCostModel,
@@ -204,12 +205,14 @@ def load_phishing_experiment_profile(
     if not isinstance(document, Mapping) or type(document.get("schema_version")) is not int:
         raise WorkflowError("phishing profile must declare an integer schema_version")
     schema_version = document["schema_version"]
-    required = schema_one_fields | (
-        {"approval_simulation_scripts"} if schema_version == 2 else set()
-    )
+    required = schema_one_fields
+    if schema_version >= 2:
+        required |= {"approval_simulation_scripts"}
+    if schema_version >= 3:
+        required |= {"decision_routing"}
     if set(document) != required:
         raise WorkflowError(f"phishing profile fields do not match schema version {schema_version}")
-    if schema_version not in {1, 2}:
+    if schema_version not in {1, 2, 3}:
         raise WorkflowError("unsupported phishing profile schema version")
 
     profile_id = _identifier(document["profile_id"], "profile_id")
@@ -245,15 +248,22 @@ def load_phishing_experiment_profile(
         raise WorkflowError("mock scripts must define exactly the profile scenarios")
     approval_simulations = (
         load_approval_simulation_plans(resolve_path("approval_simulation_scripts"))
-        if schema_version == 2 else {}
+        if schema_version >= 2 else {}
     )
     if not set(approval_simulations).issubset(scenario_ids):
         raise WorkflowError("approval simulation scripts reference an unknown scenario")
+    decision_routing = None
+    if schema_version >= 3:
+        decision_routing = TaskRoutingPlan.from_mapping(document["decision_routing"])
+        decision_routing.validate_contract(phishing_decision_contract())
 
     cost_model = _analyst_cost_model(document["analyst_rates"], analyst_version)
     review_timing = _review_timing(document["review_timing"])
     analyst_responses = _analyst_responses(document["analyst_responses"], scenario_ids)
     calls = _provider_calls(document["provider_calls"])
+    policy_latency_ms = _nonnegative_integer(
+        document["policy_latency_ms"], "policy_latency_ms",
+    )
     client_factory = PhishingMockClientFactory(
         scripts,
         calls["model_latency_ms"],
@@ -281,8 +291,11 @@ def load_phishing_experiment_profile(
         "max_mcp_tool_calls": _positive_integer(
             document["max_mcp_tool_calls"], "max_mcp_tool_calls",
         ),
+        "policy_latency_ms": policy_latency_ms,
         "decision_postprocessors": [PHISHING_RESPONSE_PLANNER_VERSION],
     }
+    if decision_routing is not None:
+        settings["decision_routing"] = decision_routing.as_input()
     factories = {
         arm: CorpusRunFactory(
             run_group=run_group,
@@ -295,9 +308,7 @@ def load_phishing_experiment_profile(
             review_timing=review_timing,
             analyst_version=analyst_version,
             analyst_responses=analyst_responses,
-            policy_latency_ms=_nonnegative_integer(
-                document["policy_latency_ms"], "policy_latency_ms",
-            ),
+            policy_latency_ms=policy_latency_ms,
             cache_latency_ms=_nonnegative_integer(
                 document["cache_latency_ms"], "cache_latency_ms",
             ),
@@ -332,7 +343,7 @@ def _configuration(
     if arm is ExperimentArm.API_TYPESAFE:
         placements = (TypeSafePlacement.PRIMARY_DECISION,)
     elif arm is ExperimentArm.API_LLM_TYPESAFE:
-        placements = (TypeSafePlacement.SOP_CHECK,)
+        placements = (TypeSafePlacement.ROUTING,)
     return RunConfiguration(
         configuration_id=f"{profile_id}-{arm.value}",
         arm=arm,
