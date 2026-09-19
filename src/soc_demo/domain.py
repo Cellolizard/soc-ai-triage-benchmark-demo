@@ -1319,10 +1319,10 @@ class ExperimentRun:
         for gate_decision in self.action_gate_decisions:
             gated_proposal = gate_decision.proposal
             if gate_decision.requirement_ref is not None and (
-                gate_decision.requirement_ref.artifact_id != "AUTH-03"
+                gate_decision.requirement_ref.artifact_id not in {"AUTH-03", "EM-HI-03"}
                 or gate_decision.requirement_ref.version != self.sop_bundle_ref.version
             ):
-                raise SchemaError("action gate requirement must identify this run's AUTH-03")
+                raise SchemaError("action gate requirement must identify this run's SOP")
             request = gate_decision.approval_request
             if request is not None and any(
                 ref.version != self.sop_bundle_ref.version

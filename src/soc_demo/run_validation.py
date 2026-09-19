@@ -14,7 +14,7 @@ from .actions import (
     AuthorizationDecision,
 )
 from .action_scripts import ActionSimulationScript, EffectState
-from .action_gates.message_quarantine import routing_matches_gate
+from .action_gates import routing_matches_gate
 from .approvals import (
     ApprovalPlan,
     ApprovalPrincipal,
@@ -62,11 +62,15 @@ from .domain import (
     ExperimentRun,
     Judgment,
     PendingApprovalRequest,
+    RequirementKind,
     ReviewOutcome,
     ReviewRequest,
     ReviewResolution,
     RunMode,
     SchemaError,
+    SopBundle,
+    SopDocument,
+    SopRequirement,
     to_json,
 )
 from .experiment import AnalystCostModel, AnalystRate, ExperimentInput, TriageResult
@@ -84,6 +88,7 @@ from .metrics import calculate_run_metrics
 from .mcp import McpToolDefinition, McpToolExecution, McpToolExecutionStatus
 from .models import ToolCall
 from .scenarios import load_scenario, validate_scenario_ref
+from .sops import ResolvedSopBundle
 from .trace import StageSpan
 
 
@@ -141,7 +146,15 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             failure=triage["failure"],
             approval_stage_ids=approval_stage_ids,
         )
-    _validate_action_gate_evidence(run, case)
+    has_endpoint_gate = any(
+        gate.proposal.action_name == "isolate_endpoint"
+        for gate in run.action_gate_decisions
+    )
+    sop_bundle = (
+        _record(ResolvedSopBundle, inputs["sop_bundle"])
+        if has_endpoint_gate and inputs.get("sop_bundle") is not None else None
+    )
+    _validate_action_gate_evidence(run, case, sop_bundle)
     expected_task_stage_ids = set(approval_stage_ids)
     if investigation is not None:
         expected_task_stage_ids.update(
@@ -424,7 +437,7 @@ def _validate_role_approvals(action, run):
             raise SchemaError("recorded action invocation lacks required role approvals")
 
 
-def _validate_action_gate_evidence(run, case):
+def _validate_action_gate_evidence(run, case, sop_bundle):
     known = Counter([("case", case.case_id)])
     for source_type, records, attribute in (
         ("alert", case.alerts, "alert_id"),
@@ -434,8 +447,13 @@ def _validate_action_gate_evidence(run, case):
     ):
         known.update((source_type, getattr(record, attribute)) for record in records)
     for gate in run.action_gate_decisions:
-        if not routing_matches_gate(gate, run.enrichment_attempts):
-            raise SchemaError("saved action route does not match its mailbox evidence")
+        decision = next((record for record in run.decisions if {
+            "process_execution", "containment_eligibility",
+        }.issubset({item.question_id for item in record.judgments})), None)
+        if not routing_matches_gate(
+            gate, case, decision, run.enrichment_attempts, sop_bundle,
+        ):
+            raise SchemaError("saved action route does not match its source evidence and SOP")
         refs = list(gate.proposal.evidence_refs)
         refs.extend(
             reference for condition in gate.conditions
@@ -451,6 +469,31 @@ def _validate_action_gate_evidence(run, case):
 
 
 _CONVERTERS = {
+    ResolvedSopBundle: {
+        "bundle": lambda value: _record(SopBundle, value),
+        "requirements": lambda value: _records(SopRequirement, value),
+        "inherited_bundle_refs": lambda value: _records(ArtifactRef, value),
+        "overridden_requirement_refs": lambda value: _records(ArtifactRef, value),
+    },
+    SopBundle: {
+        "documents": lambda value: _records(SopDocument, value),
+        "requirements": lambda value: _records(SopRequirement, value),
+        "parent_bundle_ref": lambda value: (
+            _record(ArtifactRef, value) if value is not None else None
+        ),
+    },
+    SopDocument: {
+        "parent_document_ref": lambda value: (
+            _record(ArtifactRef, value) if value is not None else None
+        ),
+        "links": lambda value: _records(ArtifactRef, value),
+    },
+    SopRequirement: {
+        "kind": RequirementKind,
+        "override_of": lambda value: (
+            _record(ArtifactRef, value) if value is not None else None
+        ),
+    },
     InvestigationConfig: {
         "scripts": lambda value: _records(HumanTaskScript, value),
         "mcp_tool_definitions": lambda value: _records(McpToolDefinition, value),

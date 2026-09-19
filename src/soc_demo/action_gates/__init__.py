@@ -12,7 +12,14 @@ from ..domain import (
     EnrichmentAttempt,
 )
 from ..sops import ResolvedSopBundle
-from .message_quarantine import evaluate_message_quarantine
+from .endpoint_isolation import (
+    evaluate_endpoint_isolation,
+    routing_matches_gate as endpoint_routing_matches_gate,
+)
+from .message_quarantine import (
+    evaluate_message_quarantine,
+    routing_matches_gate as message_routing_matches_gate,
+)
 
 
 GateEvaluator = Callable[
@@ -28,6 +35,7 @@ GateEvaluator = Callable[
 ]
 
 _ACTION_GATES: dict[str, tuple[GateEvaluator, ...]] = {
+    "isolate_endpoint": (evaluate_endpoint_isolation,),
     "quarantine_message": (evaluate_message_quarantine,),
 }
 
@@ -46,3 +54,18 @@ def evaluate_action_gates(
         for proposal in proposals
         for evaluator in _ACTION_GATES.get(proposal.action_name, ())
     )
+
+
+def routing_matches_gate(
+    gate: ActionGateDecision,
+    case: Case,
+    decision: DecisionRecord | None,
+    attempts: tuple[EnrichmentAttempt, ...],
+    sop_bundle: ResolvedSopBundle | None,
+) -> bool:
+    """Check whether a saved action route still matches its source records."""
+    if gate.proposal.action_name == "quarantine_message":
+        return message_routing_matches_gate(gate, attempts)
+    if gate.proposal.action_name == "isolate_endpoint" and decision is not None:
+        return endpoint_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
+    return False
