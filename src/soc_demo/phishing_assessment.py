@@ -138,7 +138,7 @@ class PhishingAssessmentPolicy:
             )
             if not instructions.scope_complete:
                 instruction_gaps += " Instruction scope review remains incomplete."
-            message_scope = _message_intent_scope(events)
+            message_scope = message_intent_scope(events)
             assess_message_intent = (
                 "message_assessment" in unresolved and message_scope is not None
             )
@@ -315,7 +315,8 @@ def _event_ref(event):
     return EvidenceRef("event", event.event_id)
 
 
-def _message_intent_scope(events):
+def message_intent_scope(events):
+    """Return the uniquely identified message available for intent review."""
     messages = tuple(
         event for event in events
         if event.event_type == "message_received"

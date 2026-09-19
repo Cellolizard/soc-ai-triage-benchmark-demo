@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from soc_demo.api_typesafe import TypeSafePolicyContext
-from soc_demo.domain import AnalystTier
+from soc_demo.domain import AnalystTier, Event, EvidenceRef
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment import ReviewStep
 from soc_demo.phishing_decision import phishing_decision_contract
@@ -67,6 +67,40 @@ class PhishingTypeSafeAssessmentTest(unittest.TestCase):
             evidence_by_step={},
             response=response,
         ))
+
+    def test_unique_message_intent_review_can_finalize_the_contract_finding(self):
+        scenario = make_scenario()
+        message = Event(
+            event_id="event-message-received",
+            source_namespace="google-workspace-lab",
+            event_type="message_received",
+            occurred_at=TIMESTAMP,
+            payload={"message_id": "message-1", "recipient": "analyst@frontier.example"},
+        )
+        alert, = scenario.case.alerts
+        case = replace(
+            scenario.case,
+            alerts=(replace(alert, event_ids=(*alert.event_ids, message.event_id)),),
+            events=(*scenario.case.events, message),
+        )
+
+        result = self.policy.evaluate(TypeSafePolicyContext(
+            case=case,
+            evidence_by_step={},
+            response=make_response({"message_assessment": "undetermined"}),
+        ))
+
+        review, = result.review_specs
+        self.assertEqual(review.assessment_question_id, "message_assessment")
+        self.assertEqual(
+            review.permitted_responses,
+            (
+                "malicious", "legitimate", "unwanted", "undetermined",
+                "continue_investigation", "escalate",
+            ),
+        )
+        self.assertIn("message-1", review.reason)
+        self.assertIn(EvidenceRef("event", message.event_id), review.evidence_refs)
 
     def test_unresolved_findings_request_question_specific_tier_2_review(self):
         result = self.evaluate(make_response({
