@@ -6,10 +6,10 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .decision_contracts import DecisionContract
 from .domain import Evaluation, ExperimentArm, Scenario
 from .errors import WorkflowError
 from .metrics import evaluate_ground_truth, trace_from_action, trace_from_triage
-from .phishing_decision import phishing_decision_contract
 from .scenario_execution import CorpusRun
 
 
@@ -108,13 +108,23 @@ def summarize_corpus_evaluations(
     } != set(run_by_id):
         raise WorkflowError("evaluations must cover each selected run exactly once")
 
-    expected_question_ids = tuple(
-        question.question_id for question in phishing_decision_contract().questions
-    )
-    expected_question_set = set(expected_question_ids)
     scenarios = {
         run.entry.scenario.scenario_id: run.entry.scenario for run in selected_runs
     }
+    contracts: dict[str, DecisionContract] = {}
+    for run in selected_runs:
+        scenario_id = run.entry.scenario.scenario_id
+        contract = run.experiment_input.decision_contract
+        if contract is None:
+            raise WorkflowError(
+                f"scenario {scenario_id} requires a decision contract for coverage reporting"
+            )
+        if scenario_id in contracts and contract != contracts[scenario_id]:
+            raise WorkflowError(
+                f"scenario {scenario_id} runs must share a decision contract"
+            )
+        contracts[scenario_id] = contract
+
     scenario_coverage = []
     label_counts: dict[str, int] = {}
     required_action_counts: dict[str, int] = {}
@@ -123,6 +133,10 @@ def summarize_corpus_evaluations(
         ground_truth = scenario.ground_truth
         if ground_truth is None:
             raise WorkflowError(f"scenario {scenario_id} has no ground truth")
+        expected_question_ids = tuple(
+            question.question_id for question in contracts[scenario_id].questions
+        )
+        expected_question_set = set(expected_question_ids)
         authored_ids = {item.question_id for item in ground_truth.judgments}
         labeled_ids = tuple(sorted(authored_ids & expected_question_set))
         missing_ids = tuple(sorted(expected_question_set - authored_ids))
@@ -174,7 +188,7 @@ def summarize_corpus_evaluations(
             mean_score=mean_score,
         ))
 
-    possible_total = len(scenarios) * len(expected_question_ids)
+    possible_total = sum(len(contract.questions) for contract in contracts.values())
     return CorpusEvaluationSummary(
         evaluator_version=EVALUATOR_VERSION,
         scenario_count=len(scenarios),
