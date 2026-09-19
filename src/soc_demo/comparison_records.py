@@ -72,7 +72,7 @@ class ArmComparisonSummary:
 
 @dataclass(frozen=True, slots=True)
 class ComparisonReport:
-    """Contain reproducible triage comparisons without ranking architectures."""
+    """Contain reproducible run comparisons without ranking architectures."""
 
     baseline_arm: ExperimentArm
     mode: RunMode
@@ -82,7 +82,7 @@ class ComparisonReport:
     pair_count: int
     comparisons: tuple[RunComparison, ...]
     summaries: tuple[ArmComparisonSummary, ...]
-    comparison_version: str = "paired-triage-v1"
+    comparison_version: str = "paired-terminal-run-v2"
 
 
 def _require_identifier(value: object, name: str) -> None:

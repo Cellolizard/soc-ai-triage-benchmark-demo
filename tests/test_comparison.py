@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from collections import defaultdict
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +13,7 @@ from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.domain import ExperimentArm, to_json
 from soc_demo.models import ModelResponseStatus, ModelUsage
+from soc_demo.phishing_profile import load_phishing_experiment_profile
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunStoreError
 from soc_demo.sqlite_runs import SqliteRunStore
@@ -69,6 +71,42 @@ class ComparisonTest(unittest.TestCase):
             self.assertEqual(summary.aggregate.run_count, 1)
             self.assertEqual(summary.latency_pair_count, 1)
             self.assertEqual(summary.cost_pair_count, 1)
+
+    def test_compares_simulated_action_outcomes_with_triage_measurements(self):
+        root = Path(__file__).parents[1]
+        profile = load_phishing_experiment_profile(
+            root / "profiles/frontier-bank/phishing-mock-v2.json"
+        )
+        runs = profile.run()
+        snapshots = tuple(capture_run(
+            run.experiment_input, run.triage_result, run.action_result,
+            investigation_config=run.investigation_config,
+        ) for run in runs)
+        by_scenario = defaultdict(dict)
+        for snapshot in snapshots:
+            by_scenario[snapshot.summary.scenario_id][snapshot.summary.arm] = (
+                snapshot.summary.run_id
+            )
+        pairs = tuple(ComparisonPair(
+            scenario_id,
+            tuple(run_ids[arm] for arm in ExperimentArm),
+        ) for scenario_id, run_ids in sorted(by_scenario.items()))
+
+        report = compare_runs(
+            LookupStore(snapshots), pairs,
+            baseline_arm=ExperimentArm.API_ONLY,
+        )
+
+        self.assertEqual(report.pair_count, 8)
+        self.assertEqual(len(report.comparisons), 8 * len(ExperimentArm))
+        for comparison in report.comparisons:
+            with self.subTest(arm=comparison.arm):
+                expected = int(
+                    comparison.metrics.scenario_id == "frontier-phishing-cloud-privileged-001"
+                )
+                self.assertEqual(comparison.metrics.action_attempt_count, expected)
+                self.assertEqual(comparison.metrics.action_success_count, expected)
+                self.assertEqual(comparison.metrics.action_dispatch_count, expected)
 
     def test_non_api_baseline_produces_signed_deltas(self):
         snapshots = tuple(

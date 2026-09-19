@@ -6,9 +6,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 
+from .action_scripts import ActionSimulationScript
 from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness, check_pending_route_plan
 from .approvals import ApprovalError, ApprovalRecord, RoleApprovalPolicy, approval_binding_hash
-from .domain import ActionGateDecision, ApprovalRole, ReviewOutcome
+from .domain import ActionGateDecision, ActionReleaseDecision, ApprovalRole, ReviewOutcome
 from .human_task_service import HumanTaskService
 from .human_tasks import (
     HumanLaborRate,
@@ -103,6 +104,7 @@ class ApprovalSimulationPlan:
     policy: RoleApprovalPolicy
     owner_bindings: tuple[OwnerIdentityBinding, ...]
     scripts: tuple[ApprovalResponseScript, ...]
+    action_script: ActionSimulationScript | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.policy, RoleApprovalPolicy):
@@ -115,6 +117,10 @@ class ApprovalSimulationPlan:
             not isinstance(item, ApprovalResponseScript) for item in self.scripts
         ):
             raise ApprovalError("scripts must contain ApprovalResponseScript values")
+        if self.action_script is not None and not isinstance(
+            self.action_script, ActionSimulationScript
+        ):
+            raise ApprovalError("action_script must be an ActionSimulationScript value")
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +135,7 @@ class ApprovalSimulationTrace:
     base_analyst_cost_usd: str
     base_unknown_charge_count: int
     base_stage_span_count: int
+    release_decision: ActionReleaseDecision | None = None
 
     def __post_init__(self) -> None:
         _identifier(self.gate_id, "gate_id")
@@ -141,6 +148,17 @@ class ApprovalSimulationTrace:
         _decimal(self.base_analyst_cost_usd, "base_analyst_cost_usd")
         _duration(self.base_unknown_charge_count, "base_unknown_charge_count")
         _duration(self.base_stage_span_count, "base_stage_span_count")
+        if self.release_decision is not None:
+            if not isinstance(self.release_decision, ActionReleaseDecision):
+                raise ApprovalError("release_decision must be an ActionReleaseDecision value")
+            if self.release_decision.gate_id != self.gate_id:
+                raise ApprovalError("release_decision must identify the simulated gate")
+            if (
+                self.result.readiness.plan is None
+                or self.release_decision.proposal.proposal_id
+                != self.result.readiness.plan.proposal_id
+            ):
+                raise ApprovalError("release_decision must match the approval plan")
 
 
 def simulate_pending_approvals(

@@ -1,4 +1,4 @@
-"""Validate explicit pairings of saved triage runs without executing them."""
+"""Validate explicit pairings of saved terminal runs without executing them."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ _CONFIGURATION_FIELDS = (
     "arm", "mode", "cache_mode", "decision_access", "llm_model", "typesafe_model",
     "typesafe_placements", "settings",
 )
+_SCENARIO_CONFIGURATION_SETTINGS = ("approval_simulation_plan_ref",)
 _MISSING = object()
 
 
@@ -70,9 +71,18 @@ def validate_pairs(
         expected_arms = arm_set
 
         controls: dict[str, Any] | None = None
+        action_policy: Any = _MISSING
         for arm, document in zip(arms, documents):
-            if document["action_result"] is not None:
-                raise ComparisonError("action_result must be None for triage comparisons")
+            action_result = document["action_result"]
+            if action_result is not None:
+                current_action_policy = action_result.get("role_approval_policy")
+                if action_policy is not _MISSING and not _same_json(
+                    current_action_policy, action_policy,
+                ):
+                    raise ComparisonError(
+                        "action_result.role_approval_policy must match within each pair"
+                    )
+                action_policy = current_action_policy
             inputs = document["experiment_input"]
             spec = inputs["spec"]
             configuration = spec["configuration"]
@@ -119,8 +129,7 @@ def validate_pairs(
                         )
                     models[name] = model
 
-            treatment = {name: value for name, value in configuration.items()
-                         if name not in {"configuration_id", "seed"}}
+            treatment = _arm_treatment(configuration)
             if arm in configurations:
                 previous = configurations[arm]
                 for name in _CONFIGURATION_FIELDS:
@@ -140,6 +149,19 @@ def _required(record: dict[str, Any], name: str, label: str) -> Any:
     if name not in record:
         raise ComparisonError(f"{label} is required")
     return record[name]
+
+
+def _arm_treatment(configuration: dict[str, Any]) -> dict[str, Any]:
+    """Return arm controls without references pinned to individual scenarios."""
+    treatment = {name: value for name, value in configuration.items()
+                 if name not in {"configuration_id", "seed"}}
+    settings = treatment.get("settings")
+    if isinstance(settings, dict):
+        treatment["settings"] = {
+            name: value for name, value in settings.items()
+            if name not in _SCENARIO_CONFIGURATION_SETTINGS
+        }
+    return treatment
 
 
 def _shared_investigation_configuration(document: dict[str, Any]) -> dict[str, Any] | None:

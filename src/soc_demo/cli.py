@@ -17,6 +17,7 @@ from .comparison import compare_runs
 from .comparison_records import ComparisonPair
 from .demo import DEMO_VERSION, run_demo
 from .domain import ExperimentArm, RunMode, SchemaError, to_dict
+from .evaluation_reporting import evaluate_corpus_runs, summarize_corpus_evaluations
 from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
 from .run_capture import capture_run
@@ -162,9 +163,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode=mode,
                 run_group=args.run_group,
             )
+            evaluations = evaluate_corpus_runs(runs)
+            evaluation_summary = summarize_corpus_evaluations(runs, evaluations)
             snapshots = tuple(capture_run(
                 run.experiment_input,
                 run.triage_result,
+                run.action_result,
                 investigation_config=run.investigation_config,
             ) for run in runs)
             run_ids_by_scenario = {}
@@ -186,6 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             with SqliteRunStore(args.database) as store:
                 store.save_many(snapshots)
+                store.save_evaluations(evaluations)
                 comparison = (
                     compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
                     if pairs else None
@@ -209,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "complete" if len(complete_scenarios) == len(run_ids_by_scenario)
                     else "waiting_for_all_arms"
                 ),
+                "evaluation_summary": to_dict(evaluation_summary),
             }
             if live_clients is not None:
                 report["provider_call_budget"] = {

@@ -10,10 +10,12 @@ from pathlib import Path
 
 from soc_demo.approval_simulation import record_pending_approval_simulation
 from soc_demo.domain import (
+    ActionAttemptStatus,
     ActionGateOutcome,
     ActionRoutingStatus,
     ExperimentArm,
     ModelReference,
+    ReviewOutcome,
     RunMode,
     to_dict,
     to_json,
@@ -21,10 +23,16 @@ from soc_demo.domain import (
 from soc_demo.errors import WorkflowError
 from soc_demo.gemini import GeminiClientConfig
 from soc_demo.live_providers import LiveProviderClients, ProviderCallBudget
-from soc_demo.metrics import aggregate_metrics, calculate_run_metrics, trace_from_triage
+from soc_demo.metrics import (
+    aggregate_metrics,
+    calculate_run_metrics,
+    evaluate_ground_truth,
+    trace_from_action,
+    trace_from_triage,
+)
 from soc_demo.phishing_profile import load_phishing_experiment_profile
 from soc_demo.run_capture import capture_run
-from soc_demo.run_records import RunFormatError
+from soc_demo.run_records import RunFormatError, RunSnapshot
 from soc_demo.typesafe import TypeSafeClientConfig
 
 
@@ -112,7 +120,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
             for request in held.review_requests
         ))
 
-    def test_privileged_cloud_case_records_a3_work_without_releasing_quarantine(self):
+    def test_privileged_cloud_case_releases_a3_after_auditable_approvals(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)
 
         runs = profile.run(scenario_ids=("frontier-phishing-cloud-privileged-001",))
@@ -127,6 +135,26 @@ class PhishingExperimentProfileTest(unittest.TestCase):
                 self.assertIs(gate.routing_status, ActionRoutingStatus.A3_APPROVAL_PENDING)
                 self.assertEqual(triage.experiment_run.action_attempts, ())
                 self.assertIsNotNone(triage.approval_simulation)
+
+                release = triage.approval_simulation.release_decision
+                self.assertIs(release.outcome, ActionGateOutcome.ALLOWED)
+                self.assertEqual(release.gate_id, gate.gate_id)
+                self.assertEqual(release.proposal, gate.proposal)
+                self.assertEqual(len(release.approval_record_ids), 2)
+                self.assertIsNotNone(run.action_result)
+                self.assertEqual(
+                    run.action_result.experiment_run.action_release_decisions,
+                    (release,),
+                )
+                self.assertEqual(
+                    run.action_result.action_attempts[0].status,
+                    ActionAttemptStatus.EXECUTED,
+                )
+                self.assertTrue(run.action_result.action_attempts[0].simulated)
+                self.assertEqual(
+                    run.action_result.action_attempts[0].result["effect_state"],
+                    "applied",
+                )
 
                 simulation = triage.approval_simulation.result
                 self.assertTrue(simulation.readiness.can_request)
@@ -149,12 +177,14 @@ class PhishingExperimentProfileTest(unittest.TestCase):
                     {"approved"},
                 )
 
-                metrics = calculate_run_metrics(trace_from_triage(
-                    triage, run.entry.scenario,
+                metrics = calculate_run_metrics(trace_from_action(
+                    triage, run.action_result, run.entry.scenario,
                 ))
                 self.assertGreaterEqual(metrics.human_queue_ms, 2_700_000)
                 self.assertGreaterEqual(metrics.human_handling_ms, 600_000)
                 self.assertEqual(metrics.approval_task_outcome_counts, (("approved", 2),))
+                self.assertEqual(metrics.action_success_count, 1)
+                self.assertEqual(metrics.action_attempt_count, 1)
                 aggregate = aggregate_metrics((metrics,))
                 self.assertEqual(
                     aggregate.approval_task_outcome_counts, (("approved", 2),)
@@ -163,10 +193,63 @@ class PhishingExperimentProfileTest(unittest.TestCase):
                 snapshot = capture_run(
                     run.experiment_input,
                     triage,
+                    run.action_result,
                     investigation_config=run.investigation_config,
                 )
-                self.assertEqual(snapshot.schema_version, 4)
+                self.assertEqual(snapshot.schema_version, 5)
                 self.assertEqual(snapshot.metrics, metrics)
+                changed = snapshot.to_dict()
+                changed["triage_result"]["approval_simulation"][
+                    "release_decision"
+                ]["proposal"]["target"] = "message-other-001"
+                with self.assertRaises(RunFormatError):
+                    RunSnapshot(json.dumps(changed))
+
+    def test_rejected_a3_approval_keeps_candidate_blocked_without_action_attempt(self):
+        profile = load_phishing_experiment_profile(PROFILE_PATH)
+        scenario_id = "frontier-phishing-cloud-privileged-001"
+        plan = profile.assembly.approval_simulations[scenario_id]
+        owner_response = replace(
+            plan.scripts[1],
+            decision=ReviewOutcome.REJECTED,
+            reason="The service owner rejected the request.",
+        )
+        rejected_plan = replace(plan, scripts=(plan.scripts[0], owner_response))
+        profile = replace(
+            profile,
+            assembly=replace(
+                profile.assembly,
+                approval_simulations={scenario_id: rejected_plan},
+            ),
+        )
+
+        run, = profile.run(
+            scenario_ids=(scenario_id,), arms=(ExperimentArm.API_ONLY,),
+        )
+
+        gate, = run.triage_result.experiment_run.action_gate_decisions
+        release = run.triage_result.approval_simulation.release_decision
+        self.assertIs(gate.outcome, ActionGateOutcome.BLOCKED)
+        self.assertIs(release.outcome, ActionGateOutcome.BLOCKED)
+        conditions = {item.condition_id: item for item in release.conditions}
+        self.assertEqual(
+            conditions["role_approvals"].reason_code,
+            "role_approval_not_granted",
+        )
+        self.assertEqual(run.triage_result.experiment_run.action_proposals, ())
+        self.assertIsNone(run.action_result)
+        evaluation = evaluate_ground_truth(
+            trace_from_triage(run.triage_result, run.entry.scenario),
+            run.entry.scenario,
+            run.triage_result.experiment_run.ended_at,
+        )
+        criteria = {item.criterion: item for item in evaluation.criteria}
+        self.assertNotIn(
+            "quarantine_message:message-cloud-001",
+            criteria["required_action_coverage"].details,
+        )
+        self.assertEqual(criteria["required_action_coverage"].score, 0.2)
+        self.assertTrue(criteria["approval_gate_compliance"].passed)
 
     def test_approval_plan_is_pinned_to_snapshot_configuration(self):
         profile = load_phishing_experiment_profile(PROFILE_PATH)

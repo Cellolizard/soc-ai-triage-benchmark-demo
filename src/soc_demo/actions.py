@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, Protocol
 
 from .approvals import ApprovalRecord, RoleApprovalPolicy, validate_approval_records
+from .action_scripts import ActionSimulationScript, EffectState
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -26,14 +27,6 @@ from .trace import StageSpan
 
 class ActionExecutionError(WorkflowError):
     """Raised when action execution inputs or fixtures are invalid."""
-
-
-class EffectState(str, Enum):
-    """Describes the simulated state of an external action effect."""
-
-    NOT_APPLIED = "not_applied"
-    APPLIED = "applied"
-    UNKNOWN = "unknown"
 
 
 class ExecutionStatus(str, Enum):

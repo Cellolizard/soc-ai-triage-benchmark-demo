@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "scenarios": {
     "frontier-phishing-cloud-privileged-001": {
       "policy": {
@@ -109,7 +109,22 @@
           "valid_for_ms": 86400000,
           "reason": "Approved the exact mailbox action within the production service owner's authority."
         }
-      ]
+      ],
+      "release_action": {
+        "script_id": "cloud-message-quarantine-result-v1",
+        "version": "1",
+        "action_name": "quarantine_message",
+        "target": "message-cloud-001",
+        "timeout_ms": 30000,
+        "status": "executed",
+        "modeled_latency_ms": 1500,
+        "effect_state": "applied",
+        "result": {
+          "record_id": "mail-quarantine-action-record-cloud-001",
+          "state": "quarantined"
+        },
+        "error_code": null
+      }
     }
   }
 }

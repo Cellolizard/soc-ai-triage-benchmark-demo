@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .action_scripts import ActionSimulationScript, EffectState
 from .approval_routing import OwnerIdentityBinding
 from .approval_simulation import ApprovalResponseScript, ApprovalSimulationPlan
 from .approvals import (
@@ -17,7 +18,7 @@ from .approvals import (
     RoleApprovalPolicy,
     RoleGrant,
 )
-from .domain import ApprovalRole, ReviewOutcome
+from .domain import ActionAttemptStatus, ApprovalRole, ReviewOutcome
 from .errors import WorkflowError
 from .human_tasks import HumanLaborRate, HumanTaskPhase, HumanTaskPhaseKind
 
@@ -46,22 +47,31 @@ def load_approval_simulation_plans(
         raise WorkflowError("cannot load approval simulation plans") from error
     if not isinstance(document, Mapping) or set(document) != {"schema_version", "scenarios"}:
         raise WorkflowError("approval simulation file must contain schema_version and scenarios")
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+    if type(document["schema_version"]) is not int or document["schema_version"] not in {1, 2}:
         raise WorkflowError("unsupported approval simulation schema version")
     if not isinstance(document["scenarios"], Mapping) or not document["scenarios"]:
         raise WorkflowError("approval simulation scenarios must be a non-empty object")
     try:
         return {
-            scenario_id: _scenario_plan(scenario_id, value)
+            scenario_id: _scenario_plan(
+                scenario_id, value, document["schema_version"],
+            )
             for scenario_id, value in document["scenarios"].items()
         }
     except (KeyError, TypeError, ValueError) as error:
         raise WorkflowError("approval simulation scenario is invalid") from error
 
 
-def _scenario_plan(scenario_id: str, value: object) -> ApprovalSimulationPlan:
+def _scenario_plan(
+    scenario_id: str,
+    value: object,
+    schema_version: int,
+) -> ApprovalSimulationPlan:
     _identifier(scenario_id, "scenario ID")
-    record = _fields(value, {"policy", "owner_bindings", "responses"}, "scenario")
+    scenario_fields = {"policy", "owner_bindings", "responses"}
+    if schema_version == 2:
+        scenario_fields.add("release_action")
+    record = _fields(value, scenario_fields, "scenario")
     policy_data = _fields(
         record["policy"], {"version", "principals", "scopes", "plans"}, "policy",
     )
@@ -88,7 +98,30 @@ def _scenario_plan(scenario_id: str, value: object) -> ApprovalSimulationPlan:
             "decision", "valid_for_ms", "reason",
         },
     ))
-    return ApprovalSimulationPlan(policy, bindings, responses)
+    action_script = (
+        _action_script(record["release_action"])
+        if schema_version == 2 else None
+    )
+    return ApprovalSimulationPlan(policy, bindings, responses, action_script)
+
+
+def _action_script(value: object) -> ActionSimulationScript:
+    record = _fields(value, {
+        "script_id", "version", "action_name", "target", "timeout_ms", "status",
+        "modeled_latency_ms", "effect_state", "result", "error_code",
+    }, "release action")
+    return ActionSimulationScript(
+        _text(record.get("script_id"), "script_id"),
+        _text(record.get("version"), "version"),
+        _text(record.get("action_name"), "action_name"),
+        _text(record.get("target"), "target"),
+        _integer(record.get("timeout_ms"), "timeout_ms"),
+        ActionAttemptStatus(_text(record.get("status"), "status")),
+        _integer(record.get("modeled_latency_ms"), "modeled_latency_ms"),
+        EffectState(_text(record.get("effect_state"), "effect_state")),
+        record.get("result"),
+        _optional_text(record.get("error_code"), "error_code"),
+    )
 
 
 def _principal(value: object) -> ApprovalPrincipal:

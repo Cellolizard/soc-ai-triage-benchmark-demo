@@ -10,23 +10,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, TYPESAFE_ARMS, make_harness
-from soc_demo.actions import ActionExecutionService, EffectState, SimulatedActionResult
+from soc_demo.actions import ActionExecutionService, execution_input_from_triage
+from soc_demo.approvals import RoleApprovalPolicy
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.comparison_validation import validate_pairs
 from soc_demo.demo import DEMO_VERSION, run_demo
-from soc_demo.domain import ActionAttemptStatus, ArtifactRef, ExperimentArm, RunMode
-from soc_demo.experiment import ExperimentInput
+from soc_demo.domain import ArtifactRef, ExperimentArm, RunMode
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunSnapshot
 from soc_demo.sops import load_sop_bundle, resolve_sop_bundle
 from soc_demo.sqlite_runs import SqliteRunStore
-from test_actions import (
-    AllowPolicy,
-    RecordingSimulator,
-    make_spec_for_actions,
-    make_triage_input,
-    make_workflow_result,
-)
+from test_actions import DenyPolicy, RecordingSimulator, make_spec_for_actions
 from test_sqlite_runs import make_snapshot
 from test_workflow import make_scenario, make_spec
 
@@ -363,18 +357,26 @@ class ComparisonValidationTest(unittest.TestCase):
         ) for index, arm in enumerate(arms))
         self.assertIsNone(validate_pairs((paired(snapshots),), ExperimentArm.API_LLM))
 
-    def test_rejects_actual_captured_action_result(self):
-        scenario = make_scenario()
-        experiment_input = ExperimentInput(make_spec(scenario), scenario)
-        simulator = RecordingSimulator([
-            SimulatedActionResult(ActionAttemptStatus.EXECUTED, 10, EffectState.APPLIED)
-        ])
-        action = ActionExecutionService().execute(
-            make_spec_for_actions(AllowPolicy(), simulator), make_triage_input()
-        )
-        snapshot = capture_run(experiment_input, make_workflow_result(), action)
-        self.assert_invalid((paired((snapshot, self.snapshots[1])),), "action_result")
+    def test_rejects_different_role_approval_policies_for_simulated_actions(self):
+        snapshots = []
+        for arm, version in (
+            (ExperimentArm.API_ONLY, "approval-policy-a"),
+            (ExperimentArm.API_LLM, "approval-policy-b"),
+        ):
+            harness = make_harness(arm, make_scenario())
+            triage = harness.run()
+            action = ActionExecutionService().execute(
+                make_spec_for_actions(DenyPolicy(), RecordingSimulator([])),
+                execution_input_from_triage(triage),
+            )
+            action = replace(
+                action, role_approval_policy=RoleApprovalPolicy(version, (), (), ()),
+            )
+            snapshots.append(capture_run(harness.experiment_input, triage, action))
 
+        self.assert_invalid(
+            (paired(tuple(snapshots)),), "action_result.role_approval_policy",
+        )
 
 if __name__ == "__main__":
     unittest.main()

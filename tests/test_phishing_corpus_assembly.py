@@ -295,7 +295,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
             ROOT / "sops/frontier-bank/requirements.json"
         ),))
         plan = load_approval_simulation_plans(
-            ROOT / "mock_scripts/frontier-bank/phishing-approval-v1.json"
+            ROOT / "mock_scripts/frontier-bank/phishing-approval-v2.json"
         )[entry.scenario.scenario_id]
         assembly = PhishingCorpusAssembly(
             catalog=catalog,

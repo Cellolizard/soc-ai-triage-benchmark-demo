@@ -8,7 +8,12 @@ from datetime import timezone
 from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
-from .actions import ActionExecutionResult, AuditEvent, AuthorizationDecision
+from .actions import (
+    ActionExecutionResult,
+    AuditEvent,
+    AuthorizationDecision,
+)
+from .action_scripts import ActionSimulationScript, EffectState
 from .action_gates.message_quarantine import routing_matches_gate
 from .approvals import (
     ApprovalPlan,
@@ -23,6 +28,7 @@ from .approvals import (
     validate_approval_records,
 )
 from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness
+from .action_gates.approval_release import evaluate_a3_release
 from .approval_simulation import (
     ApprovalResponseScript,
     ApprovalSimulationPlan,
@@ -38,6 +44,7 @@ from .domain import (
     ActionGateConditionStatus,
     ActionGateDecision,
     ActionGateOutcome,
+    ActionReleaseDecision,
     ActionProposal,
     ActionRoutingStatus,
     ActionRisk,
@@ -111,6 +118,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
         cost,
         inputs["spec"]["configuration"]["settings"],
         analyst_cost_model,
+        document["schema_version"],
     )
     case = scenario.case
     investigation = triage.get("investigation")
@@ -182,7 +190,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
 
 
 def _validate_approval_simulation(
-    simulation, triage, run, spans, cost, settings, analyst_cost_model,
+    simulation, triage, run, spans, cost, settings, analyst_cost_model, schema_version,
 ):
     """Reconcile recorded A3 work with its blocked route and accounting."""
     if simulation is None:
@@ -216,6 +224,20 @@ def _validate_approval_simulation(
     )
     if replayed != simulation.result or replayed.in_flight_requirement_ids:
         raise SchemaError("saved approval work does not match its pinned route scripts")
+    if schema_version == 5:
+        expected_release = evaluate_a3_release(
+            run.run_id,
+            gate,
+            simulation.plan.policy,
+            simulation.plan.owner_bindings,
+            replayed.approval_records,
+            simulation.as_of,
+            simulation.plan.action_script,
+        )
+        if simulation.release_decision != expected_release:
+            raise SchemaError("saved A3 release does not match its approvals and action fixture")
+    elif simulation.release_decision is not None:
+        raise SchemaError("A3 release decisions require snapshot schema version 5")
 
     investigation = triage.get("investigation")
     investigation_tasks = (
@@ -343,13 +365,15 @@ def _require_fields(record_type, value):
     optional = {
         ExperimentInput: {"decision_contract"},
         TriageResult: {"investigation", "approval_simulation"},
+        ApprovalSimulationPlan: {"action_script"},
         InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
         InvestigationTrace: {"turns", "mcp_tool_executions"},
         McpToolExecution: {"model_call_id"},
         Judgment: {"event_findings"},
         ActionExecutionResult: {"role_approval_policy", "approval_records"},
+        ApprovalSimulationTrace: {"release_decision"},
         AuthorizationDecision: {"approval_record_ids"},
-        ExperimentRun: {"action_gate_decisions"},
+        ExperimentRun: {"action_gate_decisions", "action_release_decisions"},
         ActionProposal: {"target_scope"},
         ActionGateDecision: {"approval_request", "routing_status"},
         ReviewRequest: {"assessment_question_id"},
@@ -468,6 +492,9 @@ _CONVERTERS = {
         "policy": lambda value: _record(RoleApprovalPolicy, value),
         "owner_bindings": lambda value: _records(OwnerIdentityBinding, value),
         "scripts": lambda value: _records(ApprovalResponseScript, value),
+        "action_script": lambda value: (
+            _record(ActionSimulationScript, value) if value is not None else None
+        ),
     },
     ApprovalSimulationResult: {
         "readiness": lambda value: _record(RoutePlanReadiness, value),
@@ -479,6 +506,9 @@ _CONVERTERS = {
     ApprovalSimulationTrace: {
         "plan": lambda value: _record(ApprovalSimulationPlan, value),
         "result": lambda value: _record(ApprovalSimulationResult, value),
+        "release_decision": lambda value: (
+            _record(ActionReleaseDecision, value) if value is not None else None
+        ),
     },
     RoutePlanReadiness: {
         "plan": lambda value: _record(ApprovalPlan, value) if value is not None else None,
@@ -504,6 +534,10 @@ _CONVERTERS = {
         "qualifying_review_ids": _tuple,
         "approval_record_ids": _tuple,
     },
+    ActionSimulationScript: {
+        "status": ActionAttemptStatus,
+        "effect_state": EffectState,
+    },
     DecisionContract: {"questions": lambda value: _records(DecisionQuestion, value)},
     ExperimentRun: {
         "scenario_ref": lambda value: _record(ArtifactRef, value),
@@ -517,6 +551,7 @@ _CONVERTERS = {
         "action_proposals": lambda value: _records(ActionProposal, value),
         "action_attempts": lambda value: _records(ActionAttempt, value),
         "action_gate_decisions": lambda value: _records(ActionGateDecision, value),
+        "action_release_decisions": lambda value: _records(ActionReleaseDecision, value),
         "review_requests": lambda value: _records(ReviewRequest, value),
     },
     DecisionRecord: {
@@ -554,6 +589,12 @@ _CONVERTERS = {
         "approval_request": lambda value: (
             _record(PendingApprovalRequest, value) if value is not None else None
         ),
+    },
+    ActionReleaseDecision: {
+        "proposal": lambda value: _record(ActionProposal, value),
+        "outcome": ActionGateOutcome,
+        "conditions": lambda value: _records(ActionGateCondition, value),
+        "approval_record_ids": _tuple,
     },
     PendingApprovalRequest: {
         "required_roles": lambda value: tuple(ApprovalRole(item) for item in _tuple(value)),

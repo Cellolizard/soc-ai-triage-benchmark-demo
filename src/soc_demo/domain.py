@@ -1119,6 +1119,47 @@ class ActionGateDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class ActionReleaseDecision:
+    """Record a separate authorization check for a previously blocked candidate."""
+
+    release_id: str
+    gate_id: str
+    approval_request_id: str
+    proposal: ActionProposal
+    outcome: ActionGateOutcome
+    evaluated_at: str
+    conditions: tuple[ActionGateCondition, ...]
+    approval_record_ids: tuple[str, ...] = ()
+    owner_binding_record_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("release_id", "gate_id", "approval_request_id"):
+            _require_id(getattr(self, name), name)
+        if not isinstance(self.proposal, ActionProposal):
+            raise SchemaError("proposal must be an ActionProposal value")
+        if not isinstance(self.outcome, ActionGateOutcome):
+            raise SchemaError("outcome must be an ActionGateOutcome value")
+        _require_timestamp(self.evaluated_at, "evaluated_at")
+        if not isinstance(self.conditions, tuple) or not self.conditions or any(
+            not isinstance(item, ActionGateCondition) for item in self.conditions
+        ):
+            raise SchemaError("conditions must contain ActionGateCondition values")
+        _require_unique(tuple(item.condition_id for item in self.conditions), "condition IDs")
+        all_met = all(item.status is ActionGateConditionStatus.MET for item in self.conditions)
+        if (self.outcome is ActionGateOutcome.ALLOWED) != all_met:
+            raise SchemaError("release outcome must match the evaluated conditions")
+        _require_unique(self.approval_record_ids, "approval_record_ids")
+        for approval_id in self.approval_record_ids:
+            _require_id(approval_id, "approval record ID")
+        if self.owner_binding_record_id is not None:
+            _require_id(self.owner_binding_record_id, "owner_binding_record_id")
+        if self.outcome is ActionGateOutcome.ALLOWED and (
+            not self.approval_record_ids or self.owner_binding_record_id is None
+        ):
+            raise SchemaError("an allowed release requires approvals and an owner binding")
+
+
+@dataclass(frozen=True, slots=True)
 class ActionAttempt:
     attempt_id: str
     proposal_id: str
@@ -1224,6 +1265,7 @@ class ExperimentRun:
     ended_at: str | None = None
     terminal_outcome: str | None = None
     action_gate_decisions: tuple[ActionGateDecision, ...] = ()
+    action_release_decisions: tuple[ActionReleaseDecision, ...] = ()
 
     def __post_init__(self) -> None:
         _require_id(self.run_id, "run_id")
@@ -1239,6 +1281,11 @@ class ExperimentRun:
             not isinstance(item, ActionGateDecision) for item in self.action_gate_decisions
         ):
             raise SchemaError("action_gate_decisions must contain ActionGateDecision values")
+        if not isinstance(self.action_release_decisions, tuple) or any(
+            not isinstance(item, ActionReleaseDecision)
+            for item in self.action_release_decisions
+        ):
+            raise SchemaError("action_release_decisions must contain ActionReleaseDecision values")
         for records, name, identifier in (
             (self.decisions, "decision IDs", lambda record: record.decision_id),
             (self.enrichment_attempts, "attempt IDs", lambda record: record.attempt_id),
@@ -1246,6 +1293,9 @@ class ExperimentRun:
             (self.action_attempts, "action attempt IDs", lambda record: record.attempt_id),
             (self.action_gate_decisions, "action gate decisions", lambda record: (
                 record.gate_id, record.proposal.proposal_id
+            )),
+            (self.action_release_decisions, "action release decisions", lambda record: (
+                record.release_id
             )),
             (self.review_requests, "review request IDs", lambda record: record.request_id),
         ):
@@ -1273,10 +1323,55 @@ class ExperimentRun:
         for proposal_id, gates in gates_by_proposal.items():
             candidate = gates[0].proposal
             if any(gate.outcome is ActionGateOutcome.BLOCKED for gate in gates):
-                if proposal_id in proposal_ids:
+                allowed_releases = tuple(
+                    decision for decision in self.action_release_decisions
+                    if decision.proposal.proposal_id == proposal_id
+                    and decision.outcome is ActionGateOutcome.ALLOWED
+                )
+                blocked_gates = tuple(
+                    gate for gate in gates if gate.outcome is ActionGateOutcome.BLOCKED
+                )
+                if proposal_id in proposal_ids and (
+                    not allowed_releases
+                    or any(
+                        gate.approval_request is None
+                        or gate.approval_request.authority_class != "A3"
+                        for gate in blocked_gates
+                    )
+                ):
                     raise SchemaError("a blocked gate proposal must not remain in action_proposals")
+                for release in allowed_releases:
+                    if not any(
+                        gate.gate_id == release.gate_id
+                        and gate.approval_request is not None
+                        and gate.approval_request.request_id == release.approval_request_id
+                        and gate.proposal == release.proposal
+                        and gate.approval_request.authority_class == "A3"
+                        for gate in blocked_gates
+                    ):
+                        raise SchemaError("release must match a pending A3 gate")
             elif proposals_by_id.get(proposal_id) != candidate:
                 raise SchemaError("a proposal must pass every gate before remaining actionable")
+        for release in self.action_release_decisions:
+            gate = next(
+                (item for item in self.action_gate_decisions if item.gate_id == release.gate_id),
+                None,
+            )
+            if (
+                gate is None or gate.approval_request is None
+                or gate.approval_request.request_id != release.approval_request_id
+                or gate.proposal != release.proposal
+                or gate.approval_request.authority_class != "A3"
+            ):
+                raise SchemaError("release decision must match a pending A3 gate")
+            if release.outcome is ActionGateOutcome.ALLOWED and (
+                proposals_by_id.get(release.proposal.proposal_id) != release.proposal
+            ):
+                raise SchemaError("an allowed release must add its exact proposal")
+            if release.outcome is ActionGateOutcome.BLOCKED and (
+                release.proposal.proposal_id in proposal_ids
+            ):
+                raise SchemaError("a blocked release must not add its candidate")
         for attempt in self.action_attempts:
             if attempt.proposal_id not in proposal_ids:
                 raise SchemaError(

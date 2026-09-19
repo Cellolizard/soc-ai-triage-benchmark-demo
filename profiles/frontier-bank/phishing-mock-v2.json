@@ -12,7 +12,7 @@
   "scenario_directory": "../../scenarios/frontier-bank/phishing",
   "sop_catalog": "../../sops/frontier-bank/requirements.json",
   "mock_scripts": "../../mock_scripts/frontier-bank/phishing-v2.json",
-  "approval_simulation_scripts": "../../mock_scripts/frontier-bank/phishing-approval-v1.json",
+  "approval_simulation_scripts": "../../mock_scripts/frontier-bank/phishing-approval-v2.json",
   "payment_max_age_ms": 3600000,
   "max_mcp_tool_calls": 4,
   "policy_latency_ms": 10,

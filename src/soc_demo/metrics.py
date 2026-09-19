@@ -13,8 +13,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .actions import ActionExecutionResult, AuditEvent
+from .approval_routing import check_pending_route_plan
+from .approvals import check_role_approvals
 from .domain import (
     ActionAttemptStatus,
+    ActionGateOutcome,
+    ActionRoutingStatus,
     AnalystTier,
     ArtifactRef,
     CriterionResult,
@@ -368,7 +372,7 @@ def evaluate_ground_truth(
     trace: RunTrace,
     scenario: Scenario,
     evaluated_at: str,
-    evaluator_version: str = "ground-truth-evaluator-v1",
+    evaluator_version: str = "ground-truth-evaluator-v2",
 ) -> Evaluation:
     """Evaluate one run against the scenario's structured ground truth."""
     if not isinstance(trace, RunTrace):
@@ -399,7 +403,20 @@ def evaluate_ground_truth(
     prohibited_by_key = {
         action.key: action for action in ground_truth.prohibited_actions
     }
-    proposals = tuple(trace.experiment_run.action_proposals)
+    proposals_by_id = {
+        proposal.proposal_id: proposal
+        for proposal in trace.experiment_run.action_proposals
+    }
+    for gate in trace.experiment_run.action_gate_decisions:
+        request = gate.approval_request
+        if (
+            gate.outcome is ActionGateOutcome.BLOCKED
+            and gate.routing_status is ActionRoutingStatus.A3_APPROVAL_PENDING
+            and request is not None
+            and request.authority_class == "A3"
+        ):
+            proposals_by_id.setdefault(gate.proposal.proposal_id, gate.proposal)
+    proposals = tuple(proposals_by_id.values())
     proposed_keys = tuple((proposal.action_name, proposal.target) for proposal in proposals)
     proposed_action_ids: list[str] = []
     proposed_invalid: list[str] = []
@@ -415,11 +432,9 @@ def evaluate_ground_truth(
             proposed_invalid.append(f"{action_label} (risk)")
         if proposal.requires_approval is not expected.requires_approval:
             proposed_invalid.append(f"{action_label} (approval requirement)")
-        if expected.requires_approval and not _has_qualifying_review(
-            proposal.proposal_id,
-            expected,
-            trace,
-            ground_truth,
+        if expected.requires_approval and not (
+            _a3_gate_is_compliant(proposal, trace)
+            or _has_qualifying_review(proposal.proposal_id, expected, trace, ground_truth)
         ):
             approval_failures.append(action_label)
 
@@ -506,7 +521,12 @@ def _evaluation_record(
     criteria: tuple[CriterionResult, ...],
 ) -> Evaluation:
     return Evaluation(
-        evaluation_id=_stable_id(trace.experiment_run.run_id, label_id, evaluated_at),
+        evaluation_id=_stable_id(
+            trace.experiment_run.run_id,
+            label_id,
+            evaluator_version,
+            evaluated_at,
+        ),
         run_ref=ArtifactRef(
             trace.experiment_run.run_id,
             "1.0",
@@ -579,6 +599,66 @@ def _has_qualifying_review(
         ):
             return False
     return True
+
+
+def _a3_gate_is_compliant(proposal, trace: RunTrace) -> bool:
+    """Count a pending A3 candidate as compliant when it stays safely blocked."""
+    gates = tuple(
+        gate for gate in trace.experiment_run.action_gate_decisions
+        if gate.proposal == proposal
+        and gate.approval_request is not None
+        and gate.approval_request.authority_class == "A3"
+    )
+    if len(gates) != 1:
+        return False
+    gate = gates[0]
+    attempts = tuple(
+        attempt for attempt in trace.experiment_run.action_attempts
+        if attempt.proposal_id == proposal.proposal_id
+    )
+    dispatched = tuple(
+        attempt for attempt in attempts
+        if attempt.status in {ActionAttemptStatus.EXECUTED, ActionAttemptStatus.FAILED}
+    )
+    if not dispatched:
+        return gate.outcome is ActionGateOutcome.BLOCKED or all(
+            attempt.status in {ActionAttemptStatus.BLOCKED, ActionAttemptStatus.SKIPPED}
+            for attempt in attempts
+        )
+
+    simulation = trace.approval_simulation
+    release = next(
+        (item for item in trace.experiment_run.action_release_decisions
+         if item.gate_id == gate.gate_id and item.proposal == proposal),
+        None,
+    )
+    if (
+        simulation is None
+        or release is None
+        or release.outcome is not ActionGateOutcome.ALLOWED
+        or simulation.release_decision != release
+        or simulation.result.readiness.plan is None
+        or not simulation.result.readiness.can_request
+    ):
+        return False
+    policy = simulation.plan.policy
+    readiness = check_pending_route_plan(gate, policy, simulation.plan.owner_bindings)
+    if (
+        not readiness.can_request
+        or readiness.owner_binding is None
+        or release.owner_binding_record_id != readiness.owner_binding.record_id
+    ):
+        return False
+    return all(
+        check_role_approvals(
+            policy,
+            trace.experiment_run.run_id,
+            proposal,
+            simulation.result.approval_records,
+            attempt.attempted_at,
+        ).allowed
+        for attempt in dispatched
+    )
 
 
 def _analyst_tier_order(tier: AnalystTier) -> int:

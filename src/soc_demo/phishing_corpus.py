@@ -6,6 +6,12 @@ import hashlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
+from .action_gates.approval_release import A3ReleaseActionPolicy, evaluate_a3_release
+from .actions import (
+    ActionExecutionService,
+    ActionExecutionSpec,
+    execution_input_from_triage,
+)
 from .api_llm import ApiLlmDecisionComponent
 from .api_llm_typesafe import ApiLlmTypeSafeDecisionComponent
 from .api_only import ApiOnlyDecisionComponent
@@ -15,6 +21,7 @@ from .corpus_configuration import CorpusRunFactory
 from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import (
     AnalystTier,
+    ActionGateOutcome,
     ExperimentArm,
     RunConfiguration,
     RunMode,
@@ -194,12 +201,7 @@ class PhishingCorpusAssembly:
                 for gate in run.triage_result.experiment_run.action_gate_decisions
             )
             recorded_runs.append(
-                replace(
-                    run,
-                    triage_result=record_pending_approval_simulation(
-                        run.triage_result, plan,
-                    ),
-                )
+                _record_a3_approval_and_release(run, plan)
                 if plan is not None and has_pending_a3_route else run
             )
         return tuple(recorded_runs)
@@ -289,6 +291,61 @@ class PhishingCorpusAssembly:
             max_mcp_tool_calls=self.max_mcp_tool_calls,
             mcp_tool_definitions=mcp_tools(),
         )
+
+
+def _record_a3_approval_and_release(
+    run: CorpusRun,
+    plan: ApprovalSimulationPlan,
+) -> CorpusRun:
+    triage = record_pending_approval_simulation(run.triage_result, plan)
+    gate, = (
+        item for item in triage.experiment_run.action_gate_decisions
+        if item.gate_id == triage.approval_simulation.gate_id
+    )
+    simulation = triage.approval_simulation
+    release = evaluate_a3_release(
+        triage.experiment_run.run_id,
+        gate,
+        plan.policy,
+        plan.owner_bindings,
+        simulation.result.approval_records,
+        simulation.as_of,
+        plan.action_script,
+    )
+    triage = replace(
+        triage,
+        approval_simulation=replace(simulation, release_decision=release),
+    )
+    if release.outcome is not ActionGateOutcome.ALLOWED:
+        return replace(run, triage_result=triage)
+
+    action_run = replace(
+        triage.experiment_run,
+        action_proposals=triage.experiment_run.action_proposals + (gate.proposal,),
+        action_release_decisions=(release,),
+    )
+    action_input = replace(
+        execution_input_from_triage(
+            triage,
+            approval_records=simulation.result.approval_records,
+        ),
+        experiment_run=action_run,
+    )
+    script = plan.action_script
+    action_result = ActionExecutionService().execute(
+        ActionExecutionSpec(
+            execution_id=f"{triage.experiment_run.run_id}-a3-action",
+            policy_version="a3-release-policy-v1",
+            simulator_version=script.version,
+            action_policy=A3ReleaseActionPolicy(),
+            simulator=script,
+            proposal_ids=(gate.proposal.proposal_id,),
+            timeout_ms=script.timeout_ms,
+            role_approval_policy=plan.policy,
+        ),
+        action_input,
+    )
+    return replace(run, triage_result=triage, action_result=action_result)
 
 
 def _require_typesafe_placement(configuration: RunConfiguration) -> None:

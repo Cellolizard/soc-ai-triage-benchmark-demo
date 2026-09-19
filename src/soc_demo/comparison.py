@@ -1,4 +1,4 @@
-"""Compare explicitly paired, saved triage runs against a selected baseline."""
+"""Compare explicitly paired, saved terminal runs against a selected baseline."""
 
 from __future__ import annotations
 
@@ -24,10 +24,11 @@ def compare_runs(
     *,
     baseline_arm: ExperimentArm,
 ) -> ComparisonReport:
-    """Load compatible triage pairs and report baseline-subtracted differences.
+    """Load compatible run pairs and report baseline-subtracted differences.
 
     Unknown charges and durations are excluded from their respective paired
-    means. Known cost subtotals and failure counts include every selected run.
+    means. Known cost subtotals, action measurements, and failures include every
+    selected run.
     """
     if not isinstance(baseline_arm, ExperimentArm):
         raise ComparisonError("baseline_arm must be an ExperimentArm value")

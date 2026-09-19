@@ -147,7 +147,7 @@ def _validate_document(document: Any) -> None:
     if not isinstance(document, dict):
         raise RunFormatError("snapshot must be a JSON object")
     version = document.get("schema_version")
-    if type(version) is not int or version not in {1, 2, 3, 4}:
+    if type(version) is not int or version not in {1, 2, 3, 4, 5}:
         raise RunFormatError("snapshot schema version is not supported")
     expected = {
         "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
@@ -164,16 +164,22 @@ def _validate_document(document: Any) -> None:
     if version == 1 and has_investigation:
         raise RunFormatError("investigation traces require snapshot schema version 2 or later")
     approval_simulation = triage.get("approval_simulation")
-    if (version == 4) != (approval_simulation is not None):
+    if (version in {4, 5}) != (approval_simulation is not None):
         raise RunFormatError("approval simulation traces require snapshot schema version 4")
+    release_decision = (
+        approval_simulation.get("release_decision")
+        if isinstance(approval_simulation, dict) else None
+    )
+    if (version == 5) != (release_decision is not None):
+        raise RunFormatError("A3 release decisions require snapshot schema version 5")
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
     if has_investigation:
         investigation = triage["investigation"]
         investigation_configuration = document["investigation_config"]
         has_mcp = bool(investigation_configuration.get("mcp_tool_definitions"))
-        if has_mcp and version not in {3, 4}:
-            raise RunFormatError("MCP investigation records require snapshot schema version 3 or 4")
+        if has_mcp and version not in {3, 4, 5}:
+            raise RunFormatError("MCP investigation records require snapshot schema version 3 or later")
         if has_mcp:
             if not isinstance(investigation, dict) or not {
                 "turns", "mcp_tool_executions",
@@ -184,7 +190,7 @@ def _validate_document(document: Any) -> None:
                 "turns" in investigation or "mcp_tool_executions" in investigation
                 or any(request.get("tools") for request in triage["model_requests"])
             ):
-                raise RunFormatError("MCP investigation records require schema version 3 or 4")
+                raise RunFormatError("MCP investigation records require schema version 3 or later")
     triage_run = triage["experiment_run"]
     action = document["action_result"]
     run = action["experiment_run"] if action is not None else triage_run
@@ -204,8 +210,14 @@ def _validate_document(document: Any) -> None:
     if action is not None:
         if triage["failure"] is not None:
             raise RunFormatError("actions cannot follow failed triage")
+        release_execution = _validate_action_release_transition(
+            triage, triage_run, action, run,
+        )
         for name, value in triage_run.items():
-            if name not in {"action_attempts", "ended_at", "terminal_outcome"} and (
+            allowed_changes = {"action_attempts", "ended_at", "terminal_outcome"}
+            if release_execution:
+                allowed_changes.update({"action_proposals", "action_release_decisions"})
+            if name not in allowed_changes and (
                 run[name] != value
             ):
                 raise RunFormatError("action result changed the triage records")
@@ -215,6 +227,8 @@ def _validate_document(document: Any) -> None:
             or action["status"] != run["terminal_outcome"]
         ):
             raise RunFormatError("action result does not match its experiment run")
+    if version == 5 and release_decision["outcome"] == "allowed" and action is None:
+        raise RunFormatError("an allowed A3 release requires a simulated action result")
     if not isinstance(run["terminal_outcome"], str) or not run["terminal_outcome"]:
         raise RunFormatError("snapshot requires a terminal outcome")
     for name in ("model_responses", "typesafe_responses"):
@@ -224,6 +238,55 @@ def _validate_document(document: Any) -> None:
         if any(request["run_id"] != run["run_id"] for request in triage[name]):
             raise RunFormatError("provider request belongs to a different run")
     validate_snapshot_metrics(document, _load_metrics(document["metrics"]))
+
+
+def _validate_action_release_transition(triage, triage_run, action, action_run) -> bool:
+    """Allow one exact A3 candidate to enter action execution after release."""
+    proposals_changed = action_run.get("action_proposals") != triage_run.get("action_proposals")
+    releases = action_run.get("action_release_decisions", [])
+    if not proposals_changed and not releases:
+        return False
+    simulation = triage.get("approval_simulation")
+    release = simulation.get("release_decision") if isinstance(simulation, dict) else None
+    if (
+        not isinstance(release, dict)
+        or release.get("outcome") != "allowed"
+        or len(releases) != 1
+        or releases[0] != release
+    ):
+        raise RunFormatError("action proposals require a recorded A3 release decision")
+    gates = [
+        gate for gate in triage_run.get("action_gate_decisions", [])
+        if gate.get("gate_id") == release.get("gate_id")
+    ]
+    if len(gates) != 1:
+        raise RunFormatError("A3 release must identify one original action gate")
+    gate = gates[0]
+    request = gate.get("approval_request")
+    if (
+        gate.get("outcome") != "blocked"
+        or not isinstance(request, dict)
+        or request.get("authority_class") != "A3"
+        or request.get("request_id") != release.get("approval_request_id")
+        or gate.get("proposal") != release.get("proposal")
+    ):
+        raise RunFormatError("A3 release must match its blocked proposal and request")
+    expected_proposals = [
+        *triage_run.get("action_proposals", []), gate["proposal"],
+    ]
+    if action_run.get("action_proposals") != expected_proposals:
+        raise RunFormatError("A3 release must add only its exact blocked proposal")
+    approval_simulation = simulation.get("result", {})
+    expected_records = approval_simulation.get("approval_records", [])
+    if (
+        action.get("approval_records", []) != expected_records
+        or action.get("role_approval_policy") != simulation.get("plan", {}).get("policy")
+    ):
+        raise RunFormatError("A3 action execution must preserve its approved identities")
+    expected_approval_ids = [record.get("approval_id") for record in expected_records]
+    if release.get("approval_record_ids") != expected_approval_ids:
+        raise RunFormatError("A3 release must identify its complete approval records")
+    return True
 
 
 def _load_metrics(value: dict[str, Any]) -> RunMetrics:

@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
+from .actions import ActionExecutionResult
 from .errors import WorkflowError
 from .experiment import (
     DecisionComponent,
@@ -36,6 +37,7 @@ class CorpusRun:
     experiment_input: ExperimentInput
     triage_result: TriageResult
     investigation_config: InvestigationConfig | None = None
+    action_result: ActionExecutionResult | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry, ScenarioCorpusEntry):
@@ -44,10 +46,18 @@ class CorpusRun:
             raise WorkflowError("experiment_input must be an ExperimentInput value")
         if not isinstance(self.triage_result, TriageResult):
             raise WorkflowError("triage_result must be a TriageResult value")
+        if self.action_result is not None and not isinstance(
+            self.action_result, ActionExecutionResult
+        ):
+            raise WorkflowError("action_result must be an ActionExecutionResult value")
         if self.experiment_input.spec.scenario_ref != self.entry.scenario_ref:
             raise WorkflowError("experiment_input does not match the corpus entry")
         if self.triage_result.experiment_run.run_id != self.experiment_input.spec.run_id:
             raise WorkflowError("triage_result does not match experiment_input")
+        if self.action_result is not None and (
+            self.action_result.experiment_run.run_id != self.experiment_input.spec.run_id
+        ):
+            raise WorkflowError("action_result does not match experiment_input")
         if self.triage_result.investigation is not None and self.investigation_config is None:
             raise WorkflowError("investigation_config is required for investigation traces")
         if self.investigation_config is not None:

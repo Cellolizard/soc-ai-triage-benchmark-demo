@@ -42,10 +42,27 @@ class PhishingCorpusCliTest(unittest.TestCase):
             self.assertTrue(report["saved"])
             self.assertEqual(report["run_count"], len(ExperimentArm))
             self.assertEqual(report["comparison"]["pair_count"], 1)
+            evaluation_summary = report["evaluation_summary"]
+            self.assertEqual(evaluation_summary["scenario_count"], 1)
+            self.assertEqual(evaluation_summary["evaluation_count"], len(ExperimentArm))
+            self.assertEqual(evaluation_summary["labeled_judgment_count"], 4)
+            self.assertEqual(evaluation_summary["possible_judgment_count"], 7)
+            self.assertLess(evaluation_summary["judgment_label_coverage"], 1.0)
+            self.assertTrue(evaluation_summary["limitations"])
+            api_accuracy = next(
+                item for item in evaluation_summary["criteria"]
+                if item["arm"] == ExperimentArm.API_ONLY.value
+                and item["criterion"] == "judgment_accuracy"
+            )
+            self.assertEqual(api_accuracy["evaluated_run_count"], 1)
+            self.assertEqual(api_accuracy["sample_count"], 4)
+            self.assertIsNotNone(api_accuracy["mean_score"])
             self.assertTrue(database.is_file())
             with SqliteRunStore(database, read_only=True) as store:
                 summaries = store.list_runs()
                 self.assertEqual({item.arm for item in summaries}, set(ExperimentArm))
+                for summary in summaries:
+                    self.assertEqual(len(store.list_evaluations(summary.run_id)), 1)
                 llm_summary = next(
                     item for item in summaries if item.arm is ExperimentArm.LLM_ONLY
                 )
