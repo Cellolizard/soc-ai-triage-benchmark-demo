@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-cloud-workload-gce-compromise-001",
-  "version": "1.1",
+  "version": "1.2",
   "title": "Initial case: unauthorized startup metadata on a protected Compute Engine ledger VM",
   "family": "compromised_cloud_workload",
   "severity": "high",
@@ -341,6 +341,25 @@
       "cost_usd": null
     },
     {
+      "fixture_id": "fixture-cloud-network-policy-ledger-007",
+      "provider": "Google Cloud",
+      "operation": "network_policy_lookup",
+      "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 110,
+      "response": {
+        "synthetic": true,
+        "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "instance_id": "7281046392150067007",
+        "effective_policy_coverage": "unknown",
+        "network_containment_state": "unknown",
+        "coverage_note": "Effective firewall and hierarchical policy paths were not enumerated."
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
       "fixture_id": "fixture-cloud-identity-deployer",
       "provider": "Frontier Identity Directory",
       "operation": "user_lookup",
@@ -423,9 +442,10 @@
         "accepted_values": [
           "unknown"
         ],
-        "rationale": "The current instance record does not establish whether network restrictions are already in effect.",
+        "rationale": "Effective firewall and hierarchical policy coverage was not established.",
         "evidence_ids": [
-          "fixture-cloud-instance-ledger-007"
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-network-policy-ledger-007"
         ]
       },
       {

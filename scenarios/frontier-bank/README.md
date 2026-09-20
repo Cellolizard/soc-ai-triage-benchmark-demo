@@ -80,6 +80,7 @@ capabilities, not vendor API schemas.
 | `lookup_payment_context` | Frontier Treasury System | `payment_lookup` | Payment ID |
 | `lookup_cloud_resource_context` | Google Cloud | `resource_lookup` | Canonical cloud resource name |
 | `lookup_cloud_instance_context` | Google Cloud | `instance_lookup` | Compute Engine instance resource name |
+| `lookup_cloud_network_policy` | Google Cloud | `network_policy_lookup` | Compute Engine instance resource name |
 | `lookup_cloud_activity` | Google Cloud | `audit_log_lookup` | Principal ID |
 
 Use `enrichment_step(tool_name, target)` to construct an API enrichment

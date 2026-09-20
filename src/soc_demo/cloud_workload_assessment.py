@@ -29,7 +29,7 @@ from .cloud_workload_decision import cloud_workload_decision_contract
 from .sops import ResolvedSopBundle, sop_requirement_ref
 
 
-CLOUD_WORKLOAD_ASSESSMENT_VERSION = "cloud-workload-assessment-v1"
+CLOUD_WORKLOAD_ASSESSMENT_VERSION = "cloud-workload-assessment-v2"
 _GOOGLE_CLOUD = "Google Cloud"
 _ASSET_PROVIDER = "ServiceNow CMDB"
 _ASSET_OPERATION = "configuration_item_lookup"
@@ -85,6 +85,8 @@ class CloudWorkloadAssessmentPolicy:
         }
         for resource in _entities(case, EntityType.CLOUD_RESOURCE):
             step = enrichment_step("lookup_cloud_instance_context", resource.normalized_value)
+            steps[(step.step_id, step.provider, step.operation, step.target)] = step
+            step = enrichment_step("lookup_cloud_network_policy", resource.normalized_value)
             steps[(step.step_id, step.provider, step.operation, step.target)] = step
         for host in _entities(case, EntityType.HOST):
             step = enrichment_step("lookup_asset_record", host.normalized_value)
@@ -182,6 +184,9 @@ def _assess(
         attempts, _GOOGLE_CLOUD, _RESOURCE_OPERATION, target, now,
     )
     instance = _latest_attempt(attempts, _GOOGLE_CLOUD, _INSTANCE_OPERATION, target, now)
+    network_policy = _latest_attempt(
+        attempts, _GOOGLE_CLOUD, "network_policy_lookup", target, now,
+    )
     asset = _latest_attempt(attempts, _ASSET_PROVIDER, _ASSET_OPERATION, host_id, now)
     audit = _latest_attempt(attempts, _GOOGLE_CLOUD, _AUDIT_OPERATION, principal_id, now)
     host_context = _latest_attempt(attempts, _HOST_PROVIDER, _HOST_OPERATION, host_id, now)
@@ -196,7 +201,7 @@ def _assess(
         _refs((*resource_ref, *host_ref, *principal_ref)),
     )
     containment, containment_refs = _containment_state(
-        identity, instance, target, resource_ref,
+        identity, instance, network_policy, target, resource_ref,
     )
     guest, guest_refs = _guest_execution(
         case, host, identity, instance, host_context, now, host_ref,
@@ -382,16 +387,25 @@ def _configuration_integrity(
 def _containment_state(
     identity: str,
     instance: EnrichmentAttempt | None,
+    network_policy: EnrichmentAttempt | None,
     resource_name: str | None,
     resource_ref: tuple[EvidenceRef, ...],
 ) -> tuple[str, tuple[EvidenceRef, ...]]:
-    refs = _attempt_refs(instance, resource_ref)
-    if identity != "resolved" or not _available(instance):
+    refs = _refs((
+        *_attempt_refs(instance, resource_ref),
+        *_attempt_refs(network_policy, ()),
+    ))
+    if identity != "resolved" or not _available(instance) or not _available(network_policy):
         return "unknown", refs
-    response = instance.response
-    if not isinstance(response, Mapping) or _resource_path(
-        response.get("resource_name")
-    ) != _resource_path(resource_name):
+    instance_response = instance.response
+    response = network_policy.response
+    if (
+        not isinstance(instance_response, Mapping)
+        or not isinstance(response, Mapping)
+        or _resource_path(response.get("resource_name")) != _resource_path(resource_name)
+        or response.get("instance_id") != instance_response.get("id")
+        or response.get("effective_policy_coverage") != "complete"
+    ):
         return "unknown", refs
     state = response.get("network_containment_state")
     if state in {"not_contained", "pending", "contained"}:

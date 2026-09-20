@@ -59,6 +59,7 @@ class CloudWorkloadAssessmentTest(unittest.TestCase):
 
         self.assertIn(("Google Cloud", "resource_lookup", target), selected)
         self.assertIn(("Google Cloud", "instance_lookup", target), selected)
+        self.assertIn(("Google Cloud", "network_policy_lookup", target), selected)
         self.assertIn(("Google Cloud", "audit_log_lookup", principal), selected)
         self.assertIn(("ServiceNow CMDB", "configuration_item_lookup", host), selected)
 
@@ -78,6 +79,36 @@ class CloudWorkloadAssessmentTest(unittest.TestCase):
         self.assertEqual(len(result.review_specs), 1)
         self.assertEqual(result.review_specs[0].steps[0].tier, AnalystTier.TIER_2)
         self.assertEqual(result.action_proposals, ())
+
+    def test_network_containment_requires_complete_current_policy_coverage(self):
+        context = self._context(self.scenario.case)
+        step_id, attempt = next(
+            (step_id, item) for step_id, item in context.evidence_by_step.items()
+            if item.operation == "network_policy_lookup"
+        )
+        target = attempt.target
+        instance_id = next(
+            fixture.response["id"] for fixture in self.scenario.enrichment_fixtures
+            if fixture.operation == "instance_lookup"
+        )
+        for coverage, expected in (("partial", "unknown"), ("complete", "not_contained")):
+            with self.subTest(coverage=coverage):
+                evidence = dict(context.evidence_by_step)
+                evidence[step_id] = replace(
+                    attempt,
+                    response={
+                        "resource_name": target,
+                        "instance_id": instance_id,
+                        "network_containment_state": "not_contained",
+                        "effective_policy_coverage": coverage,
+                    },
+                )
+                result = self.policy.evaluate(replace(context, evidence_by_step=evidence))
+                judgments = {item.question_id: item for item in result.decision.judgments}
+
+                self.assertEqual(
+                    judgments["workload_containment_state"].value, expected,
+                )
 
     def test_change_review_without_matching_audit_event_stays_uncertain(self):
         change_event = next(

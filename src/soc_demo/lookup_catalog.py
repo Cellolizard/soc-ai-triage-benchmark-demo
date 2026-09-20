@@ -10,7 +10,7 @@ from .errors import WorkflowError
 from .mcp import McpToolDefinition
 
 
-LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v3"
+LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +81,11 @@ _LOOKUPS = (
     _Lookup(
         "lookup_cloud_instance_context", "Google Cloud", "instance_lookup",
         "Look up current state for an exact Compute Engine instance.",
+        "The canonical Compute Engine instance resource name.",
+    ),
+    _Lookup(
+        "lookup_cloud_network_policy", "Google Cloud", "network_policy_lookup",
+        "Look up effective network policy coverage for an exact Compute Engine instance.",
         "The canonical Compute Engine instance resource name.",
     ),
     _Lookup(
