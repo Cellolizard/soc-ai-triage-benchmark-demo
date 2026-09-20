@@ -71,7 +71,7 @@ soc-demo demo --database data/demo.sqlite3
 soc-demo dashboard --database data/demo.sqlite3
 ```
 
-Run the phishing corpus or the endpoint-malware profile in mock mode:
+Run the phishing corpus or a scenario profile in mock mode:
 
 ```sh
 soc-demo phishing-corpus --database data/phishing.sqlite3
@@ -79,6 +79,10 @@ soc-demo corpus \
   --profile profiles/frontier-bank/endpoint-malware-mock-v1.json \
   --database data/endpoint-malware.sqlite3 \
   --run-group endpoint-malware-mock-001
+soc-demo corpus \
+  --profile profiles/frontier-bank/compromised-cloud-workload-mock-v1.json \
+  --database data/cloud-workload.sqlite3 \
+  --run-group cloud-workload-mock-001
 ```
 
 The dashboard reads saved runs and does not execute experiments or provider calls. Use
@@ -96,6 +100,7 @@ See [.env.example](.env.example) for provider settings.
 - [Synthetic scenario corpus](scenarios/frontier-bank/README.md)
 - [Frontier Bank response procedures](sops/frontier-bank/README.md)
 - [Endpoint malware procedure](sops/frontier-bank/endpoint-malware/README.md)
+- [Compromised cloud workload procedure](sops/frontier-bank/compromised-cloud-workload/README.md)
 
 ## License
 
