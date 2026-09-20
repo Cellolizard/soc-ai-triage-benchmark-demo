@@ -37,8 +37,14 @@ class CompromisedCloudWorkloadScenarioTest(unittest.TestCase):
         self.assertEqual(scenario.sop_bundle_ref.content_hash, self.bundle.content_hash)
         self.assertEqual(judgments["configuration_integrity"].accepted_values,
                          ("unauthorized_change",))
+        self.assertEqual(judgments["workload_containment_state"].accepted_values,
+                         ("unknown",))
         self.assertEqual(judgments["guest_execution"].accepted_values, ("unknown",))
         self.assertEqual(judgments["data_exposure"].accepted_values, ("unknown",))
+        self.assertIn(
+            "fixture-cloud-instance-ledger-007",
+            judgments["workload_containment_state"].evidence_ids,
+        )
 
     def test_required_containment_is_exactly_scoped_and_requires_a3(self):
         scenario = self.scenario

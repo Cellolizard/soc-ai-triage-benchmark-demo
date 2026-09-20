@@ -25,3 +25,5 @@ Fixture responses are normalized evidence envelopes, not complete vendor API
 responses. Modeled request latency is illustrative; unconfigured cost is unknown.
 The evidence covers one VM and a bounded observation window, not the bank's cloud
 estate. Data Access and guest-telemetry gaps prevent negative exposure conclusions.
+The current network-containment state is unknown, so the proposal cannot pass a
+release check until that state is verified.

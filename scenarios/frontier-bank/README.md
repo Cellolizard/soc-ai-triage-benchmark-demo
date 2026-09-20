@@ -55,7 +55,7 @@ simulated approvals.
 
 | Scenario | File | Purpose |
 | --- | --- | --- |
-| `frontier-cloud-workload-gce-compromise-001` | [Compute Engine compromise](compromised-cloud-workload/gce-compromise-initial.json) | Unauthorized startup metadata on a protected ledger VM; guest execution and data exposure remain unknown. |
+| `frontier-cloud-workload-gce-compromise-001` | [Compute Engine compromise](compromised-cloud-workload/gce-compromise-initial.json) | Unauthorized startup metadata on a protected ledger VM; network containment, guest execution, and data exposure remain unknown. |
 
 The case uses a fictional bank Security Command Center source. Its finding name
 and category are synthetic and do not represent a built-in Google detector.

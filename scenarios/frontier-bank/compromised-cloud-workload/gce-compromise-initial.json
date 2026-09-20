@@ -1,6 +1,6 @@
 {
   "scenario_id": "frontier-cloud-workload-gce-compromise-001",
-  "version": "1.0",
+  "version": "1.1",
   "title": "Initial case: unauthorized startup metadata on a protected Compute Engine ledger VM",
   "family": "compromised_cloud_workload",
   "severity": "high",
@@ -416,6 +416,16 @@
         "rationale": "The current CI identifies a critical production ledger workload in the payments enclave.",
         "evidence_ids": [
           "fixture-cloud-cmdb-ledger-007"
+        ]
+      },
+      {
+        "question_id": "workload_containment_state",
+        "accepted_values": [
+          "unknown"
+        ],
+        "rationale": "The current instance record does not establish whether network restrictions are already in effect.",
+        "evidence_ids": [
+          "fixture-cloud-instance-ledger-007"
         ]
       },
       {
