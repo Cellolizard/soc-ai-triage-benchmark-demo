@@ -85,6 +85,77 @@ class ComparisonValidationTest(unittest.TestCase):
                     (paired(self.snapshots), paired(second, "second")), baseline
                 ))
 
+    def test_accepts_arm_specific_live_settings_and_per_invocation_budgets(self):
+        llm_rates = {"input": "0.001", "output": "0.002"}
+        typesafe_rates = {"input": "0.003", "output": "0.004"}
+        gemini_settings = {
+            "model": "gemini-test", "max_output_tokens": 512, "timeout_seconds": 30,
+        }
+        typesafe_settings = {"model": "jev-test", "timeout_seconds": 30}
+
+        def with_live_settings(snapshot, *, batch, budget):
+            arm = snapshot.summary.arm
+            live = {"provider_call_budget": budget}
+            if batch or arm in LLM_ARMS:
+                live["gemini"] = gemini_settings
+                live["llm_rate_card_usd_per_1k"] = llm_rates
+            else:
+                live["llm_rate_card_usd_per_1k"] = {"input": None, "output": None}
+            if batch or arm in TYPESAFE_ARMS:
+                live["typesafe"] = typesafe_settings
+                live["typesafe_rate_card_usd_per_1k"] = typesafe_rates
+            else:
+                live["typesafe_rate_card_usd_per_1k"] = {
+                    "input": None, "output": None,
+                }
+            settings = dict(snapshot.to_dict()["experiment_input"]["spec"][
+                "configuration"]["settings"])
+            settings["live_provider"] = live
+            return changed(snapshot, CONFIG + "settings", settings)
+
+        batch_runs = tuple(
+            with_live_settings(snapshot, batch=True, budget=8)
+            for snapshot in self.snapshots
+        )
+        separate_runs = tuple(
+            with_live_settings(
+                make_snapshot(arm, run_id=f"separate-{arm.value}"),
+                batch=False,
+                budget=0 if arm is ExperimentArm.API_ONLY else 1,
+            )
+            for arm in ExperimentArm
+        )
+
+        self.assertIsNone(validate_pairs(
+            (paired(batch_runs), paired(separate_runs, "separate")), self.baseline,
+        ))
+
+    def test_live_provider_pricing_must_match_across_arms(self):
+        snapshots = []
+        for snapshot in self.snapshots:
+            document = snapshot.to_dict()
+            arm = snapshot.summary.arm
+            live = {
+                "provider_call_budget": 1,
+                "llm_rate_card_usd_per_1k": {"input": "0.001", "output": "0.002"},
+                "typesafe_rate_card_usd_per_1k": {"input": "0.003", "output": "0.004"},
+            }
+            if arm in LLM_ARMS:
+                live["gemini"] = {"model": "gemini-test", "max_output_tokens": 512,
+                                  "timeout_seconds": 30}
+            if arm in TYPESAFE_ARMS:
+                live["typesafe"] = {"model": "jev-test", "timeout_seconds": 30}
+            settings = dict(document["experiment_input"]["spec"]["configuration"]["settings"])
+            settings["live_provider"] = live
+            if arm is ExperimentArm.LLM_ONLY:
+                live["llm_rate_card_usd_per_1k"] = {
+                    "input": "0.009", "output": "0.002",
+                }
+            snapshots.append(changed(snapshot, CONFIG + "settings", settings))
+
+        self.assert_invalid((paired(tuple(snapshots), "live-pricing"),),
+                            "live LLM settings must match")
+
     def test_mcp_tool_acquisition_config_can_vary_by_architecture(self):
         with tempfile.TemporaryDirectory() as directory:
             with SqliteRunStore(Path(directory) / "runs.sqlite3") as store:

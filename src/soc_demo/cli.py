@@ -90,6 +90,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.command == "corpus"
                 else load_phishing_experiment_profile(args.profile)
             )
+            run_group = args.run_group or next(
+                iter(profile.factories.values())
+            ).run_group
             mode = RunMode(args.mode)
             selected_arms = tuple(
                 ExperimentArm(value) for value in args.arm
@@ -155,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scenario_ids=args.scenario_ids,
                 arms=selected_arms,
                 mode=mode,
-                run_group=args.run_group,
+                run_group=run_group,
             )
             evaluations = evaluate_corpus_runs(runs)
             evaluation_summary = summarize_corpus_evaluations(runs, evaluations)
@@ -165,26 +168,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run.action_result,
                 investigation_config=run.investigation_config,
             ) for run in runs)
-            run_ids_by_scenario = {}
-            for snapshot in snapshots:
-                scenario_id = snapshot.summary.scenario_id
-                run_ids_by_scenario.setdefault(scenario_id, {})[
-                    snapshot.summary.arm
-                ] = snapshot.summary.run_id
-            complete_scenarios = {
-                scenario_id for scenario_id, run_ids in run_ids_by_scenario.items()
-                if set(run_ids) == set(ExperimentArm)
+            profile_scenario_ids = {
+                entry.scenario.scenario_id for entry in profile.entries
             }
-            pairs = tuple(
-                ComparisonPair(
-                    scenario_id,
-                    tuple(run_ids_by_scenario[scenario_id][arm] for arm in ExperimentArm),
-                )
-                for scenario_id in sorted(complete_scenarios)
-            )
             with SqliteRunStore(args.database) as store:
                 store.save_many(snapshots)
                 store.save_evaluations(evaluations)
+                run_ids_by_scenario = _saved_run_ids_by_scenario(
+                    store, run_group, mode, profile_scenario_ids,
+                )
+                complete_scenarios = {
+                    scenario_id for scenario_id, run_ids_by_arm in run_ids_by_scenario.items()
+                    if set(run_ids_by_arm) == set(ExperimentArm)
+                    and all(len(run_ids) == 1 for run_ids in run_ids_by_arm.values())
+                }
+                pairs = tuple(
+                    ComparisonPair(
+                        scenario_id,
+                        tuple(
+                            run_ids_by_scenario[scenario_id][arm][0]
+                            for arm in ExperimentArm
+                        ),
+                    )
+                    for scenario_id in sorted(complete_scenarios)
+                )
                 comparison = (
                     compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
                     if pairs else None
@@ -194,10 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "profile_version": profile.version,
                 "scenario_family": profile.family.value,
                 "mode": mode.value,
-                "run_group": args.run_group or next(
-                    iter(profile.factories.values())
-                ).run_group,
-                "scenario_count": len(run_ids_by_scenario),
+                "run_group": run_group,
+                "scenario_count": len({run.entry.scenario.scenario_id for run in runs}),
                 "run_count": len(snapshots),
                 "saved": True,
                 "database": str(args.database),
@@ -220,7 +225,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ],
                 "comparison": to_dict(comparison) if comparison is not None else None,
                 "comparison_status": (
-                    "complete" if len(complete_scenarios) == len(run_ids_by_scenario)
+                    "complete" if run_ids_by_scenario
+                    and len(complete_scenarios) == len(run_ids_by_scenario)
                     else "waiting_for_all_arms"
                 ),
                 "evaluation_summary": to_dict(evaluation_summary),
@@ -345,6 +351,33 @@ def _saved_live_run_pairs(database: Path, run_group: str) -> set[tuple[str, Expe
             if len(summaries) < 1000:
                 return pairs
             offset += len(summaries)
+
+
+def _saved_run_ids_by_scenario(
+    store: SqliteRunStore,
+    run_group: str,
+    mode: RunMode,
+    scenario_ids: set[str],
+) -> dict[str, dict[ExperimentArm, list[str]]]:
+    """Group saved runs from one profile and run group by scenario and arm."""
+    run_ids: dict[str, dict[ExperimentArm, list[str]]] = {}
+    offset = 0
+    while True:
+        summaries = store.list_runs(mode=mode, limit=1000, offset=offset)
+        for summary in summaries:
+            if (
+                summary.scenario_id not in scenario_ids
+                or not summary.run_id.startswith(
+                    f"{run_group}-{summary.arm.value}-trial-"
+                )
+            ):
+                continue
+            run_ids.setdefault(summary.scenario_id, {}).setdefault(
+                summary.arm, [],
+            ).append(summary.run_id)
+        if len(summaries) < 1000:
+            return run_ids
+        offset += len(summaries)
 
 
 if __name__ == "__main__":

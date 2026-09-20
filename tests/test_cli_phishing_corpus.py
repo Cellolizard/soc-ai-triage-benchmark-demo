@@ -16,6 +16,7 @@ from soc_demo.live_providers import (
     LiveProviderClients, ProviderCallBudget, create_live_provider_clients,
 )
 from soc_demo.phishing_profile import load_phishing_experiment_profile
+from soc_demo.scenario_mock_typesafe import ScenarioMockTypeSafeClient
 from soc_demo.sqlite_runs import SqliteRunStore
 from soc_demo.typesafe import TypeSafeClientConfig, TypeSafeProviderError
 
@@ -328,6 +329,62 @@ class PhishingCorpusCliTest(unittest.TestCase):
 
             self.assertEqual(result.exception.code, 2)
             create_clients.assert_not_called()
+
+    def test_corpus_cli_pairs_saved_arms_across_repeated_run_group_invocations(self):
+        arms = (
+            ExperimentArm.API_ONLY,
+            ExperimentArm.LLM_ONLY,
+            ExperimentArm.API_LLM,
+            ExperimentArm.API_TYPESAFE,
+            ExperimentArm.API_LLM_TYPESAFE,
+        )
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "runs.sqlite3"
+            reports = []
+            original_evaluate = ScenarioMockTypeSafeClient.evaluate
+
+            def evaluate_with_one_provider_failure(client, request):
+                if client.arm is ExperimentArm.API_TYPESAFE:
+                    raise TypeSafeProviderError(400, "max_tokens_exceeded")
+                return original_evaluate(client, request)
+
+            for arm in arms:
+                output = io.StringIO()
+                arguments = [
+                    "corpus",
+                    "--profile", str(PROFILE_PATH),
+                    "--database", str(database),
+                    "--run-group", "persisted-arm-pairing-1",
+                    "--scenario", "frontier-phishing-credential-001",
+                    "--arm", arm.value,
+                ]
+                if arm is ExperimentArm.API_TYPESAFE:
+                    with (
+                        patch.object(
+                            ScenarioMockTypeSafeClient,
+                            "evaluate",
+                            evaluate_with_one_provider_failure,
+                        ),
+                        redirect_stdout(output),
+                    ):
+                        result = main(arguments)
+                else:
+                    with redirect_stdout(output):
+                        result = main(arguments)
+                self.assertEqual(result, int(arm is ExperimentArm.API_TYPESAFE))
+                reports.append(json.loads(output.getvalue()))
+
+        self.assertEqual(
+            [item["comparison_status"] for item in reports],
+            ["waiting_for_all_arms"] * (len(arms) - 1) + ["complete"],
+        )
+        self.assertEqual(reports[-1]["comparison"]["pair_count"], 1)
+        self.assertEqual(reports[-1]["run_count"], 1)
+        api_typesafe = next(
+            item for item in reports[-1]["comparison"]["comparisons"]
+            if item["arm"] == ExperimentArm.API_TYPESAFE.value
+        )
+        self.assertEqual(api_typesafe["metrics"]["terminal_outcome"], "failed")
 
 
 if __name__ == "__main__":

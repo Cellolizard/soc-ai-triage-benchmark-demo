@@ -22,6 +22,13 @@ _CONFIGURATION_FIELDS = (
 )
 _SCENARIO_CONFIGURATION_SETTINGS = ("approval_simulation_plan_ref",)
 _ARM_CONFIGURATION_SETTINGS = ("decision_routing",)
+_LIVE_PROVIDER_SHARED_SETTINGS = {
+    "provider_call_budget",
+    "llm_rate_card_usd_per_1k",
+    "typesafe_rate_card_usd_per_1k",
+    "gemini",
+    "typesafe",
+}
 _MISSING = object()
 
 
@@ -45,6 +52,7 @@ def validate_pairs(
     configurations: dict[ExperimentArm, dict[str, Any]] = {}
     policy_latencies: dict[ExperimentArm, Any] = {}
     models: dict[str, Any] = {}
+    live_provider_settings: dict[str, dict[str, Any]] = {}
     for pair, snapshots in pairs:
         if pair.pair_id in pair_ids:
             raise ComparisonError("pair_id must be unique across pairs")
@@ -86,6 +94,9 @@ def validate_pairs(
             inputs = document["experiment_input"]
             spec = inputs["spec"]
             configuration = spec["configuration"]
+            _validate_live_provider_settings(
+                configuration, arm, live_provider_settings,
+            )
             current_controls = {
                 f"spec.{name}": _required(spec, name, f"spec.{name}")
                 for name in _SHARED_SPEC_FIELDS
@@ -93,10 +104,7 @@ def validate_pairs(
             for name in _SHARED_CONFIGURATION_FIELDS:
                 value = _required(configuration, name, f"configuration.{name}")
                 if name == "settings" and isinstance(value, dict):
-                    value = {
-                        key: item for key, item in value.items()
-                        if key not in _ARM_CONFIGURATION_SETTINGS
-                    }
+                    value = _shared_settings(value)
                 current_controls[f"configuration.{name}"] = value
             current_controls.update({
                 "spec.review_timing": spec.get("review_timing", []),
@@ -161,11 +169,68 @@ def _arm_treatment(configuration: dict[str, Any]) -> dict[str, Any]:
                  if name not in {"configuration_id", "seed"}}
     settings = treatment.get("settings")
     if isinstance(settings, dict):
-        treatment["settings"] = {
-            name: value for name, value in settings.items()
-            if name not in _SCENARIO_CONFIGURATION_SETTINGS
-        }
+        treatment["settings"] = _arm_settings(
+            settings, ExperimentArm(configuration["arm"]),
+        )
     return treatment
+
+
+def _shared_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    normalized = {
+        name: value for name, value in settings.items()
+        if name not in _ARM_CONFIGURATION_SETTINGS
+    }
+    live_provider = normalized.get("live_provider")
+    if isinstance(live_provider, dict):
+        normalized["live_provider"] = {
+            name: value for name, value in live_provider.items()
+            if name not in _LIVE_PROVIDER_SHARED_SETTINGS
+        }
+    return normalized
+
+
+def _arm_settings(settings: dict[str, Any], arm: ExperimentArm) -> dict[str, Any]:
+    normalized = {
+        name: value for name, value in settings.items()
+        if name not in _SCENARIO_CONFIGURATION_SETTINGS
+    }
+    live_provider = normalized.get("live_provider")
+    if isinstance(live_provider, dict):
+        live_provider = dict(live_provider)
+        live_provider.pop("provider_call_budget", None)
+        if arm not in LLM_ARMS:
+            live_provider.pop("gemini", None)
+            live_provider.pop("llm_rate_card_usd_per_1k", None)
+        if arm not in TYPESAFE_ARMS:
+            live_provider.pop("typesafe", None)
+            live_provider.pop("typesafe_rate_card_usd_per_1k", None)
+        normalized["live_provider"] = live_provider
+    return normalized
+
+
+def _validate_live_provider_settings(
+    configuration: dict[str, Any],
+    arm: ExperimentArm,
+    recorded: dict[str, dict[str, Any]],
+) -> None:
+    settings = configuration.get("settings", {})
+    live_provider = settings.get("live_provider", {}) if isinstance(settings, dict) else {}
+    if not isinstance(live_provider, dict):
+        live_provider = {}
+    for provider, arms, client_key, rate_key in (
+        ("LLM", LLM_ARMS, "gemini", "llm_rate_card_usd_per_1k"),
+        ("TypeSafe", TYPESAFE_ARMS, "typesafe", "typesafe_rate_card_usd_per_1k"),
+    ):
+        if arm not in arms:
+            continue
+        controls = {
+            "client": live_provider.get(client_key),
+            "rate_card": live_provider.get(rate_key),
+        }
+        previous = recorded.get(provider)
+        if previous is not None and not _same_json(controls, previous):
+            raise ComparisonError(f"live {provider} settings must match across selected runs")
+        recorded[provider] = controls
 
 
 def _shared_investigation_configuration(document: dict[str, Any]) -> dict[str, Any] | None:
