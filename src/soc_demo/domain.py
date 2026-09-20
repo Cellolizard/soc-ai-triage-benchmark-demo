@@ -1315,11 +1315,17 @@ class ExperimentRun:
             _require_unique(tuple(identifier(record) for record in records), name)
         proposal_ids = {proposal.proposal_id for proposal in self.action_proposals}
         proposals_by_id = {proposal.proposal_id: proposal for proposal in self.action_proposals}
+        gate_requirements = {
+            "quarantine_message": "AUTH-03",
+            "isolate_endpoint": "EM-HI-03",
+            "restrict_cloud_workload_network": "CW-VM-03",
+        }
         gates_by_proposal: dict[str, list[ActionGateDecision]] = {}
         for gate_decision in self.action_gate_decisions:
             gated_proposal = gate_decision.proposal
             if gate_decision.requirement_ref is not None and (
-                gate_decision.requirement_ref.artifact_id not in {"AUTH-03", "EM-HI-03"}
+                gate_decision.requirement_ref.artifact_id
+                != gate_requirements.get(gated_proposal.action_name)
                 or gate_decision.requirement_ref.version != self.sop_bundle_ref.version
             ):
                 raise SchemaError("action gate requirement must identify this run's SOP")

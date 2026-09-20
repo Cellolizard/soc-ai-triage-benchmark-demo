@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .corpus_profile import CorpusExperimentProfile
+from .cloud_workload_profile import load_cloud_workload_experiment_profile
 from .domain import ScenarioFamily
 from .errors import WorkflowError
 from .endpoint_malware_profile import load_endpoint_malware_experiment_profile
@@ -47,6 +48,8 @@ def load_corpus_profile(path: str | Path) -> CorpusExperimentProfile:
         return load_phishing_experiment_profile(profile_path)
     if family is ScenarioFamily.ENDPOINT_MALWARE:
         return load_endpoint_malware_experiment_profile(profile_path)
+    if family is ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD:
+        return load_cloud_workload_experiment_profile(profile_path)
     raise WorkflowError(f"no loader is registered for {family.value}")
 
 
