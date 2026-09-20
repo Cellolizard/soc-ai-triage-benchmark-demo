@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "experiment_id": "frontier-bank-cross-family-mock-v1",
+  "run_group": "frontier-bank-cross-family-mock-v1",
+  "trial_index": 0,
+  "mode": "mock",
+  "baseline_arm": "api_only",
+  "arms": [
+    "api_only",
+    "llm_only",
+    "api_llm",
+    "api_llm_typesafe",
+    "api_typesafe"
+  ],
+  "profiles": [
+    {
+      "path": "../../profiles/frontier-bank/phishing-mock-v3.json",
+      "content_hash": "05439e62ecdb9f5a780e8c3832ab6899feae6b39762b85300fa1dcbd5cb245cd",
+      "scenario_ids": [
+        "frontier-phishing-bec-pending-001",
+        "frontier-phishing-bec-sent-001",
+        "frontier-phishing-credential-001",
+        "frontier-phishing-legitimate-001",
+        "frontier-phishing-malware-001",
+        "frontier-phishing-multibranch-001",
+        "frontier-phishing-cloud-privileged-001",
+        "frontier-phishing-undetermined-001"
+      ]
+    },
+    {
+      "path": "../../profiles/frontier-bank/endpoint-malware-mock-v2.json",
+      "content_hash": "9845ea728eaa33844fe18c68e440a25c002a5f195a34a1f1445e967692797ebd",
+      "scenario_ids": [
+        "frontier-endpoint-malware-cloud-workload-001",
+        "frontier-endpoint-malware-workstation-001",
+        "frontier-endpoint-malware-server-001"
+      ]
+    },
+    {
+      "path": "../../profiles/frontier-bank/compromised-cloud-workload-mock-v1.json",
+      "content_hash": "9079611c9e338fc934c6f91aedc7484b70f5146b05ae1f89e320ec58b69e2aec",
+      "scenario_ids": [
+        "frontier-cloud-workload-gce-compromise-001"
+      ]
+    }
+  ]
+}
