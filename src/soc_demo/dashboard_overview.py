@@ -314,13 +314,30 @@ def _render_outcome_table(
             "Judgment": judgment,
             "Proposals": proposals,
             "Action success / dispatch": _action_dispatch_outcome(metrics),
-            "Time": elapsed,
-            "Human work": human_minutes,
-            "Known cost": _known_cost_text(metrics, unknowns[0]),
+            "End-to-end": elapsed,
+            "Human handling": human_minutes,
+            "Known cost / case (USD)": _known_cost_text(metrics, unknowns[0]),
+            "Fully priced cases": _priced_case_coverage(metrics),
             "Calls / case": _tool_activity(snapshots),
         })
 
-    st.dataframe(table, hide_index=True, width="stretch", key="overview_outcomes")
+    decision_columns = (
+        "Architecture", "Run status", "Judgment", "Proposals", "Action success / dispatch",
+    )
+    efficiency_columns = (
+        "Architecture", "End-to-end", "Human handling", "Known cost / case (USD)",
+        "Fully priced cases", "Calls / case",
+    )
+    st.markdown("**Decision and action outcomes**")
+    st.dataframe(
+        [{column: row[column] for column in decision_columns} for row in table],
+        hide_index=True, width="stretch", key="overview_outcomes",
+    )
+    st.markdown("**Time, effort, and cost**")
+    st.dataframe(
+        [{column: row[column] for column in efficiency_columns} for row in table],
+        hide_index=True, width="stretch", key="overview_efficiency",
+    )
     scope = (
         f"complete paired cases ({len(pairs)} cases); incomplete scenarios are excluded"
         if paired_scope else f"all selected runs ({len(scenario_ids)} cases)"
@@ -328,8 +345,9 @@ def _render_outcome_table(
     st.caption(
         f"Summary values use {scope}. "
         "Proposals include safely blocked approvals. Action success is successful dispatches / "
-        "all dispatches; blocked and skipped attempts are not dispatched. Time is elapsed; "
-        "cost is known USD. "
+        "all dispatches; blocked and skipped attempts are not dispatched. End-to-end time "
+        "includes queue wait and analyst handling. Known cost is a per-case mean; fully priced "
+        "cases exclude runs with unknown charges. "
         "Mean calls per case: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
     )
 
@@ -341,9 +359,10 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
         "Judgment": "Unavailable",
         "Proposals": "Unavailable",
         "Action success / dispatch": "Unavailable",
-        "Time": "Unavailable",
-        "Human work": "Unavailable",
-        "Known cost": "Unavailable",
+        "End-to-end": "Unavailable",
+        "Human handling": "Unavailable",
+        "Known cost / case (USD)": "Unavailable",
+        "Fully priced cases": "Unavailable",
         "Calls / case": "Unavailable",
     }
 
@@ -985,6 +1004,13 @@ def _known_cost_text(metrics, unknown_charge_count=0):
     precision = 6 if amount < 1 else 2
     unknown = f" · {unknown_charge_count} unknown" if unknown_charge_count else ""
     return f"${amount:.{precision}f}{unknown}"
+
+
+def _priced_case_coverage(metrics):
+    if not metrics:
+        return "Unavailable"
+    priced_count = sum(item.cost.unknown_charge_count == 0 for item in metrics)
+    return f"{priced_count} / {len(metrics)}"
 
 
 def _tool_activity(snapshots):

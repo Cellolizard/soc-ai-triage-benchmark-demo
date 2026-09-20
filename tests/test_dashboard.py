@@ -57,6 +57,18 @@ class DashboardCommandTest(unittest.TestCase):
 
         self.assertEqual(_action_dispatch_outcome(metrics), "1 / 2")
 
+    def test_cost_coverage_counts_only_runs_without_unknown_charges(self):
+        from soc_demo.dashboard_overview import _priced_case_coverage
+
+        metrics = (
+            SimpleNamespace(cost=SimpleNamespace(unknown_charge_count=0)),
+            SimpleNamespace(cost=SimpleNamespace(unknown_charge_count=2)),
+            SimpleNamespace(cost=SimpleNamespace(unknown_charge_count=0)),
+        )
+
+        self.assertEqual(_priced_case_coverage(metrics), "2 / 3")
+        self.assertEqual(_priced_case_coverage(()), "Unavailable")
+
     def test_optional_launcher_preserves_local_read_only_defaults(self):
         with (
             patch("soc_demo.cli.importlib.util.find_spec", return_value=None),
@@ -214,15 +226,20 @@ class DashboardTest(unittest.TestCase):
         )
         outcomes = table_with(app, "Proposals")
         self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertEqual(len(outcomes.columns), 5)
         self.assertIn("Action success / dispatch", outcomes.columns)
         self.assertTrue(
             all(value != "Unavailable" for value in outcomes["Judgment"])
         )
+        efficiency = table_with(app, "Fully priced cases")
+        self.assertEqual(len(efficiency), len(ExperimentArm))
+        self.assertEqual(len(efficiency.columns), 6)
 
         from soc_demo.comparison import compare_runs
         from soc_demo.dashboard_overview import (
-            _architecture_tradeoff_option, _elapsed_time_option, _make_pairs,
-            _measurement_rows, _quality_matrix_option, _tradeoff_option,
+            _ARM_LABELS, _architecture_tradeoff_option, _elapsed_time_option,
+            _make_pairs, _measurement_rows, _priced_case_coverage,
+            _quality_matrix_option, _tradeoff_option,
         )
 
         with SqliteRunStore(self.path, read_only=True) as store:
@@ -239,6 +256,16 @@ class DashboardTest(unittest.TestCase):
             quality = _quality_matrix_option(
                 store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
             )
+            coverage_by_arm = {
+                _ARM_LABELS[arm]: _priced_case_coverage([
+                    store.get(row.run_id).metrics for row in run_rows if row.arm is arm
+                ])
+                for arm in ExperimentArm
+            }
+        self.assertEqual(
+            efficiency.set_index("Architecture")["Fully priced cases"].to_dict(),
+            coverage_by_arm,
+        )
         partial_report = replace(
             report,
             summaries=tuple(
@@ -353,8 +380,8 @@ class DashboardTest(unittest.TestCase):
         self.assertNotEqual(expected_time, unpaired_time)
 
         app = self.app()
-        outcomes = table_with(app, "Proposals").set_index("Architecture")
-        self.assertEqual(outcomes.loc["API-only", "Time"], expected_time)
+        efficiency = table_with(app, "Fully priced cases").set_index("Architecture")
+        self.assertEqual(efficiency.loc["API-only", "End-to-end"], expected_time)
 
     def test_overview_label_coverage_uses_saved_scenario_contract(self):
         from types import SimpleNamespace
@@ -413,7 +440,8 @@ class DashboardTest(unittest.TestCase):
             outcomes.loc["API + LLM + TypeSafe", "Run status"],
             {"Not run", "Not selected", "failed"},
         )
-        self.assertIn("TS1", outcomes.loc["API + TypeSafe", "Calls / case"])
+        efficiency = table_with(app, "Calls / case").set_index("Architecture")
+        self.assertIn("TS1", efficiency.loc["API + TypeSafe", "Calls / case"])
         self.assertEqual(
             outcomes.loc["API + TypeSafe", "Action success / dispatch"], "0 dispatched",
         )
