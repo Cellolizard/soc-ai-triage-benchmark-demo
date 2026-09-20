@@ -43,6 +43,14 @@ def inspect_run(app, run_id):
 
 
 class DashboardCommandTest(unittest.TestCase):
+    def test_overview_status_text_uses_readable_state_names(self):
+        from soc_demo.dashboard_overview import _status_text
+
+        self.assertEqual(
+            _status_text({"pending_review": 2, "completed": 1}),
+            "completed (1) · pending review (2)",
+        )
+
     def test_action_success_uses_dispatched_denominator(self):
         from soc_demo.dashboard_overview import _action_dispatch_outcome
 
@@ -56,6 +64,65 @@ class DashboardCommandTest(unittest.TestCase):
         )
 
         self.assertEqual(_action_dispatch_outcome(metrics), "1 / 2")
+
+    def test_action_status_chart_separates_blocked_and_skipped_attempts(self):
+        from soc_demo.dashboard_overview import (
+            _action_attempt_status, _action_status_option,
+        )
+
+        report = SimpleNamespace(summaries=(
+            SimpleNamespace(
+                arm=ExperimentArm.API_ONLY,
+                aggregate=SimpleNamespace(
+                    action_success_count=2,
+                    action_failure_count=1,
+                    action_blocked_count=3,
+                    action_skipped_count=4,
+                ),
+            ),
+            SimpleNamespace(
+                arm=ExperimentArm.API_LLM,
+                aggregate=SimpleNamespace(
+                    action_success_count=0,
+                    action_failure_count=0,
+                    action_blocked_count=0,
+                    action_skipped_count=0,
+                ),
+            ),
+        ))
+
+        option = _action_status_option(report)
+        series = {item["name"]: item["data"] for item in option["series"]}
+
+        self.assertEqual(option["xAxis"]["name"], "Action attempts")
+        self.assertEqual(option["yAxis"]["data"], ["API-only", "API + LLM"])
+        self.assertEqual(series["Successful"], [2, 0])
+        self.assertEqual(series["Failed"], [1, 0])
+        self.assertEqual(series["Blocked"], [3, 0])
+        self.assertEqual(series["Skipped"], [4, 0])
+        self.assertEqual(
+            _action_attempt_status((SimpleNamespace(
+                action_attempt_count=10, action_blocked_count=3,
+            ),), "action_blocked_count"),
+            "3 / 10",
+        )
+        self.assertEqual(
+            _action_attempt_status((SimpleNamespace(
+                action_attempt_count=0, action_blocked_count=0,
+            ),), "action_blocked_count"),
+            "0 attempts",
+        )
+        self.assertIsNone(_action_status_option(SimpleNamespace(summaries=(
+            SimpleNamespace(
+                arm=ExperimentArm.API_ONLY,
+                aggregate=SimpleNamespace(
+                    action_success_count=0,
+                    action_failure_count=0,
+                    action_blocked_count=0,
+                    action_skipped_count=0,
+                ),
+            ),
+        ))))
 
     def test_cost_coverage_counts_only_runs_without_unknown_charges(self):
         from soc_demo.dashboard_overview import _priced_case_coverage
@@ -242,6 +309,10 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(app.metric)
         headings = [item.value for item in app.subheader]
         self.assertLess(
+            headings.index("Architecture-level overview"),
+            headings.index("Architecture outcomes"),
+        )
+        self.assertLess(
             headings.index("Architecture outcomes"),
             headings.index("Case-level comparison"),
         )
@@ -261,8 +332,10 @@ class DashboardTest(unittest.TestCase):
         )
         outcomes = table_with(app, "Proposals")
         self.assertEqual(len(outcomes), len(ExperimentArm))
-        self.assertEqual(len(outcomes.columns), 5)
+        self.assertEqual(len(outcomes.columns), 7)
         self.assertIn("Action success / dispatch", outcomes.columns)
+        self.assertIn("Blocked / attempts", outcomes.columns)
+        self.assertIn("Skipped / attempts", outcomes.columns)
         self.assertTrue(
             all(value != "Unavailable" for value in outcomes["Judgment"])
         )
@@ -276,7 +349,8 @@ class DashboardTest(unittest.TestCase):
 
         from soc_demo.comparison import compare_runs
         from soc_demo.dashboard_overview import (
-            _ARM_LABELS, _architecture_tradeoff_option, _elapsed_time_option,
+            _ARM_LABELS, _action_status_option, _aggregate_quality_option,
+            _architecture_tradeoff_option, _elapsed_time_option,
             _make_pairs, _measurement_rows, _priced_case_coverage,
             _quality_matrix_option, _tradeoff_option,
         )
@@ -289,6 +363,8 @@ class DashboardTest(unittest.TestCase):
             )
             self.assertFalse(incomplete)
             report = compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
+            aggregate_quality = _aggregate_quality_option(store, report)
+            action_status = _action_status_option(report)
             architecture_tradeoff = _architecture_tradeoff_option(report)
             tradeoff = _tradeoff_option(report)
             elapsed = _elapsed_time_option(report)
@@ -305,6 +381,17 @@ class DashboardTest(unittest.TestCase):
             efficiency.set_index("Architecture")["Fully priced cases"].to_dict(),
             coverage_by_arm,
         )
+        self.assertEqual(aggregate_quality["xAxis"]["name"], "Score (%)")
+        self.assertEqual(len(aggregate_quality["series"]), 2)
+        self.assertTrue(all(
+            "/" in point["name"]
+            for series in aggregate_quality["series"] for point in series["data"]
+        ))
+        self.assertTrue(all(
+            "/" in point["label"]["formatter"]
+            for series in aggregate_quality["series"] for point in series["data"]
+        ))
+        self.assertIsNotNone(action_status)
         partial_report = replace(
             report,
             summaries=tuple(
@@ -492,7 +579,10 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("Not run:", captions)
 
         from soc_demo.comparison import compare_runs
-        from soc_demo.dashboard_overview import _labor_option, _make_pairs, _quality_matrix_option
+        from soc_demo.dashboard_overview import (
+            _aggregate_quality_option, _labor_option, _make_pairs,
+            _quality_matrix_option,
+        )
 
         with SqliteRunStore(self.path, read_only=True) as store:
             rows = store.list_runs(limit=100)
@@ -501,6 +591,7 @@ class DashboardTest(unittest.TestCase):
             )
             self.assertFalse(incomplete)
             report = compare_runs(store, pairs, baseline_arm=arms[0])
+            aggregate_quality = _aggregate_quality_option(store, report)
             zero_labor_report = replace(report, comparisons=tuple(
                 replace(item, metrics=replace(
                     item.metrics, human_queue_ms=0, human_handling_ms=0,
@@ -512,6 +603,10 @@ class DashboardTest(unittest.TestCase):
                 (ExperimentArm.API_TYPESAFE,), "judgment_accuracy",
             )
         self.assertIsNone(labor)
+        self.assertTrue(all(
+            point["value"] is None and point["name"].startswith("Unscored")
+            for series in aggregate_quality["series"] for point in series["data"]
+        ))
         self.assertEqual(option["xAxis"]["data"], [
             "API-only", "LLM-only", "API + LLM", "API + LLM\n+ TypeSafe", "API + TypeSafe",
         ])
