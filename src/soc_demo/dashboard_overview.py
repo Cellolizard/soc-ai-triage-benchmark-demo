@@ -12,7 +12,6 @@ from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
 from .domain import ExperimentArm, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
-from .metrics import aggregate_metrics
 from .run_records import RunStore, RunSummary
 
 
@@ -139,30 +138,27 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 return
 
     paired_count = report.pair_count if report else 0
-    st.subheader("Experiment snapshot")
     missing_arms = tuple(arm for arm in ExperimentArm if arm not in recorded_arms)
     label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
         store, group_rows, selected_scenarios,
-    )
-    _render_snapshot_metrics(
-        store, group_rows, selected_scenarios, baseline, report,
-        label_counts, required_counts, paired_count,
     )
     coverage_text = (
         f"{labeled_total}/{possible_labels}"
         if possible_labels else "no authored labels"
     )
+    st.subheader("Selected comparison set")
     st.caption(
-        f"{identity[0]} · trial {identity[1]} · baseline {_ARM_LABELS.get(baseline, 'none')} · "
+        f"{identity[0]} · trial {identity[1]} · "
         f"{len(selected_scenarios)} {'case' if len(selected_scenarios) == 1 else 'cases'} · "
         f"{paired_count} comparison {'pair' if paired_count == 1 else 'pairs'} · "
         f"{len(selected_arms)} architectures selected · "
         f"{len(recorded_arms)}/{len(ExperimentArm)} architectures recorded · "
-        f"{failed_count} failed runs · ground-truth labels {coverage_text}"
+        f"{failed_count} failed runs · authored labels {coverage_text}"
         + (" (" + str(possible_labels - labeled_total) + " missing)"
            if possible_labels and labeled_total < possible_labels else "")
         + (" · Not run: " + ", ".join(_ARM_LABELS[arm] for arm in missing_arms)
            if missing_arms else "")
+        + (f" · baseline for deltas: {_ARM_LABELS[baseline]}" if baseline else "")
     )
 
     if not selected_run_rows:
@@ -171,7 +167,13 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     if len(selected_arms) < 2:
         st.info("Select at least two recorded architectures to view paired comparisons.")
 
-    st.subheader("Architecture comparison")
+    st.subheader("Architecture outcomes")
+    _render_outcome_table(
+        store, group_rows, selected_scenarios, selected_arms,
+        label_counts, required_counts,
+    )
+
+    st.subheader("Case-level comparison")
     quality_column, tradeoff_column = st.columns((1.2, 1))
     with quality_column:
         st.subheader("Decision quality by case")
@@ -187,12 +189,12 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             store, group_rows, selected_scenarios, selected_arms, measure,
         )
     with tradeoff_column:
-        st.subheader("Mean time and known cost")
+        st.subheader("Time and known cost by case")
         st.caption(
-            "One point per architecture. Hover for timing coverage and unpriced charges. "
-            "Unknown costs are excluded."
+            "Each point is a case and architecture pair. Elapsed time uses a log scale; "
+            "the y-axis shows known cost. Hover for outcome and unpriced-charge count."
         )
-        option = _architecture_tradeoff_option(report) if report is not None else None
+        option = _tradeoff_option(report) if report is not None else None
         if option is None:
             st.info("A complete scenario pair with known timing is required for this comparison.")
         else:
@@ -224,78 +226,6 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             _render_evaluation_details(store, report)
         with st.expander("Comparison controls and provenance"):
             st.json(to_dict(report), expanded=False)
-    with st.expander("Per-architecture outcomes"):
-        _render_outcome_table(
-            store, group_rows, selected_scenarios, selected_arms,
-            label_counts, required_counts,
-        )
-
-
-def _render_snapshot_metrics(
-    store, group_rows, scenario_ids, baseline, report,
-    label_counts, required_counts, paired_count,
-) -> None:
-    snapshots = [
-        store.get(row.run_id)
-        for row in group_rows
-        if row.scenario_id in scenario_ids and row.arm is baseline
-    ] if baseline is not None else []
-    snapshots = [snapshot for snapshot in snapshots if snapshot is not None]
-    baseline_summary = next(
-        (item for item in report.summaries if item.arm is baseline), None,
-    ) if report is not None else None
-    judgment = "Unavailable"
-    if snapshots:
-        evaluations = _evaluations_by_snapshot(store, snapshots)
-        scenario_by_run = {
-            snapshot.summary.run_id: snapshot.summary.scenario_id
-            for snapshot in snapshots
-        }
-        samples = _criterion_samples(
-            evaluations, scenario_by_run, label_counts, required_counts,
-        )
-        expected = sum(label_counts.get(scenario_id, 0) for scenario_id in scenario_ids)
-        judgment = _score_with_denominator(
-            samples.get("judgment_accuracy", ()), expected,
-        )
-
-    elapsed = "Unavailable"
-    known_cost = "Unavailable"
-    if baseline_summary is not None or snapshots:
-        metrics = (
-            baseline_summary.aggregate if baseline_summary is not None
-            else aggregate_metrics(tuple(item.metrics for item in snapshots))
-        )
-        if metrics.average_latency_ms is not None:
-            elapsed = f"{metrics.average_latency_ms / 1000:.1f} s"
-            if metrics.latency_sample_count != metrics.run_count:
-                elapsed += f" · {metrics.latency_sample_count}/{metrics.run_count} complete"
-        known_cost = f"${Decimal(metrics.average_known_cost_usd):,.6f} known"
-        if metrics.unknown_charge_count:
-            known_cost += f" · {metrics.unknown_charge_count} unpriced"
-
-    summary_values = (
-        (
-            "Paired cases", f"{paired_count} / {len(scenario_ids)}",
-            "Scenarios with one run for every selected architecture.",
-        ),
-        (
-            "Baseline judgment accuracy", judgment,
-            f"{_ARM_LABELS.get(baseline, 'No baseline')}; scored only against authored labels.",
-        ),
-        (
-            "Baseline mean elapsed", elapsed,
-            f"{_ARM_LABELS.get(baseline, 'No baseline')}; complete recorded durations only.",
-        ),
-        (
-            "Baseline known cost / case", known_cost,
-            f"{_ARM_LABELS.get(baseline, 'No baseline')}; unknown charges are excluded.",
-        ),
-    )
-    for column, (label, value, help_text) in zip(
-        st.columns(4), summary_values, strict=True,
-    ):
-        column.metric(label, value, help=help_text)
 
 
 def _label_coverage(store, group_rows, scenario_ids):
@@ -578,22 +508,21 @@ def _render_time_and_effort(report: ComparisonReport) -> None:
 def _render_cost_profile(report: ComparisonReport) -> None:
     costs, tradeoff = st.columns((1, 1.2))
     with costs:
-        st.subheader("Known cost by source")
+        st.subheader("Mean known cost by source")
         st.caption(
-            "Bars show known subtotals. Unpriced charges are excluded; see the architecture "
-            "comparison for counts by architecture."
+            "Bars show known USD per case. Unpriced charges are excluded and counted in "
+            "the architecture outcomes table."
         )
         st.echarts_chart(
             _cost_option(report), width="stretch", height=360,
             key="overview_cost_chart",
         )
     with tradeoff:
-        st.subheader("Elapsed time and known cost")
+        st.subheader("Mean elapsed time and known cost")
         st.caption(
-            "One mark per paired scenario and architecture. Time uses a logarithmic axis; "
-            "cost is a known subtotal when charges are missing."
+            "One mark per architecture. Time and known cost are means across paired cases."
         )
-        option = _tradeoff_option(report)
+        option = _architecture_tradeoff_option(report)
         if option is not None:
             st.echarts_chart(
                 option, width="stretch", height=360, key="overview_tradeoff_chart",
@@ -668,14 +597,17 @@ def _tradeoff_option(report):
             known_cost = float(Decimal(item.metrics.cost.total_known_cost_usd))
             points.append({
                 "name": (
-                    f"{item.metrics.scenario_id} · {item.metrics.terminal_outcome}"
+                    f"{item.metrics.scenario_id} · {item.metrics.terminal_outcome} · "
+                    f"{item.metrics.cost.unknown_charge_count} unpriced"
                 ),
                 "value": [elapsed_seconds, known_cost],
             })
         if points:
             series.append({
                 "name": _ARM_LABELS[arm], "type": "scatter", "data": points,
-                "symbolSize": 12, "itemStyle": {"color": _ARM_COLORS[arm]},
+                "symbolSize": 12, "itemStyle": {
+                    "color": _ARM_COLORS[arm], "opacity": 0.78,
+                },
                 "emphasis": {"focus": "series", "scale": 1.4},
             })
     if not series:

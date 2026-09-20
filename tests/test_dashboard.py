@@ -192,13 +192,13 @@ class DashboardTest(unittest.TestCase):
         app = self.app()
 
         self.assertEqual(app.radio[0].value, "Overview")
-        summary = {item.label: item.value for item in app.metric}
-        self.assertEqual(set(summary), {
-            "Paired cases", "Baseline judgment accuracy", "Baseline mean elapsed",
-            "Baseline known cost / case",
-        })
-        self.assertEqual(summary["Paired cases"], "3 / 3")
-        self.assertRegex(summary["Baseline judgment accuracy"], r"\d+% · \d+/\d+")
+        self.assertFalse(app.metric)
+        headings = [item.value for item in app.subheader]
+        self.assertLess(
+            headings.index("Architecture outcomes"),
+            headings.index("Case-level comparison"),
+        )
+        self.assertIn("Run status", app.dataframe[0].value.columns)
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(len(comparison), len(ExperimentArm))
         self.assertEqual(set(comparison["Paired cases"]), {"3"})
@@ -241,6 +241,10 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(tradeoff["xAxis"]["type"], "log")
         self.assertIn("Elapsed time", tradeoff["xAxis"]["name"])
         self.assertIn("Known cost", tradeoff["yAxis"]["name"])
+        self.assertEqual(
+            sum(len(series["data"]) for series in tradeoff["series"]),
+            len(ExperimentArm) * 3,
+        )
         self.assertEqual(architecture_tradeoff["xAxis"]["name"], "Mean elapsed (seconds)")
         self.assertEqual(
             architecture_tradeoff["yAxis"]["name"], "Mean known cost per case (USD)",
@@ -268,7 +272,7 @@ class DashboardTest(unittest.TestCase):
         ))
 
         self.assertTrue(any(
-            "ground-truth labels" in item.value and "missing" in item.value
+            "authored labels" in item.value and "missing" in item.value
             for item in app.caption
         ))
         scenario_rows = next(
