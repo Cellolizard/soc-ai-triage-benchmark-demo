@@ -28,7 +28,6 @@ from .experiment import AnalystCostModel, AnalystRate, ReviewStep, ScriptedResol
 def build_run_configuration(
     arm: ExperimentArm,
     profile_id: str,
-    version: str,
     seed: int,
     settings: Mapping[str, Any],
 ) -> RunConfiguration:
@@ -56,11 +55,11 @@ def build_run_configuration(
             mcp_tools_enabled=llm_only,
         ),
         llm_model=(
-            ModelReference("google", "gemini-scripted", version)
+            ModelReference("google", "gemini-scripted")
             if arm in LLM_ARMS else None
         ),
         typesafe_model=(
-            ModelReference("typesafe", "jev-scripted", version)
+            ModelReference("typesafe", "jev-scripted")
             if arm in TYPESAFE_ARMS else None
         ),
         typesafe_placements=placements,

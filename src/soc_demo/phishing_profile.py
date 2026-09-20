@@ -188,7 +188,6 @@ def load_phishing_experiment_profile(
             configuration=_configuration(
                 arm,
                 profile_id,
-                version,
                 seed,
                 {
                     **settings,

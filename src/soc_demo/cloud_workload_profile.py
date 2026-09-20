@@ -153,7 +153,6 @@ def load_cloud_workload_experiment_profile(
             configuration=build_run_configuration(
                 arm,
                 profile_id,
-                version,
                 seed,
                 {
                     **settings,

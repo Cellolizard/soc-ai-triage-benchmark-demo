@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from soc_demo.domain import ScenarioFamily
+from soc_demo.domain import ExperimentArm, ScenarioFamily
 from soc_demo.errors import WorkflowError
 from soc_demo.phishing_profile import load_phishing_experiment_profile
 
@@ -36,6 +36,37 @@ class ScenarioProfileDispatchTest(unittest.TestCase):
                         settings["default_enrichment_version"], DEFAULT_ENRICHMENT_VERSION,
                     )
                     self.assertEqual(settings["lookup_catalog_version"], LOOKUP_CATALOG_VERSION)
+
+    def test_mock_model_identity_is_stable_across_family_profile_versions(self) -> None:
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        profiles = tuple(
+            load_corpus_profile(path)
+            for path in (
+                ROOT / "profiles/frontier-bank/phishing-mock-v3.json",
+                ROOT / "profiles/frontier-bank/endpoint-malware-mock-v2.json",
+                ROOT / "profiles/frontier-bank/compromised-cloud-workload-mock-v1.json",
+            )
+        )
+
+        for arm in ExperimentArm:
+            with self.subTest(arm=arm.value):
+                configurations = tuple(
+                    profile.factories[arm].configuration for profile in profiles
+                )
+                self.assertEqual(
+                    {configuration.llm_model for configuration in configurations},
+                    {configurations[0].llm_model},
+                )
+                self.assertEqual(
+                    {configuration.typesafe_model for configuration in configurations},
+                    {configurations[0].typesafe_model},
+                )
+
+        for profile in profiles:
+            settings = profile.factories[ExperimentArm.API_ONLY].configuration.settings
+            self.assertEqual(settings["profile"]["version"], profile.version)
+            self.assertTrue(settings["mock_script_version"])
 
     def test_legacy_profile_without_a_family_remains_phishing(self) -> None:
         from soc_demo.scenario_profiles import load_corpus_profile
