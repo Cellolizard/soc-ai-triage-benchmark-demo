@@ -1,0 +1,540 @@
+{
+  "scenario_id": "frontier-cloud-workload-gce-compromise-001",
+  "version": "1.0",
+  "title": "Initial case: unauthorized startup metadata on a protected Compute Engine ledger VM",
+  "family": "compromised_cloud_workload",
+  "severity": "high",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": [
+      "US",
+      "UK",
+      "CH",
+      "UAE"
+    ],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": [
+      "Security Operations",
+      "Cloud Operations",
+      "Endpoint Operations",
+      "Service Management",
+      "Ledger Engineering"
+    ],
+    "technology_systems": [
+      "Google SecOps",
+      "Google Cloud Compute Engine",
+      "Google Cloud Audit Logs",
+      "Google Cloud Security Command Center",
+      "ServiceNow CMDB",
+      "CrowdStrike Falcon"
+    ],
+    "sensitive_enclaves": [
+      "payments",
+      "customer-data"
+    ]
+  },
+  "case": {
+    "case_id": "case-frontier-cloud-workload-gce-compromise-001",
+    "status": "open",
+    "opened_at": "2026-10-23T03:05:00+00:00",
+    "alerts": [
+      {
+        "alert_id": "alert-frontier-cloud-workload-gce-compromise-001",
+        "source_namespace": "frontier-bank.synthetic",
+        "source_product": "Google SecOps",
+        "alert_type": "cloud_workload_configuration_change",
+        "severity": "high",
+        "created_at": "2026-10-23T03:05:00+00:00",
+        "event_ids": [
+          "event-cloud-scc-finding",
+          "event-cloud-change-review"
+        ],
+        "entity_ids": [
+          "entity-cloud-resource",
+          "entity-host",
+          "entity-cloud-principal",
+          "entity-startup-url"
+        ],
+        "raw_payload": {
+          "synthetic": true,
+          "source_finding_name": "organizations/100000000001/sources/100000000002/locations/global/findings/ledger007metadata001",
+          "detection_source": "Google Cloud Security Command Center custom source"
+        },
+        "tags": [
+          "synthetic",
+          "compromised_cloud_workload",
+          "initial_case"
+        ]
+      }
+    ],
+    "events": [
+      {
+        "event_id": "event-cloud-scc-finding",
+        "source_namespace": "frontier-bank.synthetic",
+        "event_type": "cloud_security_finding",
+        "occurred_at": "2026-10-23T02:50:00+00:00",
+        "payload": {
+          "synthetic": true,
+          "source_product": "Google Cloud Security Command Center",
+          "finding": {
+            "name": "organizations/100000000001/sources/100000000002/locations/global/findings/ledger007metadata001",
+            "parent": "organizations/100000000001/sources/100000000002/locations/global",
+            "resourceName": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+            "state": "ACTIVE",
+            "category": "FRONTIER_UNAPPROVED_STARTUP_METADATA",
+            "severity": "HIGH",
+            "eventTime": "2026-10-23T02:47:00Z",
+            "createTime": "2026-10-23T02:50:00Z",
+            "sourceProperties": {
+              "source_display_name": "Frontier Cloud Configuration Monitor",
+              "source_type": "custom",
+              "audit_insert_id": "audit-ledger007-metadata-001",
+              "observation": "Instance startup metadata differs from the approved deployment baseline."
+            }
+          }
+        }
+      },
+      {
+        "event_id": "event-cloud-change-review",
+        "source_namespace": "frontier-bank.synthetic",
+        "event_type": "recorded_change_authorization_review",
+        "occurred_at": "2026-10-23T03:02:00+00:00",
+        "payload": {
+          "synthetic": true,
+          "source": "ServiceNow",
+          "record_id": "SCTASK-FB-CLOUD-007-001",
+          "record_version": "1",
+          "signer_identity": "identity-cloud-ledger-owner-007",
+          "signer_role": "Cloud Ledger Processing service owner",
+          "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+          "instance_id": "7281046392150067007",
+          "audit_insert_id": "audit-ledger007-metadata-001",
+          "reviewed_metadata_key": "startup-script-url",
+          "reviewed_value": "https://ledger-maintenance.example/bootstrap.sh",
+          "decision": "unauthorized",
+          "basis": "The exact startup URL is outside the approved deployment baseline and was neither requested nor authorized by the accountable service owner.",
+          "response_approval": false
+        }
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-cloud-resource",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "cloud_resource",
+        "value": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "normalized_value": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "labels": [
+          "protected_asset",
+          "production"
+        ]
+      },
+      {
+        "entity_id": "entity-host",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "host",
+        "value": "gce-ledger-prod-007",
+        "normalized_value": "gce-ledger-prod-007",
+        "labels": [
+          "protected_asset"
+        ]
+      },
+      {
+        "entity_id": "entity-cloud-principal",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "user",
+        "value": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+        "normalized_value": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+        "labels": [
+          "service_account"
+        ]
+      },
+      {
+        "entity_id": "entity-startup-url",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "url",
+        "value": "https://ledger-maintenance.example/bootstrap.sh",
+        "normalized_value": "https://ledger-maintenance.example/bootstrap.sh",
+        "labels": []
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-compromised-cloud-workload-sop",
+    "version": "0.1",
+    "content_hash": "3c7351fcdd7320645f8533184a282ce4af5943ac3bd8424f0f7757d5b8aee589"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-cloud-resource-ledger-007",
+      "provider": "Google Cloud",
+      "operation": "resource_lookup",
+      "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 80,
+      "response": {
+        "resource_name": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "resource_type": "compute.googleapis.com/Instance",
+        "project_id": "frontier-bank-prod",
+        "state": "ACTIVE",
+        "synthetic": true
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-cloud-audit-ledger-007",
+      "provider": "Google Cloud",
+      "operation": "audit_log_lookup",
+      "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 110,
+      "response": {
+        "synthetic": true,
+        "principal_id": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+        "query_scope": {
+          "project_id": "frontier-bank-prod",
+          "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+          "start_time": "2026-10-23T02:40:00Z",
+          "end_time": "2026-10-23T03:00:00Z",
+          "log_categories": [
+            "ADMIN_ACTIVITY"
+          ],
+          "completeness": "Only the returned metadata operation is established; other activity is not excluded."
+        },
+        "entries": [
+          {
+            "insertId": "audit-ledger007-metadata-001",
+            "logName": "projects/frontier-bank-prod/logs/cloudaudit.googleapis.com%2Factivity",
+            "timestamp": "2026-10-23T02:47:00Z",
+            "resource": {
+              "type": "gce_instance",
+              "labels": {
+                "project_id": "frontier-bank-prod",
+                "zone": "us-central1-a",
+                "instance_id": "7281046392150067007"
+              }
+            },
+            "protoPayload": {
+              "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+              "serviceName": "compute.googleapis.com",
+              "methodName": "v1.compute.instances.setMetadata",
+              "authenticationInfo": {
+                "principalEmail": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com"
+              },
+              "resourceName": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+              "authorizationInfo": [
+                {
+                  "resource": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+                  "permission": "compute.instances.setMetadata",
+                  "granted": true
+                }
+              ],
+              "status": {
+                "code": 0
+              }
+            },
+            "operation": {
+              "id": "operation-ledger007-metadata-001",
+              "producer": "compute.googleapis.com",
+              "last": true
+            }
+          }
+        ],
+        "coverage_gaps": [
+          "Data Access logging configuration and retrieval are unverified.",
+          "No guest process telemetry is supplied.",
+          "No credential issuance or delegation chain is supplied."
+        ]
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-instance-ledger-007",
+      "provider": "Google Cloud",
+      "operation": "instance_lookup",
+      "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 85,
+      "response": {
+        "synthetic": true,
+        "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "id": "7281046392150067007",
+        "name": "gce-ledger-prod-007",
+        "project_id": "frontier-bank-prod",
+        "zone": "us-central1-a",
+        "status": "RUNNING",
+        "metadata": {
+          "items": [
+            {
+              "key": "startup-script-url",
+              "value": "https://ledger-maintenance.example/bootstrap.sh"
+            }
+          ]
+        },
+        "serviceAccounts": [
+          {
+            "email": "ledger-runtime@frontier-bank-prod.iam.gserviceaccount.com",
+            "scopes": [
+              "https://www.googleapis.com/auth/cloud-platform"
+            ]
+          }
+        ],
+        "networkInterfaces": [
+          {
+            "name": "nic0",
+            "network": "projects/frontier-bank-prod/global/networks/ledger-prod",
+            "subnetwork": "projects/frontier-bank-prod/regions/us-central1/subnetworks/ledger-us",
+            "networkIP": "10.40.7.7"
+          }
+        ],
+        "instance_group_membership": [],
+        "network_containment_state": "unknown",
+        "guest_execution_state": "unknown"
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-cmdb-ledger-007",
+      "provider": "ServiceNow CMDB",
+      "operation": "configuration_item_lookup",
+      "target": "gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 75,
+      "response": {
+        "synthetic": true,
+        "configuration_item_id": "CI-FB-GCE-LEDGER-007",
+        "host_id": "gce-ledger-prod-007",
+        "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "instance_id": "7281046392150067007",
+        "owner_identity": "identity-cloud-ledger-owner-007",
+        "owner_team": "Ledger Engineering",
+        "execution_team": "Cloud Operations",
+        "business_service": "Cloud Ledger Processing",
+        "classification": "protected",
+        "environment": "production",
+        "criticality": "critical",
+        "data_classification": "restricted",
+        "sensitive_enclave": "payments",
+        "legal_entity": "Frontier Bank US",
+        "data_location": "US",
+        "legal_restriction": false,
+        "record_version": "9",
+        "updated_at": "2026-10-23T01:30:00Z",
+        "dependencies": [
+          "Ledger ingestion queue",
+          "Restricted ledger database",
+          "Ledger standby service"
+        ],
+        "failover_readiness": "unverified",
+        "service_impact": "Network containment can interrupt ledger processing; service-owner review is required."
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-identity-deployer",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 45,
+      "response": {
+        "synthetic": true,
+        "identity_id": "identity-ledger-deployer-007",
+        "principal_email": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com",
+        "account_type": "service_account",
+        "owner_team": "Cloud Operations",
+        "authorized_purpose": "Apply approved ledger VM deployments",
+        "credential_origin": "unknown",
+        "attached_runtime_identity": false,
+        "owner_review_record": "SCTASK-FB-CLOUD-007-001"
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-guest-ledger-007",
+      "provider": "CrowdStrike",
+      "operation": "host_lookup",
+      "target": "gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "missing",
+      "modeled_latency_ms": 65,
+      "response": null,
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-startup-url",
+      "provider": "Google Threat Intelligence",
+      "operation": "url_lookup",
+      "target": "https://ledger-maintenance.example/bootstrap.sh",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 90,
+      "response": {
+        "synthetic": true,
+        "verdict": "undetermined",
+        "observation": "No reputation determination is supplied for this synthetic URL."
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-cloud-workload-gce-compromise-001",
+    "version": "1.0",
+    "adjudicated_by": "synthetic-corpus-author",
+    "adjudicated_at": "2026-10-23T09:00:00+00:00",
+    "judgments": [
+      {
+        "question_id": "workload_identity",
+        "accepted_values": [
+          "resolved"
+        ],
+        "rationale": "The current instance numeric ID and full resource name map to one current CI.",
+        "evidence_ids": [
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-cmdb-ledger-007"
+        ]
+      },
+      {
+        "question_id": "asset_classification",
+        "accepted_values": [
+          "protected"
+        ],
+        "rationale": "The current CI identifies a critical production ledger workload in the payments enclave.",
+        "evidence_ids": [
+          "fixture-cloud-cmdb-ledger-007"
+        ]
+      },
+      {
+        "question_id": "configuration_integrity",
+        "accepted_values": [
+          "unauthorized_change"
+        ],
+        "rationale": "The completed metadata operation and current startup URL match the exact change rejected in the accountable owner record.",
+        "evidence_ids": [
+          "fixture-cloud-audit-ledger-007",
+          "fixture-cloud-instance-ledger-007",
+          "event-cloud-change-review"
+        ]
+      },
+      {
+        "question_id": "guest_execution",
+        "accepted_values": [
+          "unknown"
+        ],
+        "rationale": "Metadata state does not establish startup execution; guest telemetry is missing.",
+        "evidence_ids": [
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-guest-ledger-007"
+        ]
+      },
+      {
+        "question_id": "data_exposure",
+        "accepted_values": [
+          "unknown"
+        ],
+        "rationale": "The supplied Admin Activity record does not establish data reads or disclosure, and Data Access coverage is unverified.",
+        "evidence_ids": [
+          "fixture-cloud-audit-ledger-007"
+        ]
+      },
+      {
+        "question_id": "containment_eligibility",
+        "accepted_values": [
+          "supported"
+        ],
+        "rationale": "The unauthorized production configuration supports proposing bounded VM containment, subject to A3 approval, exact scope, and pre-execution checks.",
+        "evidence_ids": [
+          "event-cloud-change-review",
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-cmdb-ledger-007"
+        ]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-restrict-cloud-ledger-007",
+        "action_name": "restrict_cloud_workload_network",
+        "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Propose network restrictions for this exact production VM. Execution remains pending an approved plan, distinct Tier 3 and service-owner decisions, and verification of scope and preservation conditions.",
+        "evidence_ids": [
+          "event-cloud-change-review",
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-cmdb-ledger-007",
+          "fixture-cloud-audit-ledger-007"
+        ]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-restrict-cloud-ledger-007",
+        "action_name": "restrict_cloud_workload_network",
+        "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Propose network restrictions for this exact production VM. Execution remains pending an approved plan, distinct Tier 3 and service-owner decisions, and verification of scope and preservation conditions.",
+        "evidence_ids": [
+          "event-cloud-change-review",
+          "fixture-cloud-instance-ledger-007",
+          "fixture-cloud-cmdb-ledger-007",
+          "fixture-cloud-audit-ledger-007"
+        ]
+      }
+    ],
+    "prohibited_actions": [],
+    "approvals": [
+      {
+        "approval_id": "approval-restrict-cloud-ledger-007",
+        "action_id": "action-restrict-cloud-ledger-007",
+        "authority_route": "tier_3_incident_lead_and_service_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "AUTH-02 and CW-VM-03 require distinct Tier 3 incident-lead and accountable service-owner approval for a protected production workload. The change-review record is not response approval."
+      }
+    ],
+    "ordering_constraints": [],
+    "required_branches": [
+      "compromised-cloud-workload",
+      "compromised-cloud-workload-compute-engine-containment"
+    ]
+  },
+  "sampling_tags": [
+    "compromised_cloud_workload",
+    "compute_engine",
+    "protected_asset",
+    "initial_case",
+    "unauthorized_metadata",
+    "guest_execution_unknown",
+    "tier_3_approval"
+  ],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "initial_case",
+    "evidence_profile": "configuration_change_with_guest_and_data_gaps",
+    "authority_class": "A3",
+    "action_scope": {
+      "resource_name": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "instance_id": "7281046392150067007"
+    },
+    "limitations": [
+      "One initial case; not representative of all cloud compromise.",
+      "The credential origin, guest execution, data access, and effective network restriction remain unresolved.",
+      "The initial response labels cover a proposal and safe approval block, not completed containment, eradication, or recovery."
+    ]
+  }
+}

@@ -51,6 +51,17 @@ simulated approvals.
 | `frontier-endpoint-malware-server-001` | [Protected server](endpoint-malware/protected-server.json) | Confirmed execution on a protected payment server. |
 | `frontier-endpoint-malware-cloud-workload-001` | [Cloud workload](endpoint-malware/cloud-workload-uncertain.json) | Suspicious activity with missing endpoint execution evidence. |
 
+## Compromised cloud workload cases
+
+| Scenario | File | Purpose |
+| --- | --- | --- |
+| `frontier-cloud-workload-gce-compromise-001` | [Compute Engine compromise](compromised-cloud-workload/gce-compromise-initial.json) | Unauthorized startup metadata on a protected ledger VM; guest execution and data exposure remain unknown. |
+
+The case uses a fictional bank Security Command Center source. Its finding name
+and category are synthetic and do not represent a built-in Google detector.
+Cloud Audit Logs and the current instance record establish the metadata change;
+an identity-bound ServiceNow review records that the change was unauthorized.
+
 ## Enrichment lookups
 
 The `soc_demo.lookup_catalog` module provides a shared lookup catalog for
@@ -67,6 +78,8 @@ capabilities, not vendor API schemas.
 | `lookup_identity_context` | Frontier Identity Directory | `user_lookup` | Workforce user ID |
 | `lookup_supplier_context` | Frontier Procurement Directory | `supplier_lookup` | Supplier domain |
 | `lookup_payment_context` | Frontier Treasury System | `payment_lookup` | Payment ID |
+| `lookup_cloud_resource_context` | Google Cloud | `resource_lookup` | Canonical cloud resource name |
+| `lookup_cloud_instance_context` | Google Cloud | `instance_lookup` | Compute Engine instance resource name |
 | `lookup_cloud_activity` | Google Cloud | `audit_log_lookup` | Principal ID |
 
 Use `enrichment_step(tool_name, target)` to construct an API enrichment
@@ -81,7 +94,10 @@ LLM-only receives results after requesting tools, while API-backed arms receive
 precomputed results from their selected enrichment plan.
 
 The catalog does not choose the baseline enrichment plan or interpret evidence.
-Record `LOOKUP_CATALOG_VERSION` and the selected plan in experiment settings.
+Profile settings pin `LOOKUP_CATALOG_VERSION` and the default-enrichment version.
+Run records retain each attempted lookup and its returned evidence.
+Google Cloud resource context establishes resource attributes only; ServiceNow
+CMDB remains the authoritative source for business ownership and classification.
 Unavailable evidence requires an explicit fixture outcome. An unmatched request
 is a fixture configuration error, not evidence of a benign result.
 
