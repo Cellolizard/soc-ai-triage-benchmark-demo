@@ -46,6 +46,10 @@ class EvaluationReportingTest(unittest.TestCase):
             "does not measure successful execution" in item
             for item in summary.limitations
         ))
+        self.assertTrue(any(
+            "unresolved gate blocks are not counted" in item.lower()
+            for item in summary.limitations
+        ))
         self.assertFalse(any("message-recipient" in item for item in summary.limitations))
 
     def test_runs_for_one_scenario_must_share_a_decision_contract(self):

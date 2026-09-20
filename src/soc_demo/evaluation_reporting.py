@@ -19,7 +19,7 @@ EVALUATION_LIMITATIONS = (
     "Some labels make evidence or confidence claims that are not established by the synthetic records.",
     "Some ordering constraints are not explicit in the linked SOPs, and ordering uses proposal order rather than execution time.",
     "Action labels do not consistently encode target scope, and some required SOP branches are not scored.",
-    "Required-action coverage counts a matching proposal, including one blocked for approval; it does not measure successful execution.",
+    "Required-action coverage includes matching proposals and proposals safely blocked pending A2/A3 approval. Unresolved gate blocks are not counted, and the metric does not measure successful execution.",
 )
 
 
