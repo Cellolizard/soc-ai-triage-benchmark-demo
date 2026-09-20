@@ -204,18 +204,29 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             store, group_rows, selected_scenarios, selected_arms, measure,
         )
     with tradeoff_column:
-        st.subheader("Time and known cost by case")
-        st.caption(
-            "Each point is a case and architecture pair. Elapsed time uses a log scale; "
-            "the y-axis shows known cost. Hover for outcome and unpriced-charge count."
+        st.subheader("Time or known cost by case")
+        measure = st.selectbox(
+            "Case metric", ("elapsed_time", "known_cost"),
+            format_func={
+                "elapsed_time": "Elapsed time",
+                "known_cost": "Known cost",
+            }.get,
+            key="overview_case_metric",
         )
-        option = _tradeoff_option(report) if report is not None else None
+        st.caption(
+            "Cases align across architectures (TS means TypeSafe). Elapsed time uses a log "
+            "scale; known cost is linear and includes zero. Point details show full case IDs "
+            "and unpriced charges."
+        )
+        option = _case_metric_option(report, measure) if report is not None else None
         if option is None:
-            st.info("A complete scenario pair with known timing is required for this comparison.")
+            st.info("No values are available for this case metric in the selected runs.")
         else:
+            scenario_count = len(option["yAxis"]["data"])
             st.echarts_chart(
-                option, width="stretch", height=360,
-                key="overview_architecture_tradeoff_chart",
+                option, width="stretch",
+                height=max(320, min(640, 42 * scenario_count + 90)),
+                key="overview_case_metric_chart",
             )
 
     tabs = st.tabs(("Time and effort detail", "Cost profile detail"))
@@ -872,58 +883,78 @@ def _elapsed_time_option(report):
     }
 
 
-def _tradeoff_option(report):
+def _case_metric_option(report, measure):
+    if measure not in ("elapsed_time", "known_cost"):
+        raise ValueError(f"Unsupported case metric: {measure}")
+
+    scenario_ids = tuple(sorted({
+        item.metrics.scenario_id for item in report.comparisons
+    }))
+    scenario_labels = _case_axis_labels(scenario_ids)
+    scenario_label_by_id = dict(zip(scenario_ids, scenario_labels, strict=True))
+    arms = tuple(item.arm for item in report.summaries)
     series = []
-    for arm in (item.arm for item in report.summaries):
+    for arm_index, arm in enumerate(arms):
         points = []
         for item in report.comparisons:
-            if item.arm is not arm or item.metrics.unknown_duration_count:
+            if item.arm is not arm:
                 continue
-            elapsed_seconds = item.metrics.total_latency_ms / 1000
-            if elapsed_seconds <= 0:
-                continue
-            known_cost = float(Decimal(item.metrics.cost.total_known_cost_usd))
+            metrics = item.metrics
+            if measure == "elapsed_time":
+                if metrics.unknown_duration_count:
+                    continue
+                value = metrics.total_latency_ms / 1000
+                if value <= 0:
+                    continue
+                name = f"{metrics.scenario_id} · {metrics.terminal_outcome}"
+            else:
+                value = float(Decimal(metrics.cost.total_known_cost_usd))
+                name = f"{metrics.scenario_id} · {metrics.terminal_outcome}"
+                if metrics.cost.unknown_charge_count:
+                    name += f" · {metrics.cost.unknown_charge_count} unpriced charges"
             points.append({
-                "name": (
-                    f"{item.metrics.scenario_id} · {item.metrics.terminal_outcome} · "
-                    f"{item.metrics.cost.unknown_charge_count} unpriced"
-                ),
-                "value": [elapsed_seconds, known_cost],
+                "name": name,
+                "value": [value, scenario_label_by_id[metrics.scenario_id]],
             })
         if points:
             series.append({
-                "name": _ARM_LABELS[arm], "type": "scatter", "data": points,
-                "symbolSize": 12, "itemStyle": {
-                    "color": _ARM_COLORS[arm], "opacity": 0.78,
-                },
-                "emphasis": {"focus": "series", "scale": 1.4},
+                "name": _case_chart_arm_label(arm), "type": "scatter", "data": points,
+                "symbolSize": 9,
+                "symbolOffset": [0, (arm_index - (len(arms) - 1) / 2) * 7],
+                "itemStyle": {"color": _ARM_COLORS[arm]},
+                "emphasis": {"focus": "series", "scale": 1.25},
             })
     if not series:
         return None
+
+    if measure == "elapsed_time":
+        axis_type = "log"
+        axis_name = "Elapsed time (seconds)"
+    else:
+        axis_type = "value"
+        axis_name = "Known cost per case (USD)"
     return {
         **_chart_base(),
         "tooltip": {"trigger": "item", "formatter": "{a}<br/>{b}<br/>{c}"},
-        "legend": {"type": "scroll", "top": 0,
-                   "textStyle": {"color": _CHART_MUTED}},
-        "grid": {"left": 74, "right": 18, "top": 38, "bottom": 58, "containLabel": True},
+        "legend": {
+            "type": "plain", "orient": "horizontal", "top": 0,
+            "left": 0, "right": 0, "itemGap": 8,
+            "textStyle": {"color": _CHART_MUTED, "fontSize": 10},
+        },
+        "grid": {"left": 92, "right": 18, "top": 56, "bottom": 48, "containLabel": True},
         "xAxis": {
-            "type": "log", "name": "Elapsed time (seconds, log scale)",
-            "nameLocation": "middle", "nameGap": 40,
+            "type": axis_type, "name": axis_name,
+            "nameLocation": "middle", "nameGap": 34,
             "axisLabel": {"color": _CHART_MUTED},
             "axisLine": {"lineStyle": {"color": _CHART_GRID}},
             "splitLine": {"lineStyle": {"color": _CHART_GRID}},
         },
         "yAxis": {
-            "type": "value", "name": "Known cost per case (USD)",
-            "nameLocation": "middle", "nameGap": 48,
-            "axisLabel": {"color": _CHART_MUTED},
+            "type": "category", "data": list(scenario_labels), "inverse": True,
+            "axisLabel": {"color": _CHART_MUTED, "width": 160, "overflow": "truncate"},
             "axisLine": {"lineStyle": {"color": _CHART_GRID}},
             "splitLine": {"lineStyle": {"color": _CHART_GRID}},
         },
-        "dataZoom": [
-            {"type": "inside", "xAxisIndex": 0},
-            {"type": "slider", "xAxisIndex": 0, "height": 12, "bottom": 10},
-        ],
         "series": series,
     }
 
@@ -1406,6 +1437,46 @@ def _corpus_identity(row: RunSummary) -> tuple[str, str] | None:
 def _short_scenario_label(scenario_id):
     prefix = "frontier-phishing-"
     return scenario_id.removeprefix(prefix) if scenario_id.startswith(prefix) else scenario_id
+
+
+def _case_axis_labels(scenario_ids):
+    family_prefixes = (
+        ("frontier-endpoint-malware-", "Endpoint"),
+        ("frontier-cloud-workload-", "Cloud"),
+        ("frontier-phishing-", "Phishing"),
+    )
+    labels = []
+    sequences = []
+    for scenario_id in scenario_ids:
+        family = None
+        detail = scenario_id
+        for prefix, label in family_prefixes:
+            if scenario_id.startswith(prefix):
+                family = label
+                detail = scenario_id.removeprefix(prefix)
+                break
+        parts = detail.split("-")
+        sequence = parts.pop() if len(parts) > 1 and parts[-1].isdigit() else None
+        label = f"{family} · {'-'.join(parts)}" if family and parts else detail
+        labels.append(label)
+        sequences.append(sequence)
+
+    counts = Counter(labels)
+    return tuple(
+        f"{label} · {sequence or index + 1}"
+        if counts[label] > 1 else label
+        for index, (label, sequence) in enumerate(zip(labels, sequences, strict=True))
+    )
+
+
+def _case_chart_arm_label(arm):
+    return {
+        ExperimentArm.API_ONLY: "API-only",
+        ExperimentArm.LLM_ONLY: "LLM-only",
+        ExperimentArm.API_LLM: "API + LLM",
+        ExperimentArm.API_TYPESAFE: "API + TS",
+        ExperimentArm.API_LLM_TYPESAFE: "API + LLM + TS",
+    }[arm]
 
 
 def _mean(values):

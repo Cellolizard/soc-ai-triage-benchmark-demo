@@ -124,6 +124,89 @@ class DashboardCommandTest(unittest.TestCase):
             ),
         ))))
 
+    def test_case_metric_chart_aligns_architectures_and_preserves_metric_gaps(self):
+        from soc_demo.dashboard_overview import (
+            _case_axis_labels, _case_metric_option,
+        )
+
+        def observation(scenario_id, elapsed_ms, unknown_duration, cost, unknown_charges, outcome):
+            return SimpleNamespace(
+                scenario_id=scenario_id,
+                total_latency_ms=elapsed_ms,
+                unknown_duration_count=unknown_duration,
+                cost=SimpleNamespace(
+                    total_known_cost_usd=cost,
+                    unknown_charge_count=unknown_charges,
+                ),
+                terminal_outcome=outcome,
+            )
+
+        report = SimpleNamespace(
+            summaries=(
+                SimpleNamespace(arm=ExperimentArm.API_ONLY),
+                SimpleNamespace(arm=ExperimentArm.API_LLM),
+            ),
+            comparisons=(
+                SimpleNamespace(
+                    arm=ExperimentArm.API_ONLY,
+                    metrics=observation("case-a", 1500, 0, "0", 1, "completed"),
+                ),
+                SimpleNamespace(
+                    arm=ExperimentArm.API_LLM,
+                    metrics=observation("case-a", 1500, 0, "0.03", 0, "completed"),
+                ),
+                SimpleNamespace(
+                    arm=ExperimentArm.API_ONLY,
+                    metrics=observation("case-b", 0, 1, "0.02", 0, "failed"),
+                ),
+                SimpleNamespace(
+                    arm=ExperimentArm.API_LLM,
+                    metrics=observation("case-b", 2100, 0, "0.01", 2, "completed"),
+                ),
+            ),
+        )
+
+        elapsed = _case_metric_option(report, "elapsed_time")
+        elapsed_series = {item["name"]: item for item in elapsed["series"]}
+        self.assertEqual(elapsed["xAxis"]["type"], "log")
+        self.assertEqual(elapsed["xAxis"]["name"], "Elapsed time (seconds)")
+        self.assertEqual(elapsed["yAxis"]["data"], ["case-a", "case-b"])
+        self.assertEqual(elapsed["legend"]["type"], "plain")
+        self.assertEqual(
+            elapsed_series["API-only"]["data"],
+            [{"name": "case-a · completed", "value": [1.5, "case-a"]}],
+        )
+        self.assertNotEqual(
+            elapsed_series["API-only"]["symbolOffset"],
+            elapsed_series["API + LLM"]["symbolOffset"],
+        )
+
+        cost = _case_metric_option(report, "known_cost")
+        cost_series = {item["name"]: item for item in cost["series"]}
+        self.assertEqual(cost["xAxis"]["type"], "value")
+        self.assertEqual(cost["xAxis"]["name"], "Known cost per case (USD)")
+        self.assertEqual(
+            cost_series["API-only"]["data"][0]["value"], [0.0, "case-a"],
+        )
+        self.assertEqual(
+            cost_series["API + LLM"]["data"][1]["name"],
+            "case-b · completed · 2 unpriced charges",
+        )
+        self.assertEqual(
+            _case_axis_labels((
+                "frontier-endpoint-malware-workstation-001",
+                "frontier-endpoint-malware-workstation-002",
+                "frontier-cloud-workload-gce-compromise-001",
+                "frontier-phishing-bec-pending-001",
+            )),
+            (
+                "Endpoint · workstation · 001",
+                "Endpoint · workstation · 002",
+                "Cloud · gce-compromise",
+                "Phishing · bec-pending",
+            ),
+        )
+
     def test_cost_coverage_counts_only_runs_without_unknown_charges(self):
         from soc_demo.dashboard_overview import _priced_case_coverage
 
@@ -352,7 +435,7 @@ class DashboardTest(unittest.TestCase):
             _ARM_LABELS, _action_status_option, _aggregate_quality_option,
             _architecture_tradeoff_option, _elapsed_time_option,
             _make_pairs, _measurement_rows, _priced_case_coverage,
-            _quality_matrix_option, _tradeoff_option,
+            _quality_matrix_option,
         )
 
         with SqliteRunStore(self.path, read_only=True) as store:
@@ -366,7 +449,6 @@ class DashboardTest(unittest.TestCase):
             aggregate_quality = _aggregate_quality_option(store, report)
             action_status = _action_status_option(report)
             architecture_tradeoff = _architecture_tradeoff_option(report)
-            tradeoff = _tradeoff_option(report)
             elapsed = _elapsed_time_option(report)
             quality = _quality_matrix_option(
                 store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
@@ -407,13 +489,6 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(partial_row["Paired scenarios"], "3")
         self.assertEqual(partial_row["Complete timing pairs"], "2")
         self.assertEqual(partial_row["Complete cost pairs"], "1")
-        self.assertEqual(tradeoff["xAxis"]["type"], "log")
-        self.assertIn("Elapsed time", tradeoff["xAxis"]["name"])
-        self.assertIn("Known cost", tradeoff["yAxis"]["name"])
-        self.assertEqual(
-            sum(len(series["data"]) for series in tradeoff["series"]),
-            len(ExperimentArm) * 3,
-        )
         self.assertEqual(architecture_tradeoff["xAxis"]["name"], "Mean elapsed (seconds)")
         self.assertEqual(
             architecture_tradeoff["yAxis"]["name"], "Mean known cost per case (USD)",
