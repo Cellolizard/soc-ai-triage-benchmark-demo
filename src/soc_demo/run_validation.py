@@ -147,13 +147,15 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             failure=triage["failure"],
             approval_stage_ids=approval_stage_ids,
         )
-    has_endpoint_gate = any(
-        gate.proposal.action_name == "isolate_endpoint"
+    has_sop_gate = any(
+        gate.proposal.action_name in {
+            "isolate_endpoint", "restrict_cloud_workload_network",
+        }
         for gate in run.action_gate_decisions
     )
     sop_bundle = (
         _record(ResolvedSopBundle, inputs["sop_bundle"])
-        if has_endpoint_gate and inputs.get("sop_bundle") is not None else None
+        if has_sop_gate and inputs.get("sop_bundle") is not None else None
     )
     if approval_simulation is not None and approval_simulation.release_decision is not None:
         _validate_approval_release(
@@ -533,9 +535,15 @@ def _validate_action_gate_evidence(run, case, sop_bundle):
     ):
         known.update((source_type, getattr(record, attribute)) for record in records)
     for gate in run.action_gate_decisions:
-        decision = next((record for record in run.decisions if {
-            "process_execution", "containment_eligibility",
-        }.issubset({item.question_id for item in record.judgments})), None)
+        required_questions = {
+            "isolate_endpoint": {"process_execution", "containment_eligibility"},
+            "restrict_cloud_workload_network": {
+                "workload_identity", "containment_eligibility",
+            },
+        }.get(gate.proposal.action_name, set())
+        decision = next((record for record in run.decisions if required_questions.issubset(
+            {item.question_id for item in record.judgments}
+        )), None) if required_questions else None
         if not routing_matches_gate(
             gate, case, decision, run.enrichment_attempts, sop_bundle,
         ):

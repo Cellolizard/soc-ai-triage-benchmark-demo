@@ -12,6 +12,10 @@ from ..domain import (
     EnrichmentAttempt,
 )
 from ..sops import ResolvedSopBundle
+from .cloud_network_containment import (
+    evaluate_cloud_network_containment,
+    routing_matches_gate as cloud_network_routing_matches_gate,
+)
 from .endpoint_isolation import (
     evaluate_endpoint_isolation,
     routing_matches_gate as endpoint_routing_matches_gate,
@@ -37,6 +41,7 @@ GateEvaluator = Callable[
 _ACTION_GATES: dict[str, tuple[GateEvaluator, ...]] = {
     "isolate_endpoint": (evaluate_endpoint_isolation,),
     "quarantine_message": (evaluate_message_quarantine,),
+    "restrict_cloud_workload_network": (evaluate_cloud_network_containment,),
 }
 
 
@@ -68,4 +73,6 @@ def routing_matches_gate(
         return message_routing_matches_gate(gate, attempts)
     if gate.proposal.action_name == "isolate_endpoint" and decision is not None:
         return endpoint_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
+    if gate.proposal.action_name == "restrict_cloud_workload_network" and decision is not None:
+        return cloud_network_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
     return False
