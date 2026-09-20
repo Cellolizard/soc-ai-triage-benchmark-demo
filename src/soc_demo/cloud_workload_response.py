@@ -23,6 +23,7 @@ from .cloud_workload_actions import (
     CLOUD_WORKLOAD_RESPONSE_VERSION,
     cloud_workload_proposal_id,
 )
+from .cloud_resource_names import cloud_lookup_target_matches
 from .errors import WorkflowError
 from .experiment import DecisionPostprocessingResult, ReviewSpec
 
@@ -193,7 +194,8 @@ def _latest_attempt(
 ) -> EnrichmentAttempt | None:
     eligible = tuple(
         item for item in attempts
-        if (item.provider, item.operation, item.target) == (provider, operation, target)
+        if (item.provider, item.operation) == (provider, operation)
+        and cloud_lookup_target_matches(provider, operation, item.target, target)
         and item.evidence_status is EvidenceStatus.AVAILABLE
         and _time(item.observed_at) <= _time(assessed_at)
     )

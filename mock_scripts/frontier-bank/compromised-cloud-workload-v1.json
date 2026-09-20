@@ -9,11 +9,11 @@
         },
         {
           "name": "lookup_cloud_instance_context",
-          "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+          "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
         },
         {
           "name": "lookup_cloud_network_policy",
-          "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+          "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
         },
         {
           "name": "lookup_asset_record",
@@ -50,7 +50,7 @@
             },
             {
               "name": "lookup_cloud_instance_context",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             },
             {
               "name": "lookup_asset_record",
@@ -73,7 +73,7 @@
           "lookups": [
             {
               "name": "lookup_cloud_instance_context",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             },
             {
               "name": "lookup_asset_record",
@@ -90,11 +90,11 @@
           "lookups": [
             {
               "name": "lookup_cloud_instance_context",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             },
             {
               "name": "lookup_cloud_network_policy",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             }
           ]
         },
@@ -126,11 +126,11 @@
             },
             {
               "name": "lookup_cloud_instance_context",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             },
             {
               "name": "lookup_cloud_network_policy",
-              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
             },
             {
               "name": "lookup_asset_record",

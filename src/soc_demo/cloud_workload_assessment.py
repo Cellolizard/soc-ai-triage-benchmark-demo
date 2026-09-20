@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from .api_contracts import PolicyContext
+from .cloud_resource_names import cloud_lookup_target_matches
 from .decision_contracts import DecisionContract
 from .default_enrichment import DefaultEnrichmentPlanner
 from .domain import (
@@ -618,7 +619,8 @@ def _latest_attempt(
         return None
     matches = tuple(
         item for item in attempts
-        if (item.provider, item.operation, item.target) == (provider, operation, target)
+        if (item.provider, item.operation) == (provider, operation)
+        and cloud_lookup_target_matches(provider, operation, item.target, target)
         and _time(item.observed_at) <= now
     )
     return max(matches, key=lambda item: _time(item.observed_at), default=None)

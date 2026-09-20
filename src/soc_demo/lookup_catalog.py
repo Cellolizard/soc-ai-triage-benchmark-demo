@@ -81,12 +81,12 @@ _LOOKUPS = (
     _Lookup(
         "lookup_cloud_instance_context", "Google Cloud", "instance_lookup",
         "Look up current state for an exact Compute Engine instance.",
-        "The canonical Compute Engine instance resource name.",
+        "The Compute Engine REST path or Cloud Asset full resource name.",
     ),
     _Lookup(
         "lookup_cloud_network_policy", "Google Cloud", "network_policy_lookup",
         "Look up effective network policy coverage for an exact Compute Engine instance.",
-        "The canonical Compute Engine instance resource name.",
+        "The Compute Engine REST path or Cloud Asset full resource name.",
     ),
     _Lookup(
         "lookup_cloud_activity", "Google Cloud", "audit_log_lookup",

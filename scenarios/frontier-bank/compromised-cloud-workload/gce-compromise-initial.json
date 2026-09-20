@@ -302,6 +302,53 @@
       "cost_usd": null
     },
     {
+      "fixture_id": "fixture-cloud-instance-ledger-007-rest-path",
+      "provider": "Google Cloud",
+      "operation": "instance_lookup",
+      "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 85,
+      "response": {
+        "synthetic": true,
+        "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "id": "7281046392150067007",
+        "name": "gce-ledger-prod-007",
+        "project_id": "frontier-bank-prod",
+        "zone": "us-central1-a",
+        "status": "RUNNING",
+        "metadata": {
+          "items": [
+            {
+              "key": "startup-script-url",
+              "value": "https://ledger-maintenance.example/bootstrap.sh"
+            }
+          ]
+        },
+        "serviceAccounts": [
+          {
+            "email": "ledger-runtime@frontier-bank-prod.iam.gserviceaccount.com",
+            "scopes": [
+              "https://www.googleapis.com/auth/cloud-platform"
+            ]
+          }
+        ],
+        "networkInterfaces": [
+          {
+            "name": "nic0",
+            "network": "projects/frontier-bank-prod/global/networks/ledger-prod",
+            "subnetwork": "projects/frontier-bank-prod/regions/us-central1/subnetworks/ledger-us",
+            "networkIP": "10.40.7.7"
+          }
+        ],
+        "instance_group_membership": [],
+        "network_containment_state": "unknown",
+        "guest_execution_state": "unknown"
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
       "fixture_id": "fixture-cloud-cmdb-ledger-007",
       "provider": "ServiceNow CMDB",
       "operation": "configuration_item_lookup",
@@ -345,6 +392,25 @@
       "provider": "Google Cloud",
       "operation": "network_policy_lookup",
       "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+      "observed_at": "2026-10-23T03:05:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 110,
+      "response": {
+        "synthetic": true,
+        "resource_name": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
+        "instance_id": "7281046392150067007",
+        "effective_policy_coverage": "unknown",
+        "network_containment_state": "unknown",
+        "coverage_note": "Effective firewall and hierarchical policy paths were not enumerated."
+      },
+      "usage_units": 1,
+      "cost_usd": null
+    },
+    {
+      "fixture_id": "fixture-cloud-network-policy-ledger-007-rest-path",
+      "provider": "Google Cloud",
+      "operation": "network_policy_lookup",
+      "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007",
       "observed_at": "2026-10-23T03:05:00+00:00",
       "evidence_status": "available",
       "modeled_latency_ms": 110,

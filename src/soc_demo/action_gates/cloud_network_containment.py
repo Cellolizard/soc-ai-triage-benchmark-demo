@@ -10,6 +10,7 @@ from ..cloud_workload_actions import (
     cloud_network_plan_digest,
     cloud_workload_proposal_id,
 )
+from ..cloud_resource_names import cloud_lookup_target_matches
 from ..domain import (
     ActionGateCondition,
     ActionGateConditionStatus,
@@ -633,7 +634,8 @@ def _latest_attempt(
         return None
     matches = tuple(
         item for item in attempts
-        if (item.provider, item.operation, item.target) == (provider, operation, target)
+        if (item.provider, item.operation) == (provider, operation)
+        and cloud_lookup_target_matches(provider, operation, item.target, target)
         and _time(item.observed_at) <= _time(evaluated_at)
     )
     return max(matches, key=lambda item: _time(item.observed_at), default=None)
