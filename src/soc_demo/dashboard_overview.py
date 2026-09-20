@@ -12,6 +12,7 @@ from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
 from .domain import ExperimentArm, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
+from .metrics import aggregate_metrics
 from .run_records import RunStore, RunSummary
 
 
@@ -120,7 +121,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         row for row in selected_scenario_rows if row.arm in selected_arms
     )
     recorded_arms = {row.arm for row in selected_scenario_rows}
-    failed_count = sum(row.terminal_outcome == "failed" for row in selected_scenario_rows)
+    failed_count = sum(row.terminal_outcome == "failed" for row in selected_run_rows)
     pairs: tuple[ComparisonPair, ...] = ()
     incomplete: tuple[dict[str, str], ...] = ()
     report = None
@@ -137,10 +138,15 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 return
 
     paired_count = report.pair_count if report else 0
-    st.subheader("Response outcomes")
+    st.subheader("Experiment snapshot")
     missing_arms = tuple(arm for arm in ExperimentArm if arm not in recorded_arms)
     label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
         store, group_rows, selected_scenarios,
+    )
+    _render_snapshot_metrics(
+        store, group_rows, selected_scenarios, baseline, report,
+        label_counts, required_counts, labeled_total, possible_labels,
+        paired_count, failed_count,
     )
     coverage_text = (
         f"{labeled_total}/{possible_labels}"
@@ -157,16 +163,13 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
            if missing_arms else "")
     )
 
-    _render_outcome_table(
-        store, group_rows, selected_scenarios, selected_arms,
-        label_counts, required_counts,
-    )
     if not selected_run_rows:
         st.info("No saved runs match the selected architectures and scenarios.")
         return
     if len(selected_arms) < 2:
         st.info("Select at least two recorded architectures to view paired comparisons.")
 
+    st.subheader("Architecture comparison")
     tabs = st.tabs(("Response quality", "Time and effort", "Cost profile"))
     with tabs[0]:
         measure = st.selectbox(
@@ -202,6 +205,95 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             _render_evaluation_details(store, report)
         with st.expander("Comparison controls and provenance"):
             st.json(to_dict(report), expanded=False)
+    with st.expander("Per-architecture outcomes"):
+        _render_outcome_table(
+            store, group_rows, selected_scenarios, selected_arms,
+            label_counts, required_counts,
+        )
+
+
+def _render_snapshot_metrics(
+    store, group_rows, scenario_ids, baseline, report,
+    label_counts, required_counts, labeled_total, possible_labels,
+    paired_count, failed_count,
+) -> None:
+    snapshots = [
+        store.get(row.run_id)
+        for row in group_rows
+        if row.scenario_id in scenario_ids and row.arm is baseline
+    ] if baseline is not None else []
+    snapshots = [snapshot for snapshot in snapshots if snapshot is not None]
+    baseline_summary = next(
+        (item for item in report.summaries if item.arm is baseline), None,
+    ) if report is not None else None
+    judgment = "Unavailable"
+    if snapshots:
+        evaluations = _evaluations_by_snapshot(store, snapshots)
+        scenario_by_run = {
+            snapshot.summary.run_id: snapshot.summary.scenario_id
+            for snapshot in snapshots
+        }
+        samples = _criterion_samples(
+            evaluations, scenario_by_run, label_counts, required_counts,
+        )
+        expected = sum(label_counts.get(scenario_id, 0) for scenario_id in scenario_ids)
+        judgment = _score_with_denominator(
+            samples.get("judgment_accuracy", ()), expected,
+        )
+
+    elapsed = "Unavailable"
+    known_cost = "Unavailable"
+    if baseline_summary is not None or snapshots:
+        metrics = (
+            baseline_summary.aggregate if baseline_summary is not None
+            else aggregate_metrics(tuple(item.metrics for item in snapshots))
+        )
+        if metrics.average_latency_ms is not None:
+            elapsed = f"{metrics.average_latency_ms / 1000:.1f} s"
+            if metrics.latency_sample_count != metrics.run_count:
+                elapsed += f" · {metrics.latency_sample_count}/{metrics.run_count} complete"
+        known_cost = f"${Decimal(metrics.average_known_cost_usd):,.6f} known"
+        if metrics.unknown_charge_count:
+            known_cost += f" · {metrics.unknown_charge_count} unpriced"
+
+    label_value = (
+        f"{labeled_total} / {possible_labels}"
+        if possible_labels else "Unavailable"
+    )
+    coverage_values = (
+        ("Cases in view", str(len(scenario_ids)), "Selected synthetic scenarios."),
+        (
+            "Complete scenario pairs", f"{paired_count} / {len(scenario_ids)}",
+            "Scenarios with one run for every selected architecture.",
+        ),
+        (
+            "Ground-truth labels", label_value,
+            "Authored decision labels available for evaluation across the selected cases.",
+        ),
+        (
+            "Failed runs", str(failed_count),
+            "Failed runs among the selected architectures.",
+        ),
+    )
+    outcome_values = (
+        (
+            "Baseline judgment accuracy", judgment,
+            f"{_ARM_LABELS.get(baseline, 'No baseline')}; scored only against authored labels.",
+        ),
+        (
+            "Baseline mean elapsed", elapsed,
+            f"{_ARM_LABELS.get(baseline, 'No baseline')}; complete recorded durations only.",
+        ),
+        (
+            "Baseline known cost / case", known_cost,
+            f"{_ARM_LABELS.get(baseline, 'No baseline')}; unknown charges are excluded.",
+        ),
+    )
+    for columns, values in (
+        (st.columns(4), coverage_values), (st.columns(3), outcome_values),
+    ):
+        for column, (label, value, help_text) in zip(columns, values, strict=True):
+            column.metric(label, value, help=help_text)
 
 
 def _label_coverage(store, group_rows, scenario_ids):

@@ -177,6 +177,11 @@ class DashboardTest(unittest.TestCase):
         app = self.app()
 
         self.assertEqual(app.radio[0].value, "Overview")
+        summary = {item.label: item.value for item in app.metric}
+        self.assertEqual(summary["Cases in view"], "3")
+        self.assertEqual(summary["Complete scenario pairs"], "3 / 3")
+        self.assertRegex(summary["Ground-truth labels"], r"\d+ / \d+")
+        self.assertEqual(summary["Failed runs"], "0")
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(len(comparison), len(ExperimentArm))
         self.assertEqual(set(comparison["Paired cases"]), {"3"})
