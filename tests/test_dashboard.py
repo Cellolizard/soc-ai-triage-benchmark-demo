@@ -303,6 +303,59 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_architecture_outcomes_use_the_complete_pair_cohort(self):
+        profile = str(ROOT / "profiles/frontier-bank/phishing-mock-v3.json")
+        run_group = "paired-cohort-check"
+        common_args = ["phishing-corpus", "--profile", profile,
+                       "--database", str(self.path), "--run-group", run_group]
+        with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            result = main([
+                *common_args,
+                "--scenario", "frontier-phishing-malware-001",
+                "--scenario", "frontier-phishing-credential-001",
+                "--scenario", "frontier-phishing-cloud-privileged-001",
+            ])
+        self.assertEqual(result, 0)
+        with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            result = main([
+                *common_args,
+                "--scenario", "frontier-phishing-legitimate-001",
+                "--arm", ExperimentArm.API_ONLY.value,
+            ])
+        self.assertEqual(result, 0)
+
+        from soc_demo.dashboard_overview import _make_pairs, _mean_with_coverage
+
+        with SqliteRunStore(self.path, read_only=True) as store:
+            run_rows = store.list_runs(limit=100)
+            scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
+            pairs, incomplete = _make_pairs(
+                run_rows, scenario_ids, tuple(ExperimentArm), (run_group, "0"),
+            )
+            self.assertEqual(len(pairs), 3)
+            self.assertEqual(len(incomplete), 1)
+            paired_run_ids = {run_id for pair in pairs for run_id in pair.run_ids}
+            paired_api_runs = [
+                row for row in run_rows
+                if row.run_id in paired_run_ids and row.arm is ExperimentArm.API_ONLY
+            ]
+            expected_time = _mean_with_coverage(
+                [store.get(row.run_id).metrics.total_latency_ms for row in paired_api_runs],
+                len(paired_api_runs), suffix="s", divisor=1000,
+            )
+            all_api_runs = [
+                row for row in run_rows if row.arm is ExperimentArm.API_ONLY
+            ]
+            unpaired_time = _mean_with_coverage(
+                [store.get(row.run_id).metrics.total_latency_ms for row in all_api_runs],
+                len(all_api_runs), suffix="s", divisor=1000,
+            )
+        self.assertNotEqual(expected_time, unpaired_time)
+
+        app = self.app()
+        outcomes = table_with(app, "Proposals").set_index("Architecture")
+        self.assertEqual(outcomes.loc["API-only", "Time"], expected_time)
+
     def test_overview_label_coverage_uses_saved_scenario_contract(self):
         from types import SimpleNamespace
 

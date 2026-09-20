@@ -170,7 +170,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     st.subheader("Architecture outcomes")
     _render_outcome_table(
         store, group_rows, selected_scenarios, selected_arms,
-        label_counts, required_counts,
+        label_counts, required_counts, pairs,
     )
 
     st.subheader("Case-level comparison")
@@ -248,11 +248,18 @@ def _label_coverage(store, group_rows, scenario_ids):
 
 
 def _render_outcome_table(
-    store, group_rows, scenario_ids, selected_arms, label_counts, required_counts,
+    store, group_rows, scenario_ids, selected_arms, label_counts, required_counts, pairs,
 ) -> None:
+    paired_scope = len(selected_arms) >= 2
+    paired_run_ids = {
+        run_id for pair in pairs for run_id in pair.run_ids
+    }
     rows_by_arm: dict[ExperimentArm, list[RunSummary]] = defaultdict(list)
     for row in group_rows:
-        if row.scenario_id in scenario_ids:
+        if (
+            row.scenario_id in scenario_ids
+            and (not paired_scope or row.run_id in paired_run_ids)
+        ):
             rows_by_arm[row.arm].append(row)
 
     table = []
@@ -263,7 +270,8 @@ def _render_outcome_table(
             table.append(_empty_outcome_row(arm, run_status))
             continue
         if not arm_rows:
-            table.append(_empty_outcome_row(arm, "Not run"))
+            run_status = "No complete pairs" if paired_scope else "Not run"
+            table.append(_empty_outcome_row(arm, run_status))
             continue
 
         snapshots = [store.get(row.run_id) for row in arm_rows]
@@ -313,7 +321,12 @@ def _render_outcome_table(
         })
 
     st.dataframe(table, hide_index=True, width="stretch", key="overview_outcomes")
+    scope = (
+        f"complete paired cases ({len(pairs)} cases); incomplete scenarios are excluded"
+        if paired_scope else f"all selected runs ({len(scenario_ids)} cases)"
+    )
     st.caption(
+        f"Summary values use {scope}. "
         "Proposals include safely blocked approvals. Action success is successful dispatches / "
         "all dispatches; blocked and skipped attempts are not dispatched. Time is elapsed; "
         "cost is known USD. "
