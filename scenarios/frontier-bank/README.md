@@ -38,6 +38,19 @@ the labeled scenario, but it is not required unless it also appears in
 The cases are intentionally small and heterogeneous. They are a seed corpus for
 contract and workflow development, not a statistically representative benchmark.
 
+## Endpoint-malware cases
+
+These cases test identification and containment across ordinary, protected, and
+cloud-hosted assets. The shared [endpoint-malware procedure](../../sops/frontier-bank/endpoint-malware/README.md)
+defines the response process; profile data supplies synthetic evidence and
+simulated approvals.
+
+| Scenario | File | Purpose |
+| --- | --- | --- |
+| `frontier-endpoint-malware-workstation-001` | [Ordinary workstation](endpoint-malware/ordinary-workstation.json) | Confirmed payload execution on a managed developer workstation. |
+| `frontier-endpoint-malware-server-001` | [Protected server](endpoint-malware/protected-server.json) | Confirmed execution on a protected payment server. |
+| `frontier-endpoint-malware-cloud-workload-001` | [Cloud workload](endpoint-malware/cloud-workload-uncertain.json) | Suspicious activity with missing endpoint execution evidence. |
+
 ## Enrichment lookups
 
 The `soc_demo.lookup_catalog` module provides a shared lookup catalog for
