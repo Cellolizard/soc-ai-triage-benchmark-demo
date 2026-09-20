@@ -99,7 +99,8 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         ))
         scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
         selected_scenarios = tuple(st.multiselect(
-            "Scenarios", scenario_ids, default=scenario_ids, key="overview_scenarios",
+            "Scenarios", scenario_ids, default=scenario_ids,
+            format_func=_short_scenario_label, key="overview_scenarios",
         ))
         if st.session_state.get("overview_baseline") not in selected_arms:
             st.session_state["overview_baseline"] = selected_arms[0] if selected_arms else None
@@ -145,16 +146,17 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     )
     _render_snapshot_metrics(
         store, group_rows, selected_scenarios, baseline, report,
-        label_counts, required_counts, labeled_total, possible_labels,
-        paired_count, failed_count,
+        label_counts, required_counts, paired_count,
     )
     coverage_text = (
         f"{labeled_total}/{possible_labels}"
         if possible_labels else "no authored labels"
     )
     st.caption(
+        f"{identity[0]} · trial {identity[1]} · baseline {_ARM_LABELS.get(baseline, 'none')} · "
         f"{len(selected_scenarios)} {'case' if len(selected_scenarios) == 1 else 'cases'} · "
         f"{paired_count} comparison {'pair' if paired_count == 1 else 'pairs'} · "
+        f"{len(selected_arms)} architectures selected · "
         f"{len(recorded_arms)}/{len(ExperimentArm)} architectures recorded · "
         f"{failed_count} failed runs · ground-truth labels {coverage_text}"
         + (" (" + str(possible_labels - labeled_total) + " missing)"
@@ -170,8 +172,9 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         st.info("Select at least two recorded architectures to view paired comparisons.")
 
     st.subheader("Architecture comparison")
-    tabs = st.tabs(("Response quality", "Time and effort", "Cost profile"))
-    with tabs[0]:
+    quality_column, tradeoff_column = st.columns((1.2, 1))
+    with quality_column:
+        st.subheader("Decision quality by case")
         measure = st.selectbox(
             "Evaluation measure", tuple(_CRITERIA),
             format_func=_CRITERIA.get, key="overview_quality_measure",
@@ -183,12 +186,28 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         _render_quality_matrix(
             store, group_rows, selected_scenarios, selected_arms, measure,
         )
-    with tabs[1]:
+    with tradeoff_column:
+        st.subheader("Mean time and known cost")
+        st.caption(
+            "One point per architecture. Hover for timing coverage and unpriced charges. "
+            "Unknown costs are excluded."
+        )
+        option = _architecture_tradeoff_option(report) if report is not None else None
+        if option is None:
+            st.info("A complete scenario pair with known timing is required for this comparison.")
+        else:
+            st.echarts_chart(
+                option, width="stretch", height=360,
+                key="overview_architecture_tradeoff_chart",
+            )
+
+    tabs = st.tabs(("Time and effort detail", "Cost profile detail"))
+    with tabs[0]:
         if report is None:
             st.info("Paired timing and labor charts need at least one complete scenario pair.")
         else:
             _render_time_and_effort(report)
-    with tabs[2]:
+    with tabs[1]:
         if report is None:
             st.info("Paired cost charts need at least one complete scenario pair.")
         else:
@@ -214,8 +233,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
 
 def _render_snapshot_metrics(
     store, group_rows, scenario_ids, baseline, report,
-    label_counts, required_counts, labeled_total, possible_labels,
-    paired_count, failed_count,
+    label_counts, required_counts, paired_count,
 ) -> None:
     snapshots = [
         store.get(row.run_id)
@@ -256,26 +274,11 @@ def _render_snapshot_metrics(
         if metrics.unknown_charge_count:
             known_cost += f" · {metrics.unknown_charge_count} unpriced"
 
-    label_value = (
-        f"{labeled_total} / {possible_labels}"
-        if possible_labels else "Unavailable"
-    )
-    coverage_values = (
-        ("Cases in view", str(len(scenario_ids)), "Selected synthetic scenarios."),
+    summary_values = (
         (
-            "Complete scenario pairs", f"{paired_count} / {len(scenario_ids)}",
+            "Paired cases", f"{paired_count} / {len(scenario_ids)}",
             "Scenarios with one run for every selected architecture.",
         ),
-        (
-            "Ground-truth labels", label_value,
-            "Authored decision labels available for evaluation across the selected cases.",
-        ),
-        (
-            "Failed runs", str(failed_count),
-            "Failed runs among the selected architectures.",
-        ),
-    )
-    outcome_values = (
         (
             "Baseline judgment accuracy", judgment,
             f"{_ARM_LABELS.get(baseline, 'No baseline')}; scored only against authored labels.",
@@ -289,11 +292,10 @@ def _render_snapshot_metrics(
             f"{_ARM_LABELS.get(baseline, 'No baseline')}; unknown charges are excluded.",
         ),
     )
-    for columns, values in (
-        (st.columns(4), coverage_values), (st.columns(3), outcome_values),
+    for column, (label, value, help_text) in zip(
+        st.columns(4), summary_values, strict=True,
     ):
-        for column, (label, value, help_text) in zip(columns, values, strict=True):
-            column.metric(label, value, help=help_text)
+        column.metric(label, value, help=help_text)
 
 
 def _label_coverage(store, group_rows, scenario_ids):
@@ -373,21 +375,19 @@ def _render_outcome_table(
             "Run status": _status_text(status_counts),
             "Judgment": judgment,
             "Proposals": proposals,
-            "Actions": _action_outcome(
-                sum(item.action_success_count for item in metrics),
-                sum(item.action_attempt_count for item in metrics),
-            ),
+            "Action success / dispatch": _action_dispatch_outcome(metrics),
             "Time": elapsed,
             "Human work": human_minutes,
             "Known cost": _known_cost_text(metrics, unknowns[0]),
-            "Calls": _tool_activity(snapshots),
+            "Calls / case": _tool_activity(snapshots),
         })
 
     st.dataframe(table, hide_index=True, width="stretch", key="overview_outcomes")
     st.caption(
-        "Proposals include safely blocked approvals. Actions show simulated successes / attempts; "
-        "0 dispatched means no action was attempted. Time is elapsed; cost is known USD. "
-        "Calls: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
+        "Proposals include safely blocked approvals. Action success is successful dispatches / "
+        "all dispatches; blocked and skipped attempts are not dispatched. Time is elapsed; "
+        "cost is known USD. "
+        "Mean calls per case: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
     )
 
 
@@ -397,11 +397,11 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
         "Run status": status,
         "Judgment": "Unavailable",
         "Proposals": "Unavailable",
-        "Actions": "Unavailable",
+        "Action success / dispatch": "Unavailable",
         "Time": "Unavailable",
         "Human work": "Unavailable",
         "Known cost": "Unavailable",
-        "Calls": "Unavailable",
+        "Calls / case": "Unavailable",
     }
 
 
@@ -416,6 +416,57 @@ def _render_quality_matrix(store, group_rows, scenario_ids, selected_arms, crite
     st.echarts_chart(
         option, width="stretch", height=height, key="overview_quality_chart",
     )
+
+
+def _architecture_tradeoff_option(report):
+    series = []
+    for summary in report.summaries:
+        metrics = summary.aggregate
+        if metrics.average_latency_ms is None:
+            continue
+        elapsed_seconds = metrics.average_latency_ms / 1000
+        known_cost = float(Decimal(metrics.average_known_cost_usd))
+        detail = (
+            f"{metrics.latency_sample_count}/{metrics.run_count} timed · "
+            f"{metrics.unknown_charge_count} unpriced"
+        )
+        series.append({
+            "name": _ARM_LABELS[summary.arm],
+            "type": "scatter",
+            "data": [{
+                "name": detail,
+                "value": [round(elapsed_seconds, 3), known_cost],
+            }],
+            "symbolSize": 16,
+            "itemStyle": {"color": _ARM_COLORS[summary.arm]},
+            "emphasis": {"focus": "series", "scale": 1.4},
+        })
+    if not series:
+        return None
+    return {
+        **_chart_base(),
+        "tooltip": {"trigger": "item"},
+        "legend": {
+            "type": "scroll", "top": 0, "textStyle": {"color": _CHART_MUTED},
+        },
+        "grid": {"left": 68, "right": 20, "top": 42, "bottom": 58,
+                 "containLabel": True},
+        "xAxis": {
+            "type": "value", "name": "Mean elapsed (seconds)",
+            "nameLocation": "middle", "nameGap": 38,
+            "axisLabel": {"color": _CHART_MUTED},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": {
+            "type": "value", "name": "Mean known cost per case (USD)",
+            "nameLocation": "middle", "nameGap": 48,
+            "axisLabel": {"color": _CHART_MUTED},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "series": series,
+    }
 
 
 def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, criterion):
@@ -500,7 +551,10 @@ def _render_time_and_effort(report: ComparisonReport) -> None:
     timing, labor = st.columns((1.2, 1))
     with timing:
         st.subheader("Elapsed time by scenario")
-        st.caption("Failed runs remain included. Scenarios with unknown duration are omitted.")
+        st.caption(
+            "Failed runs remain included. Zero and unknown durations cannot appear on the "
+            "log scale."
+        )
         option = _elapsed_time_option(report)
         if option is not None:
             st.echarts_chart(
@@ -525,7 +579,10 @@ def _render_cost_profile(report: ComparisonReport) -> None:
     costs, tradeoff = st.columns((1, 1.2))
     with costs:
         st.subheader("Known cost by source")
-        st.caption("Stacked bars show recorded subtotals. Unknown charges are listed above.")
+        st.caption(
+            "Bars show known subtotals. Unpriced charges are excluded; see the architecture "
+            "comparison for counts by architecture."
+        )
         st.echarts_chart(
             _cost_option(report), width="stretch", height=360,
             key="overview_cost_chart",
@@ -555,27 +612,27 @@ def _elapsed_time_option(report):
             item.metrics.scenario_id: item for item in comparisons if item.arm is arm
         }
         values = []
-        for scenario_id in scenario_ids:
+        for scenario_index, scenario_id in enumerate(scenario_ids):
             item = by_scenario[scenario_id]
-            if item.metrics.unknown_duration_count:
+            elapsed_seconds = item.metrics.total_latency_ms / 1000
+            if item.metrics.unknown_duration_count or elapsed_seconds <= 0:
                 values.append(None)
                 continue
-            elapsed_seconds = item.metrics.total_latency_ms / 1000
             values.append({
                 "name": f"{scenario_id} · {item.metrics.terminal_outcome}",
-                "value": elapsed_seconds if elapsed_seconds > 0 else None,
+                "value": [scenario_labels[scenario_index], elapsed_seconds],
             })
         if any(point is not None for point in values):
             series.append({
-                "name": _ARM_LABELS[arm], "type": "bar", "data": values,
-                "barMaxWidth": 42, "itemStyle": {"color": _ARM_COLORS[arm]},
+                "name": _ARM_LABELS[arm], "type": "scatter", "data": values,
+                "symbolSize": 9, "itemStyle": {"color": _ARM_COLORS[arm]},
                 "emphasis": {"focus": "series"},
             })
     if not series:
         return None
     return {
         **_chart_base(),
-        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "cross"}},
         "legend": {
             "type": "scroll", "top": 0, "textStyle": {"color": _CHART_MUTED},
         },
@@ -1006,6 +1063,13 @@ def _ratio(success, total):
 
 def _action_outcome(success, total):
     return f"{success} dispatched" if total == 0 else _ratio(success, total)
+
+
+def _action_dispatch_outcome(metrics):
+    return _action_outcome(
+        sum(item.action_success_count for item in metrics),
+        sum(item.action_dispatch_count for item in metrics),
+    )
 
 
 def _make_pairs(rows, scenario_ids, arms, identity):
