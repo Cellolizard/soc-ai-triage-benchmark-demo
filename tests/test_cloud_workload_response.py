@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from soc_demo.api_contracts import PolicyContext
-from soc_demo.domain import AnalystTier, EnrichmentAttempt
+from soc_demo.domain import AnalystTier, EnrichmentAttempt, Event, EvidenceRef
 from soc_demo.experiment import ReviewStep
 from soc_demo.scenario_corpus import load_scenario_corpus
 from soc_demo.sop_markdown import load_sop_markdown_bundle_file
@@ -109,6 +109,52 @@ class CloudWorkloadResponseTest(unittest.TestCase):
 
         self.assertEqual(result.action_proposals, ())
         self.assertEqual(result.decision.proposed_action_ids, ())
+
+    def test_plan_record_content_is_bound_to_proposal_identity(self):
+        context = self._context(self.scenario.case)
+        assessment = self.policy.evaluate(context)
+        resource, = (
+            item for item in self.scenario.case.entities
+            if item.entity_type.value == "cloud_resource"
+        )
+        instance = next(
+            item for item in context.evidence_by_step.values()
+            if item.operation == "instance_lookup"
+        )
+        plan = {
+            "record_id": "CHG-FB-CLOUD-007-01",
+            "record_version": "1",
+            "resource_name": resource.normalized_value,
+            "instance_id": instance.response["id"],
+            "traffic_restrictions": [{"direction": "egress", "peer": "internet"}],
+            "retained_access": "approved responder path",
+            "continuity_review": "reviewed",
+            "preservation_review": "reviewed",
+            "verification": ["intended egress restriction is effective"],
+            "reversal": "restore the recorded prior policy",
+        }
+        proposal_ids = []
+        for version in ("1", "2"):
+            event = Event(
+                f"event-cloud-network-plan-{version}",
+                "frontier-bank.synthetic",
+                "cloud_network_containment_plan",
+                "2026-10-23T03:09:00+00:00",
+                {**plan, "record_version": version},
+            )
+            case = replace(self.scenario.case, events=(*self.scenario.case.events, event))
+            result = self.planner.process(
+                assessment.decision,
+                (),
+                assessment.review_specs,
+                case,
+                tuple(context.evidence_by_step.values()),
+            )
+            proposal, = result.action_proposals
+            proposal_ids.append(proposal.proposal_id)
+            self.assertIn(EvidenceRef("event", event.event_id), proposal.evidence_refs)
+
+        self.assertNotEqual(proposal_ids[0], proposal_ids[1])
 
     def _context(self, case):
         attempts = {}

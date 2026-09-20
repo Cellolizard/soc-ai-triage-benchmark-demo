@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
@@ -17,6 +18,7 @@ from .domain import (
     EntityType,
     EvidenceRef,
     EvidenceStatus,
+    Event,
     Judgment,
 )
 from .errors import WorkflowError
@@ -106,6 +108,7 @@ class CloudWorkloadResponsePlanner:
         if workload is None:
             return None
         resource, instance_id, instance_attempt, asset_attempt = workload
+        network_plan = _network_plan(case, resource, instance_id, decision.created_at)
         refs = tuple(dict.fromkeys(
             reference
             for question in required
@@ -116,11 +119,17 @@ class CloudWorkloadResponsePlanner:
             EvidenceRef("entity", resource.entity_id),
             EvidenceRef("enrichment", instance_attempt.attempt_id),
             EvidenceRef("enrichment", asset_attempt.attempt_id),
+            *(
+                (EvidenceRef("event", network_plan[0].event_id),)
+                if network_plan is not None else ()
+            ),
         )))
         if not refs:
             return None
+        plan_digest = network_plan[1] if network_plan is not None else "unplanned"
         digest = hashlib.sha256(
-            f"{case.case_id}\0{resource.normalized_value}\0{instance_id}".encode("utf-8")
+            f"{case.case_id}\0{resource.normalized_value}\0{instance_id}\0{plan_digest}"
+            .encode("utf-8")
         ).hexdigest()[:20]
         return ActionProposal(
             proposal_id=f"proposal-restrict-cloud-network-{digest}",
@@ -188,6 +197,29 @@ def _latest_attempt(
         and _time(item.observed_at) <= _time(assessed_at)
     )
     return max(eligible, key=lambda item: _time(item.observed_at), default=None)
+
+
+def _network_plan(
+    case: Case,
+    resource: Entity,
+    instance_id: str,
+    assessed_at: str,
+) -> tuple[Event, str] | None:
+    matching = tuple(
+        event for event in case.events
+        if event.event_type == "cloud_network_containment_plan"
+        and _time(event.occurred_at) <= _time(assessed_at)
+        and event.payload.get("resource_name") == resource.normalized_value
+        and event.payload.get("instance_id") == instance_id
+    )
+    if len(matching) != 1:
+        return None
+    event, = matching
+    serialized = json.dumps(
+        dict(event.payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    return event, digest
 
 
 def _resource_path(value: object) -> str | None:
