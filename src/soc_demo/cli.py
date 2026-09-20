@@ -90,9 +90,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.command == "corpus"
                 else load_phishing_experiment_profile(args.profile)
             )
-            run_group = args.run_group or next(
-                iter(profile.factories.values())
-            ).run_group
+            profile_factory = next(iter(profile.factories.values()))
+            run_group = args.run_group or profile_factory.run_group
+            trial_index = profile_factory.trial_index
             mode = RunMode(args.mode)
             selected_arms = tuple(
                 ExperimentArm(value) for value in args.arm
@@ -124,7 +124,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"--max-provider-calls must equal the calculated upper bound "
                         f"of {expected_calls} for the selected cases and arms"
                     )
-                existing_pairs = _saved_live_run_pairs(args.database, args.run_group)
+                existing_pairs = _saved_live_run_pairs(
+                    args.database, args.run_group, trial_index,
+                )
                 selected_pairs = {
                     (scenario_id, arm)
                     for scenario_id in set(args.scenario_ids)
@@ -176,6 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 store.save_evaluations(evaluations)
                 run_ids_by_scenario = _saved_run_ids_by_scenario(
                     store, run_group, mode, profile_scenario_ids,
+                    trial_index=trial_index,
                 )
                 complete_scenarios = {
                     scenario_id for scenario_id, run_ids_by_arm in run_ids_by_scenario.items()
@@ -202,6 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "scenario_family": profile.family.value,
                 "mode": mode.value,
                 "run_group": run_group,
+                "trial_index": trial_index,
                 "scenario_count": len({run.entry.scenario.scenario_id for run in runs}),
                 "run_count": len(snapshots),
                 "saved": True,
@@ -331,13 +335,14 @@ def _launch_dashboard(database: Path, port: int) -> int:
         return 1
 
 
-def _saved_live_run_pairs(database: Path, run_group: str) -> set[tuple[str, ExperimentArm]]:
-    """Return live case-arm pairs already recorded under a run-group prefix."""
+def _saved_live_run_pairs(
+    database: Path, run_group: str, trial_index: int,
+) -> set[tuple[str, ExperimentArm]]:
+    """Return live case-arm pairs for one exact run group and trial."""
     if not database.exists():
         return set()
     if not database.is_file():
         raise RunStoreError("Live run database path must be a file")
-    prefix = f"{run_group}-"
     pairs = set()
     with SqliteRunStore(database, read_only=True) as store:
         offset = 0
@@ -346,7 +351,8 @@ def _saved_live_run_pairs(database: Path, run_group: str) -> set[tuple[str, Expe
             pairs.update(
                 (summary.scenario_id, summary.arm)
                 for summary in summaries
-                if summary.run_id.startswith(prefix)
+                if _run_group_trial(summary.run_id, summary.arm)
+                == (run_group, trial_index)
             )
             if len(summaries) < 1000:
                 return pairs
@@ -358,8 +364,10 @@ def _saved_run_ids_by_scenario(
     run_group: str,
     mode: RunMode,
     scenario_ids: set[str],
+    *,
+    trial_index: int,
 ) -> dict[str, dict[ExperimentArm, list[str]]]:
-    """Group saved runs from one profile and run group by scenario and arm."""
+    """Group saved runs from one profile, run group, and trial by case and arm."""
     run_ids: dict[str, dict[ExperimentArm, list[str]]] = {}
     offset = 0
     while True:
@@ -367,9 +375,8 @@ def _saved_run_ids_by_scenario(
         for summary in summaries:
             if (
                 summary.scenario_id not in scenario_ids
-                or not summary.run_id.startswith(
-                    f"{run_group}-{summary.arm.value}-trial-"
-                )
+                or _run_group_trial(summary.run_id, summary.arm)
+                != (run_group, trial_index)
             ):
                 continue
             run_ids.setdefault(summary.scenario_id, {}).setdefault(
@@ -378,6 +385,26 @@ def _saved_run_ids_by_scenario(
         if len(summaries) < 1000:
             return run_ids
         offset += len(summaries)
+
+
+def _run_group_trial(
+    run_id: str,
+    arm: ExperimentArm,
+) -> tuple[str, int] | None:
+    """Parse the exact corpus group and trial from a stable run ID."""
+    if not isinstance(run_id, str) or not isinstance(arm, ExperimentArm):
+        return None
+    marker = f"-{arm.value}-trial-"
+    run_group, separator, trial_and_hash = run_id.rpartition(marker)
+    trial, separator, snapshot_hash = trial_and_hash.partition("-")
+    if (
+        not separator
+        or not run_group
+        or not trial.isdecimal()
+        or not snapshot_hash
+    ):
+        return None
+    return run_group, int(trial)
 
 
 if __name__ == "__main__":
