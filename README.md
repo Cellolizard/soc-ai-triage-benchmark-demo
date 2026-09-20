@@ -1,67 +1,57 @@
 # TypeSafe SOC triage demo
 
-A standalone research harness for comparing security operations workflows built from
-deterministic automation, general-purpose LLMs, TypeSafe Jev, and simulated analyst
-work. It uses synthetic Frontier Bank cases and does not require a Google SecOps tenant.
+A local research harness for comparing deterministic security automation, large
+language models (LLMs), TypeSafe Jev, and simulated analyst work. It uses synthetic
+Frontier Bank cases and runs without a Google SecOps tenant.
 
 ## Research question
 
-Early access to TypeSafe Jev motivated a test of whether structured decision models can
-extend SOAR-shaped workflows cost-effectively. The hypothesis is that routing atomic
-decisions to the right executor can combine deterministic facts and playbook actions
-with Jev for bounded decisions, an LLM for ambiguous interpretation, and analysts for
-unresolved cases.
+Early access to TypeSafe Jev prompted this research question: can routing atomic
+decisions across deterministic automation, Jev, LLMs, and analysts lower cost while
+preserving decision quality and response controls? The hypothesis is that each
+executor can handle the decisions it suits best within one shared SOC process.
 
-All architectures use the same cases, full SOP Markdown, and decision contract. Jev
-receives atomic decision tasks; it does not get a Jev-specific procedure. Context-limit
-failures remain visible; the harness does not retry with abbreviated context.
+Every arm receives the same case, full SOP Markdown, and decision contract. Jev
+does not receive a special procedure. LLM-only requests evidence through mocked
+MCP tools; API-backed arms receive structured enrichment before their assigned
+decisions. Model and context-limit failures remain part of the results.
 
-## Experiment flow
+## Workflow
 
 ```mermaid
 flowchart LR
-    case["Synthetic alert and case"] --> shared["Shared SOP collection and decision contract"]
-    shared --> arm{"Execution arm"}
-    arm --> api["API-only<br/>Mocked enrichment and deterministic playbook"]
-    arm --> llm["LLM-only<br/>Model requests evidence through mocked MCP tools"]
-    arm --> api_llm["API + LLM<br/>Structured enrichment, task-routed decisions"]
-    arm --> api_jev["API + TypeSafe<br/>Structured enrichment, Jev decisions"]
-    arm --> hybrid["API + LLM + TypeSafe<br/>Task routing with selected overlap"]
-    api --> merge["Shared findings and response workflow"]
-    llm --> merge
-    api_llm --> merge
-    api_jev --> merge
-    hybrid --> merge
-    merge --> gate["Shared review and approval gates"]
-    gate --> action["Simulated response actions"]
-    action --> saved["Saved traces, metrics, and evaluations"]
-    saved --> dashboard["Read-only comparison dashboard"]
+    case["Synthetic alert and case"] --> context["Shared SOPs and decision contract"]
+    context --> route{"Execution arm"}
+    route --> api["API-only"]
+    route --> llm["LLM-only"]
+    route --> apillm["API + LLM"]
+    route --> apijev["API + TypeSafe"]
+    route --> hybrid["API + LLM + TypeSafe"]
+    api --> review["Shared review and approval gates"]
+    llm --> review
+    apillm --> review
+    apijev --> review
+    hybrid --> review
+    review --> action["Simulated response actions"]
+    action --> record["Saved traces, metrics, and evaluations"]
+    record --> dashboard["Comparison dashboard"]
 ```
 
-All arms share the same response process and decision contract. API + LLM receives
-structured enrichment results before its assigned model decisions. LLM-only requests
-mocked enrichment through MCP tools. Hybrid routing assigns each decision to an
-executor; selected decisions can be assessed by more than one model to record
-differences.
+Hybrid routing assigns each decision to an executor; selected decisions can be
+assessed by more than one model to record differences. Response actions are
+simulated and do not affect external systems.
 
 ## Measurements
 
-The dashboard compares:
-
-- Decision accuracy against authored synthetic labels, required-action proposals, SOP
-  criteria, approval gates, ordering, and unsafe-action avoidance.
-- Elapsed time, modeled analyst queue and handling time, and simulated action
-  outcomes.
-- Known enrichment, model, and labor costs, with unknown charges and durations kept
-  explicit.
-
-Results describe the selected synthetic cases and settings. They are not production
-benchmarks or proof of regulatory compliance. A proposal blocked for approval is not
-counted as an executed action. Response actions do not affect external systems.
+The dashboard compares labeled judgment accuracy, SOP and approval compliance,
+proposed actions, response time, analyst effort, and known cost. Missing labels,
+unknown charges, and incomplete runs remain visible. Results describe the selected
+synthetic cases and settings; they are not production benchmarks or proof of
+regulatory compliance. A proposal blocked for approval is not a completed action.
 
 ## Run locally
 
-Install the dashboard extra and run the scripted demo:
+Install the dashboard extra and start the scripted demo:
 
 ```sh
 python3 -m venv .venv
@@ -71,37 +61,17 @@ soc-demo demo --database data/demo.sqlite3
 soc-demo dashboard --database data/demo.sqlite3
 ```
 
-Run the phishing corpus or a scenario profile in mock mode:
+Use `soc-demo --help` and `soc-demo corpus --help` for experiment options. The
+dashboard reads saved runs; it does not execute experiments or provider calls.
 
-```sh
-soc-demo phishing-corpus --database data/phishing.sqlite3
-soc-demo corpus \
-  --profile profiles/frontier-bank/endpoint-malware-mock-v1.json \
-  --database data/endpoint-malware.sqlite3 \
-  --run-group endpoint-malware-mock-001
-soc-demo corpus \
-  --profile profiles/frontier-bank/compromised-cloud-workload-mock-v1.json \
-  --database data/cloud-workload.sqlite3 \
-  --run-group cloud-workload-mock-001
-```
+Mock mode is the default. Live model requests require explicit confirmation and a
+request limit. Enrichment and MCP calls remain mocked. See [.env.example](.env.example)
+for provider settings.
 
-The dashboard reads saved runs and does not execute experiments or provider calls. Use
-`soc-demo --help` and `soc-demo corpus --help` for command options.
+## Project documents
 
-## Live provider calls
-
-Mock mode is the default and requires no credentials. Live model requests require
-explicit live mode, confirmation, a selected scenario and architecture, and a request
-limit. Enrichment and MCP calls remain mocked, and response actions remain simulated.
-See [.env.example](.env.example) for provider settings.
-
-## Scenario and procedure files
-
-- [Synthetic scenario corpus](scenarios/frontier-bank/README.md)
+- [Scenario corpus](scenarios/frontier-bank/README.md)
 - [Frontier Bank response procedures](sops/frontier-bank/README.md)
 - [Endpoint malware procedure](sops/frontier-bank/endpoint-malware/README.md)
 - [Compromised cloud workload procedure](sops/frontier-bank/compromised-cloud-workload/README.md)
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
+- [MIT License](LICENSE)
