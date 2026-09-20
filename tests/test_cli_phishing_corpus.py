@@ -25,6 +25,37 @@ PROFILE_PATH = ROOT / "profiles/frontier-bank/phishing-mock-v3.json"
 
 
 class PhishingCorpusCliTest(unittest.TestCase):
+    def test_live_cli_explains_missing_provider_settings_before_client_setup(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "runs.sqlite3"
+            error_output = io.StringIO()
+            arms = (ExperimentArm.API_LLM_TYPESAFE,)
+            arguments = [
+                "phishing-corpus", "--mode", "live", "--confirm-live-provider-calls",
+                "--profile", str(PROFILE_PATH), "--database", str(database),
+                "--run-group", "missing-live-settings", "--scenario",
+                "frontier-phishing-credential-001",
+            ]
+            arguments.extend(("--arm", arms[0].value, "--max-provider-calls", "2"))
+
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("soc_demo.cli.Path.cwd", return_value=root),
+                patch("soc_demo.cli.create_live_provider_clients") as create_clients,
+                redirect_stderr(error_output),
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main(arguments)
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("GEMINI_API_KEY", error_output.getvalue())
+        self.assertIn("GEMINI_MODEL", error_output.getvalue())
+        self.assertIn("GEMINI_MAX_OUTPUT_TOKENS", error_output.getvalue())
+        self.assertIn("TYPESAFE_API_KEY", error_output.getvalue())
+        self.assertIn("unlock 1Password", error_output.getvalue())
+        create_clients.assert_not_called()
+
     def test_live_cli_loads_mounted_dotenv_before_provider_setup(self):
         class ProviderSetupReached(Exception):
             pass
@@ -204,7 +235,14 @@ class PhishingCorpusCliTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"
             output = io.StringIO()
-            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+            with (
+                patch.dict(os.environ, {
+                    "GEMINI_API_KEY": "local-test-key",
+                    "GEMINI_MODEL": "gemini-test",
+                    "GEMINI_MAX_OUTPUT_TOKENS": "256",
+                }, clear=True),
+                patch("soc_demo.cli.create_live_provider_clients", return_value=clients),
+            ):
                 with redirect_stdout(output):
                     result = main([*arguments, "--database", str(database)])
 
@@ -240,7 +278,10 @@ class PhishingCorpusCliTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"
             output = io.StringIO()
-            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+            with (
+                patch.dict(os.environ, {"TYPESAFE_API_KEY": "local-test-key"}, clear=True),
+                patch("soc_demo.cli.create_live_provider_clients", return_value=clients),
+            ):
                 with redirect_stdout(output):
                     result = main([*arguments, "--database", str(database)])
 
@@ -270,7 +311,14 @@ class PhishingCorpusCliTest(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"
-            with patch("soc_demo.cli.create_live_provider_clients", return_value=clients):
+            with (
+                patch.dict(os.environ, {
+                    "GEMINI_API_KEY": "local-test-key",
+                    "GEMINI_MODEL": "gemini-test",
+                    "GEMINI_MAX_OUTPUT_TOKENS": "256",
+                }, clear=True),
+                patch("soc_demo.cli.create_live_provider_clients", return_value=clients),
+            ):
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(main([*arguments, "--database", str(database)]), 0)
 

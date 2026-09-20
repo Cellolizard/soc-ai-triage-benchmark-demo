@@ -137,7 +137,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "enrichment and MCP calls remain mocked.",
                     file=sys.stderr,
                 )
-                _load_live_provider_environment(selected_arms)
+                missing_settings = _load_live_provider_environment(selected_arms)
+                if missing_settings:
+                    parser.error(
+                        "missing live provider settings: "
+                        + ", ".join(missing_settings)
+                        + ". If .env is mounted by 1Password, unlock 1Password and "
+                        "approve access before retrying."
+                    )
                 live_clients = create_live_provider_clients(
                     selected_arms, args.max_provider_calls,
                 )
@@ -276,8 +283,10 @@ def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _load_live_provider_environment(arms: Sequence[ExperimentArm]) -> None:
-    """Read the mounted environment file when required provider values are absent."""
+def _load_live_provider_environment(
+    arms: Sequence[ExperimentArm],
+) -> tuple[str, ...]:
+    """Load mounted provider settings and return any required values still missing."""
     required = set()
     if LLM_ARMS.intersection(arms):
         required.update(("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MAX_OUTPUT_TOKENS"))
@@ -288,9 +297,10 @@ def _load_live_provider_environment(arms: Sequence[ExperimentArm]) -> None:
         try:
             is_pipe = stat.S_ISFIFO(env_path.stat().st_mode)
         except OSError:
-            return
+            is_pipe = False
         if not is_pipe or sys.stdin.isatty() or sys.stdout.isatty():
             load_dotenv(env_path, override=False)
+    return tuple(sorted(name for name in required if not os.environ.get(name)))
 
 
 def _launch_dashboard(database: Path, port: int) -> int:
