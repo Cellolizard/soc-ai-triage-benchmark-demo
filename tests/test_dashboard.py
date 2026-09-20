@@ -69,6 +69,41 @@ class DashboardCommandTest(unittest.TestCase):
         self.assertEqual(_priced_case_coverage(metrics), "2 / 3")
         self.assertEqual(_priced_case_coverage(()), "Unavailable")
 
+    def test_overview_deltas_show_baseline_sign_and_complete_pair_counts(self):
+        from soc_demo.dashboard_overview import _overview_delta_rows
+
+        report = SimpleNamespace(
+            baseline_arm=ExperimentArm.API_ONLY,
+            pair_count=2,
+            summaries=(
+                SimpleNamespace(
+                    arm=ExperimentArm.API_ONLY,
+                    mean_execution_latency_delta_ms=0,
+                    latency_pair_count=2,
+                    mean_known_cost_delta_usd="0",
+                    cost_pair_count=1,
+                ),
+                SimpleNamespace(
+                    arm=ExperimentArm.API_LLM,
+                    mean_execution_latency_delta_ms=-1234.5,
+                    latency_pair_count=1,
+                    mean_known_cost_delta_usd="-0.001234",
+                    cost_pair_count=0,
+                ),
+            ),
+        )
+
+        rows = {row["Architecture"]: row for row in _overview_delta_rows(report)}
+
+        self.assertEqual(rows["API-only"]["Mean time delta / case"], "+0.0 s · 2/2")
+        self.assertEqual(
+            rows["API-only"]["Mean known cost delta / case"], "+$0.000000 · 1/2 priced",
+        )
+        self.assertEqual(rows["API + LLM"]["Mean time delta / case"], "−1.2 s · 1/2")
+        self.assertEqual(
+            rows["API + LLM"]["Mean known cost delta / case"], "−$0.001234 · 0/2 priced",
+        )
+
     def test_optional_launcher_preserves_local_read_only_defaults(self):
         with (
             patch("soc_demo.cli.importlib.util.find_spec", return_value=None),
@@ -233,7 +268,11 @@ class DashboardTest(unittest.TestCase):
         )
         efficiency = table_with(app, "Fully priced cases")
         self.assertEqual(len(efficiency), len(ExperimentArm))
-        self.assertEqual(len(efficiency.columns), 6)
+        self.assertEqual(len(efficiency.columns), 7)
+        self.assertEqual(
+            set(efficiency["Mean time delta / case"].str.rsplit(" · ", n=1).str[-1]),
+            {"3/3"},
+        )
 
         from soc_demo.comparison import compare_runs
         from soc_demo.dashboard_overview import (

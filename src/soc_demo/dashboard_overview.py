@@ -170,7 +170,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     st.subheader("Architecture outcomes")
     _render_outcome_table(
         store, group_rows, selected_scenarios, selected_arms,
-        label_counts, required_counts, pairs,
+        label_counts, required_counts, pairs, report,
     )
 
     st.subheader("Case-level comparison")
@@ -220,7 +220,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             st.dataframe(incomplete, hide_index=True, width="stretch")
     if report is not None:
         with st.expander("Paired measurements and scenario details"):
-            _render_measurements(report)
+            _render_measurements(store, report)
             _render_scenario_differences(report)
         with st.expander("Evaluation coverage and limitations"):
             _render_evaluation_details(store, report)
@@ -248,7 +248,7 @@ def _label_coverage(store, group_rows, scenario_ids):
 
 
 def _render_outcome_table(
-    store, group_rows, scenario_ids, selected_arms, label_counts, required_counts, pairs,
+    store, group_rows, scenario_ids, selected_arms, label_counts, required_counts, pairs, report,
 ) -> None:
     paired_scope = len(selected_arms) >= 2
     paired_run_ids = {
@@ -261,6 +261,10 @@ def _render_outcome_table(
             and (not paired_scope or row.run_id in paired_run_ids)
         ):
             rows_by_arm[row.arm].append(row)
+    delta_rows_by_arm = {
+        summary.arm: row
+        for summary, row in zip(report.summaries, _overview_delta_rows(report), strict=True)
+    } if report is not None else {}
 
     table = []
     for arm in ExperimentArm:
@@ -308,6 +312,7 @@ def _render_outcome_table(
             sum(item.metrics.cost.unknown_charge_count for item in snapshots),
             sum(item.metrics.unknown_duration_count for item in snapshots),
         )
+        deltas = delta_rows_by_arm.get(arm, {})
         table.append({
             "Architecture": _ARM_LABELS[arm],
             "Run status": _status_text(status_counts),
@@ -318,7 +323,10 @@ def _render_outcome_table(
             "Human handling": human_minutes,
             "Known cost / case (USD)": _known_cost_text(metrics, unknowns[0]),
             "Fully priced cases": _priced_case_coverage(metrics),
-            "Calls / case": _tool_activity(snapshots),
+            "Mean time delta / case": deltas.get("Mean time delta / case", "Unavailable"),
+            "Mean known cost delta / case": deltas.get(
+                "Mean known cost delta / case", "Unavailable",
+            ),
         })
 
     decision_columns = (
@@ -326,14 +334,14 @@ def _render_outcome_table(
     )
     efficiency_columns = (
         "Architecture", "End-to-end", "Human handling", "Known cost / case (USD)",
-        "Fully priced cases", "Calls / case",
+        "Fully priced cases", "Mean time delta / case", "Mean known cost delta / case",
     )
     st.markdown("**Decision and action outcomes**")
     st.dataframe(
         [{column: row[column] for column in decision_columns} for row in table],
         hide_index=True, width="stretch", key="overview_outcomes",
     )
-    st.markdown("**Time, effort, and cost**")
+    st.markdown("**Time, effort, cost, and baseline deltas**")
     st.dataframe(
         [{column: row[column] for column in efficiency_columns} for row in table],
         hide_index=True, width="stretch", key="overview_efficiency",
@@ -342,12 +350,18 @@ def _render_outcome_table(
         f"complete paired cases ({len(pairs)} cases); incomplete scenarios are excluded"
         if paired_scope else f"all selected runs ({len(scenario_ids)} cases)"
     )
+    delta_note = (
+        f"Deltas are architecture minus {_ARM_LABELS[report.baseline_arm]}; negative values "
+        "are lower recorded values, not a quality ranking. Each delta includes its complete "
+        "pair count. "
+        if report is not None else "Baseline deltas are unavailable without a complete pair. "
+    )
     st.caption(
         f"Summary values use {scope}. "
         "Proposals include safely blocked approvals. Action success is successful dispatches / "
         "all dispatches; blocked and skipped attempts are not dispatched. End-to-end time "
         "includes queue wait and analyst handling. Known cost is a per-case mean; fully priced "
-        "cases exclude runs with unknown charges. "
+        f"cases exclude runs with unknown charges. {delta_note}"
         "Mean calls per case: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
     )
 
@@ -363,7 +377,8 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
         "Human handling": "Unavailable",
         "Known cost / case (USD)": "Unavailable",
         "Fully priced cases": "Unavailable",
-        "Calls / case": "Unavailable",
+        "Mean time delta / case": "Unavailable",
+        "Mean known cost delta / case": "Unavailable",
     }
 
 
@@ -757,9 +772,18 @@ def _chart_base():
     }
 
 
-def _render_measurements(report: ComparisonReport) -> None:
+def _render_measurements(store: RunStore, report: ComparisonReport) -> None:
+    rows = _measurement_rows(report)
+    for row, summary in zip(rows, report.summaries, strict=True):
+        snapshots = [
+            store.get(item.run_id)
+            for item in report.comparisons if item.arm is summary.arm
+        ]
+        row["Calls / case"] = _tool_activity(
+            [snapshot for snapshot in snapshots if snapshot is not None]
+        )
     st.dataframe(
-        _measurement_rows(report), hide_index=True, width="stretch", key="overview_metrics",
+        rows, hide_index=True, width="stretch", key="overview_metrics",
     )
     st.caption(
         "Paired scenarios contain one saved run per selected architecture. Time deltas require "
@@ -767,6 +791,37 @@ def _render_measurements(report: ComparisonReport) -> None:
         "run minus baseline. Known-cost deltas include recorded charges only; percentiles "
         "describe this selected case mix."
     )
+
+
+def _overview_delta_rows(report: ComparisonReport) -> list[dict[str, str]]:
+    return [
+        {
+            "Architecture": _ARM_LABELS[summary.arm],
+            "Mean time delta / case": (
+                f"{_signed_time_delta(summary.mean_execution_latency_delta_ms)} · "
+                f"{summary.latency_pair_count}/{report.pair_count}"
+            ),
+            "Mean known cost delta / case": (
+                f"{_signed_currency(summary.mean_known_cost_delta_usd)} · "
+                f"{summary.cost_pair_count}/{report.pair_count} priced"
+            ),
+        }
+        for summary in report.summaries
+    ]
+
+
+def _signed_time_delta(value: float | None) -> str:
+    if value is None:
+        return "Unavailable"
+    sign = "+" if value >= 0 else "−"
+    return f"{sign}{abs(value) / 1000:.1f} s"
+
+
+def _signed_currency(value: str) -> str:
+    amount = Decimal(value)
+    sign = "+" if amount >= 0 else "−"
+    rounded = abs(amount).quantize(Decimal("0.000001"))
+    return f"{sign}${rounded:.6f}"
 
 
 def _measurement_rows(report: ComparisonReport) -> list[dict[str, str]]:
@@ -791,9 +846,6 @@ def _measurement_rows(report: ComparisonReport) -> list[dict[str, str]]:
             "Mean Δ total cost (USD)": _value(summary.mean_total_cost_delta_usd),
             "Unknown charges": str(metrics.unknown_charge_count),
             "Unknown durations": str(metrics.unknown_duration_count),
-            "Enrichment calls / case": _mean(
-                item.metrics.enrichment_call_count for item in rows_by_arm[arm]
-            ),
             "Human queue / case (ms)": _mean(
                 item.metrics.human_queue_ms for item in rows_by_arm[arm]
             ),
