@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Generic, TypeVar
 
@@ -43,7 +44,7 @@ def record_provider_call(
     mode: RunMode,
     start_offset_ms: int,
 ) -> ProviderCallResult[Response]:
-    """Record one call and mark unavailable usage or duration as unknown."""
+    """Record provider usage and align live responses to the experiment timeline."""
     response = None
     failure_code = None
     exception_type = None
@@ -72,6 +73,11 @@ def record_provider_call(
             duration_ms = response.simulated_latency_ms
             if duration_ms == 0 and response.actual_latency_ms is not None:
                 duration_ms = response.actual_latency_ms
+            if mode is RunMode.LIVE:
+                response = replace(
+                    response,
+                    received_at=_logical_response_time(request.requested_at, duration_ms),
+                )
             duration_known = True
             cost, unknown_charge = charge(response)
             try:
@@ -116,3 +122,9 @@ def _matches_request(response, request) -> bool:
     if isinstance(request, ModelRequest):
         return response.provider == request.provider and response.model == request.model
     return True
+
+
+def _logical_response_time(requested_at: str, duration_ms: int) -> str:
+    """Map a live response onto the experiment timeline using its measured duration."""
+    requested_time = datetime.fromisoformat(requested_at.replace("Z", "+00:00"))
+    return (requested_time + timedelta(milliseconds=duration_ms)).isoformat()

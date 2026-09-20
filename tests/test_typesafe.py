@@ -1,5 +1,8 @@
 import unittest
+from dataclasses import replace
 
+from soc_demo.domain import RunMode
+from soc_demo.llm_decision import timestamp_at
 from soc_demo.models import HttpJsonResponse
 from soc_demo.typesafe import (
     ChoiceAnswer,
@@ -17,7 +20,6 @@ from soc_demo.typesafe import (
     TypeSafeProviderError,
     TypeSafeUsage,
 )
-from soc_demo.domain import RunMode
 from soc_demo.provider_calls import record_provider_call
 
 
@@ -191,6 +193,31 @@ class TypeSafeTest(unittest.TestCase):
         self.assertEqual(result.failure.exception_type, "TypeSafeProviderError")
         self.assertNotIn("private provider response", str(result.failure))
         self.assertNotIn("secret", str(result.failure))
+
+    def test_live_recording_maps_wall_clock_response_to_request_timeline(self) -> None:
+        request = make_request()
+        wall_clock_response = replace(
+            make_response(),
+            received_at="2040-01-01T00:00:00+00:00",
+            actual_latency_ms=17,
+        )
+        client = ScriptedTypeSafeClient({request.call_id: wall_clock_response})
+
+        result = record_provider_call(
+            request,
+            client.evaluate,
+            lambda response: (0, False),
+            lambda response: None,
+            RunMode.LIVE,
+            0,
+        )
+
+        self.assertEqual(
+            result.response.received_at,
+            timestamp_at(request.requested_at, 17),
+        )
+        self.assertEqual(result.response.actual_latency_ms, 17)
+        self.assertEqual(result.stage_span.duration_ms, 17)
 
     def test_scripted_client_returns_copies(self) -> None:
         response = make_response()

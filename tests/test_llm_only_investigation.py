@@ -11,6 +11,7 @@ from soc_demo.domain import (
     EnrichmentAccess,
     ExperimentArm,
     InitialContext,
+    RunMode,
 )
 from soc_demo.experiment import (
     DecisionResult,
@@ -131,6 +132,43 @@ class ToolThenDecisionClient:
 
 
 class LlmOnlyInvestigationTest(unittest.TestCase):
+    def test_live_wall_clock_responses_are_captured_on_the_run_timeline(self):
+        from soc_demo.llm_only_investigation import run_llm_only_investigation
+
+        class WallClockClient(ToolThenDecisionClient):
+            def generate(self, request):
+                response = super().generate(request)
+                return replace(
+                    response,
+                    received_at="2040-01-01T00:00:00+00:00",
+                    simulated_latency_ms=0,
+                    actual_latency_ms=response.simulated_latency_ms,
+                )
+
+        experiment_input = make_llm_input()
+        live_configuration = replace(
+            experiment_input.spec.configuration, mode=RunMode.LIVE,
+        )
+        live_spec = replace(experiment_input.spec, configuration=live_configuration)
+        experiment_input = replace(experiment_input, spec=live_spec)
+        configuration = investigation_config()
+
+        result = run_llm_only_investigation(
+            experiment_input, WallClockClient(), ScriptedAnalyst({}), configuration,
+        )
+
+        self.assertIsNone(result.failure)
+        self.assertEqual(result.investigation.turn_offsets_ms, (0, 90))
+        for request, response in zip(result.model_requests, result.model_responses):
+            self.assertEqual(
+                response.received_at,
+                timestamp_at(request.requested_at, response.actual_latency_ms),
+            )
+        snapshot = capture_run(
+            experiment_input, result, investigation_config=configuration,
+        )
+        self.assertEqual(snapshot.schema_version, 3)
+
     def test_model_gets_only_completed_mock_evidence_on_the_resumed_turn(self):
         from soc_demo.llm_only_investigation import run_llm_only_investigation
 
