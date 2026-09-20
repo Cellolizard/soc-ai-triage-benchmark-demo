@@ -11,8 +11,9 @@ from .errors import WorkflowError
 from .lookup_catalog import enrichment_step
 
 
-DEFAULT_ENRICHMENT_VERSION = "default-enrichment-v1"
+DEFAULT_ENRICHMENT_VERSION = "default-enrichment-v2"
 _ENTITY_LOOKUPS = {
+    EntityType.CLOUD_RESOURCE: "lookup_cloud_resource_context",
     EntityType.FILE_HASH: "lookup_file_reputation",
     EntityType.HOST: "lookup_host_context",
     EntityType.USER: "lookup_identity_context",
@@ -25,6 +26,7 @@ class DefaultEnrichmentPlanner:
     Planning uses normalized entities only, not alert classifications, entity
     labels, fixture availability, or expert judgments. Duplicate lookup targets
     share one step. Supplier, payment, and cloud-audit lookups are not defaults.
+    Google Cloud resource context is selected for cloud resource entities.
     """
 
     version = DEFAULT_ENRICHMENT_VERSION

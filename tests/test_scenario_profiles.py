@@ -22,6 +22,21 @@ class ScenarioProfileDispatchTest(unittest.TestCase):
         self.assertIs(profile.family, ScenarioFamily.PHISHING)
         self.assertEqual(profile.profile_id, "frontier-bank-phishing-mock")
 
+    def test_profiles_pin_the_default_enrichment_and_lookup_catalog(self) -> None:
+        from soc_demo.default_enrichment import DEFAULT_ENRICHMENT_VERSION
+        from soc_demo.lookup_catalog import LOOKUP_CATALOG_VERSION
+        from soc_demo.scenario_profiles import load_corpus_profile
+
+        for path in (PROFILE_PATH, ROOT / "profiles/frontier-bank/endpoint-malware-mock-v1.json"):
+            profile = load_corpus_profile(path)
+            for factory in profile.factories.values():
+                with self.subTest(profile=path.name, arm=factory.configuration.arm.value):
+                    settings = factory.configuration.settings
+                    self.assertEqual(
+                        settings["default_enrichment_version"], DEFAULT_ENRICHMENT_VERSION,
+                    )
+                    self.assertEqual(settings["lookup_catalog_version"], LOOKUP_CATALOG_VERSION)
+
     def test_legacy_profile_without_a_family_remains_phishing(self) -> None:
         from soc_demo.scenario_profiles import load_corpus_profile
 

@@ -10,7 +10,7 @@ from .errors import WorkflowError
 from .mcp import McpToolDefinition
 
 
-LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v1"
+LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +72,16 @@ _LOOKUPS = (
         "lookup_payment_context", "Frontier Treasury System", "payment_lookup",
         "Look up the status of a payment without modifying it.",
         "The payment ID to investigate.",
+    ),
+    _Lookup(
+        "lookup_cloud_resource_context", "Google Cloud", "resource_lookup",
+        "Look up context for an exact Google Cloud resource.",
+        "The canonical resource name to investigate.",
+    ),
+    _Lookup(
+        "lookup_cloud_instance_context", "Google Cloud", "instance_lookup",
+        "Look up current state for an exact Compute Engine instance.",
+        "The canonical Compute Engine instance resource name.",
     ),
     _Lookup(
         "lookup_cloud_activity", "Google Cloud", "audit_log_lookup",

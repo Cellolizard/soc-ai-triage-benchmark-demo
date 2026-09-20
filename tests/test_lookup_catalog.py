@@ -112,6 +112,13 @@ class LookupCatalogTest(unittest.TestCase):
         mailbox = enrichment_step("lookup_mailbox_profile", "user-1")
         message_scope = enrichment_step("lookup_message_containment_scope", "message-1")
         asset_record = enrichment_step("lookup_asset_record", "fb-wks-042")
+        cloud_resource = enrichment_step(
+            "lookup_cloud_resource_context", "projects/frontier-bank-prod"
+        )
+        cloud_instance = enrichment_step(
+            "lookup_cloud_instance_context",
+            "projects/frontier-bank-prod/zones/us-central1-a/instances/vm-1",
+        )
         self.assertEqual(first, repeated)
         self.assertNotEqual(first.step_id, second.step_id)
         self.assertNotEqual(domain.step_id, supplier.step_id)
@@ -124,6 +131,15 @@ class LookupCatalogTest(unittest.TestCase):
         self.assertEqual((asset_record.provider, asset_record.operation, asset_record.target), (
             "ServiceNow CMDB", "configuration_item_lookup", "fb-wks-042",
         ))
+        self.assertEqual((cloud_resource.provider, cloud_resource.operation,
+                          cloud_resource.target), (
+            "Google Cloud", "resource_lookup", "projects/frontier-bank-prod",
+        ))
+        self.assertEqual((cloud_instance.provider, cloud_instance.operation,
+                          cloud_instance.target), (
+            "Google Cloud", "instance_lookup",
+            "projects/frontier-bank-prod/zones/us-central1-a/instances/vm-1",
+        ))
         self.assertIn(
             ("Frontier Messaging Directory", "mailbox_profile_lookup"),
             {(tool.provider, tool.operation) for tool in mcp_tools()},
@@ -134,6 +150,14 @@ class LookupCatalogTest(unittest.TestCase):
         )
         self.assertIn(
             ("ServiceNow CMDB", "configuration_item_lookup"),
+            {(tool.provider, tool.operation) for tool in mcp_tools()},
+        )
+        self.assertIn(
+            ("Google Cloud", "resource_lookup"),
+            {(tool.provider, tool.operation) for tool in mcp_tools()},
+        )
+        self.assertIn(
+            ("Google Cloud", "instance_lookup"),
             {(tool.provider, tool.operation) for tool in mcp_tools()},
         )
         tools = mcp_tools()

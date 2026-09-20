@@ -51,8 +51,9 @@ class DefaultEnrichmentTest(unittest.TestCase):
             ("VirusTotal", "file_hash_lookup", "a" * 64),
             ("CrowdStrike", "host_lookup", "host-1"),
             ("Frontier Identity Directory", "user_lookup", "user-1"),
+            ("Google Cloud", "resource_lookup", "project-1"),
         })
-        self.assertEqual(len(steps), 8)
+        self.assertEqual(len(steps), 9)
         self.assertEqual(steps, planner.plan(replace(
             case, entities=tuple(replace(entity, labels=("untrusted-label",))
                                  for entity in reversed(case.entities)),

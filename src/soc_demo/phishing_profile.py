@@ -10,10 +10,12 @@ from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
 from .approval_profile import load_approval_simulation_plans
 from .corpus_configuration import CorpusRunFactory
 from .corpus_profile import CorpusExperimentProfile
+from .default_enrichment import DEFAULT_ENRICHMENT_VERSION
 from .domain import AnalystTier, ExperimentArm, ScenarioFamily
 from .decision_routing import DecisionExecutor, DecisionTaskRoute, TaskRoutingPlan
 from .errors import WorkflowError
 from .llm_decision import LlmCostModel
+from .lookup_catalog import LOOKUP_CATALOG_VERSION
 from .phishing_corpus import PhishingCorpusAssembly
 from .phishing_decision import phishing_decision_contract
 from .phishing_response import PHISHING_RESPONSE_PLANNER_VERSION
@@ -169,6 +171,8 @@ def load_phishing_experiment_profile(
         },
         "mock_script_version": scripts.version,
         "mock_provider_assumptions": calls,
+        "default_enrichment_version": DEFAULT_ENRICHMENT_VERSION,
+        "lookup_catalog_version": LOOKUP_CATALOG_VERSION,
         "payment_max_age_ms": _nonnegative_integer(
             document["payment_max_age_ms"], "payment_max_age_ms",
         ),
