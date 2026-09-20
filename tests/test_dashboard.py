@@ -201,7 +201,8 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("Run status", app.dataframe[0].value.columns)
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(len(comparison), len(ExperimentArm))
-        self.assertEqual(set(comparison["Paired cases"]), {"3"})
+        self.assertEqual(set(comparison["Paired scenarios"]), {"3"})
+        self.assertEqual(set(comparison["Complete timing pairs"]), {"3"})
         mean_costs = table_with(app, "Mean known cost / case (USD)")
         self.assertTrue(
             mean_costs["Mean known cost / case (USD)"].astype(str)
@@ -221,7 +222,7 @@ class DashboardTest(unittest.TestCase):
         from soc_demo.comparison import compare_runs
         from soc_demo.dashboard_overview import (
             _architecture_tradeoff_option, _elapsed_time_option, _make_pairs,
-            _quality_matrix_option, _tradeoff_option,
+            _measurement_rows, _quality_matrix_option, _tradeoff_option,
         )
 
         with SqliteRunStore(self.path, read_only=True) as store:
@@ -238,6 +239,21 @@ class DashboardTest(unittest.TestCase):
             quality = _quality_matrix_option(
                 store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
             )
+        partial_report = replace(
+            report,
+            summaries=tuple(
+                replace(summary, latency_pair_count=2, cost_pair_count=1)
+                if summary.arm is ExperimentArm.API_LLM else summary
+                for summary in report.summaries
+            ),
+        )
+        partial_row = next(
+            row for row in _measurement_rows(partial_report)
+            if row["Architecture"] == "API + LLM"
+        )
+        self.assertEqual(partial_row["Paired scenarios"], "3")
+        self.assertEqual(partial_row["Complete timing pairs"], "2")
+        self.assertEqual(partial_row["Complete cost pairs"], "1")
         self.assertEqual(tradeoff["xAxis"]["type"], "log")
         self.assertIn("Elapsed time", tradeoff["xAxis"]["name"])
         self.assertIn("Known cost", tradeoff["yAxis"]["name"])

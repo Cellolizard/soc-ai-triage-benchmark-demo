@@ -482,8 +482,8 @@ def _render_time_and_effort(report: ComparisonReport) -> None:
     with timing:
         st.subheader("Elapsed time by scenario")
         st.caption(
-            "Failed runs remain included. Zero and unknown durations cannot appear on the "
-            "log scale."
+            "End-to-end elapsed time includes queue wait and analyst handling. Failed runs "
+            "remain included; zero and unknown durations cannot appear on the log scale."
         )
         option = _elapsed_time_option(report)
         if option is not None:
@@ -726,6 +726,18 @@ def _chart_base():
 
 
 def _render_measurements(report: ComparisonReport) -> None:
+    st.dataframe(
+        _measurement_rows(report), hide_index=True, width="stretch", key="overview_metrics",
+    )
+    st.caption(
+        "Paired scenarios contain one saved run per selected architecture. Time deltas require "
+        "complete durations; total-cost deltas require complete charge records. Deltas are "
+        "run minus baseline. Known-cost deltas include recorded charges only; percentiles "
+        "describe this selected case mix."
+    )
+
+
+def _measurement_rows(report: ComparisonReport) -> list[dict[str, str]]:
     summaries = {item.arm: item for item in report.summaries}
     rows_by_arm: dict[ExperimentArm, list] = defaultdict(list)
     for item in report.comparisons:
@@ -735,7 +747,9 @@ def _render_measurements(report: ComparisonReport) -> None:
         metrics = summary.aggregate
         table.append({
             "Architecture": _ARM_LABELS[arm],
-            "Paired cases": str(summary.latency_pair_count),
+            "Paired scenarios": str(report.pair_count),
+            "Complete timing pairs": str(summary.latency_pair_count),
+            "Complete cost pairs": str(summary.cost_pair_count),
             "Mean time (ms)": _value(metrics.average_latency_ms),
             "P50 time (ms)": _value(metrics.p50_latency_ms),
             "P95 time (ms)": _value(metrics.p95_latency_ms),
@@ -743,7 +757,6 @@ def _render_measurements(report: ComparisonReport) -> None:
             "Mean known cost / case (USD)": _currency(metrics.average_known_cost_usd),
             "Mean Δ known cost (USD)": _currency(summary.mean_known_cost_delta_usd),
             "Mean Δ total cost (USD)": _value(summary.mean_total_cost_delta_usd),
-            "Cost pairs": str(summary.cost_pair_count),
             "Unknown charges": str(metrics.unknown_charge_count),
             "Unknown durations": str(metrics.unknown_duration_count),
             "Enrichment calls / case": _mean(
@@ -759,11 +772,7 @@ def _render_measurements(report: ComparisonReport) -> None:
                 metrics.action_success_count, metrics.action_dispatch_count,
             ),
         })
-    st.dataframe(table, hide_index=True, width="stretch", key="overview_metrics")
-    st.caption(
-        "Time deltas are paired run minus baseline. Cost deltas use known charges only; total-cost "
-        "deltas exclude pairs with unknown charges. Percentiles describe this selected case mix."
-    )
+    return table
 
 
 def _render_scenario_differences(report: ComparisonReport) -> None:
