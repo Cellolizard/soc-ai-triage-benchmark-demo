@@ -75,6 +75,7 @@ class ExperimentStorageTest(unittest.TestCase):
             store.save_experiment_runs(self.manifest, snapshots, evaluations)
 
             stored_manifest = store.get_experiment_manifest(self.manifest.experiment_id)
+            listed_manifests = store.list_experiment_manifests()
             memberships = store.list_experiment_memberships(
                 self.manifest.experiment_id,
                 trial_index=self.manifest.trial_index,
@@ -84,10 +85,26 @@ class ExperimentStorageTest(unittest.TestCase):
 
         self.assertEqual(stored_manifest.manifest_json, self.manifest.manifest_json)
         self.assertEqual(stored_manifest.manifest_hash, self.manifest.manifest_hash)
+        self.assertEqual(listed_manifests, (stored_manifest,))
         self.assertEqual(len(memberships), 1)
         self.assertEqual(memberships[0].scenario_id, scenario_id)
         self.assertIs(memberships[0].arm, ExperimentArm.API_ONLY)
         self.assertEqual(memberships[0].run_id, snapshots[0].summary.run_id)
+
+    def test_registered_manifest_is_listed_before_any_run_is_saved(self):
+        with SqliteRunStore(self.database_path) as store:
+            store.register_experiment(self.manifest)
+
+            manifests = store.list_experiment_manifests()
+            memberships = store.list_experiment_memberships(
+                self.manifest.experiment_id,
+                trial_index=self.manifest.trial_index,
+            )
+
+        self.assertEqual(len(manifests), 1)
+        self.assertEqual(manifests[0].experiment_id, self.manifest.experiment_id)
+        self.assertEqual(manifests[0].trial_index, self.manifest.trial_index)
+        self.assertEqual(memberships, ())
 
     def test_experiment_id_rejects_a_different_manifest(self):
         document = json.loads(self.manifest.manifest_json)

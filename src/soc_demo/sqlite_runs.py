@@ -312,6 +312,10 @@ class SqliteRunStore:
         """Return a verified stored manifest without loading its source files."""
         return self._experiment_store.get_manifest(experiment_id)
 
+    def list_experiment_manifests(self) -> tuple[StoredExperimentManifest, ...]:
+        """List verified manifests without loading their source files."""
+        return self._experiment_store.list_manifests()
+
     def list_experiment_memberships(
         self, experiment_id: str, *, trial_index: int,
     ) -> tuple[ExperimentRunMembership, ...]:

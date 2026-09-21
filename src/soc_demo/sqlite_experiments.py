@@ -112,6 +112,32 @@ class SqliteExperimentStore:
         except RunFormatError:
             raise RunStoreError("Stored experiment manifest is invalid") from None
 
+    def list_manifests(self) -> tuple[StoredExperimentManifest, ...]:
+        """List verified manifests in stable experiment and trial order."""
+        connection = self._run_store._require_connection()
+        if self._run_store._schema_version < 3:
+            return ()
+        try:
+            rows = connection.execute(
+                "SELECT experiment_id, trial_index, manifest_json, manifest_hash "
+                "FROM experiment_manifests "
+                "ORDER BY experiment_id, trial_index"
+            ).fetchall()
+        except (sqlite3.Error, UnicodeError):
+            raise RunStoreError("Could not list experiment manifests") from None
+        try:
+            return tuple(
+                StoredExperimentManifest(
+                    experiment_id=row["experiment_id"],
+                    trial_index=row["trial_index"],
+                    manifest_json=row["manifest_json"],
+                    manifest_hash=row["manifest_hash"],
+                )
+                for row in rows
+            )
+        except RunFormatError:
+            raise RunStoreError("Stored experiment manifest is invalid") from None
+
     def list_memberships(
         self, experiment_id: str, *, trial_index: int,
     ) -> tuple[ExperimentRunMembership, ...]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 from decimal import Decimal
 from statistics import fmean
@@ -12,7 +13,7 @@ from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
 from .domain import ExperimentArm, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
-from .run_records import RunStore, RunSummary
+from .run_records import RunStore, RunStoreError, RunSummary, StoredExperimentManifest
 
 
 _ARM_LABELS = {
@@ -64,32 +65,49 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         identity = _corpus_identity(row)
         if identity is not None:
             groups[identity].append(row)
-    if not groups:
+    stored_manifests = store.list_experiment_manifests()
+    sources = {}
+    manifest_by_source = {}
+    for manifest in sorted(
+        stored_manifests,
+        key=lambda item: (item.experiment_id, item.trial_index),
+        reverse=True,
+    ):
+        label = f"Experiment · {manifest.experiment_id} · trial {manifest.trial_index}"
+        sources[label] = ("experiment", (manifest.experiment_id, manifest.trial_index))
+        manifest_by_source[(manifest.experiment_id, manifest.trial_index)] = manifest
+    for identity in sorted(groups, reverse=True):
+        label = f"Run group · {identity[0]} · trial {identity[1]}"
+        sources[label] = ("group", identity)
+    if not sources:
         st.info(
-            "No corpus run groups are available. Select a corpus run with a group and trial."
+            "No saved comparison sets are available. Run or register a corpus experiment first."
         )
         return
 
-    group_labels = {
-        f"{group} · trial {trial}": (group, trial)
-        for group, trial in sorted(groups, reverse=True)
-    }
     with st.sidebar.expander("Comparison", expanded=True):
-        selected_label = st.selectbox(
-            "Experiment group", tuple(group_labels), key="overview_group",
+        selected_source = st.selectbox(
+            "Comparison set", tuple(sources), key="overview_group",
         )
-        identity = group_labels[selected_label]
-        group_rows = tuple(groups[identity])
-        available_arms = tuple(
-            arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
-        )
-        context = (identity, available_arms)
+        source_kind, identity = sources[selected_source]
+        if source_kind == "experiment":
+            group_rows, scenario_ids, available_arms, default_baseline, setting_overrides = (
+                _experiment_source(store, manifest_by_source[identity])
+            )
+        else:
+            group_rows = tuple(groups[identity])
+            scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
+            available_arms = tuple(
+                arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
+            )
+            default_baseline = available_arms[0] if available_arms else None
+            setting_overrides = ()
+        context = (source_kind, identity, available_arms, scenario_ids)
         if st.session_state.get("overview_context") != context:
             for key in ("overview_arms", "overview_scenarios", "overview_baseline"):
                 st.session_state.pop(key, None)
             st.session_state["overview_context"] = context
 
-        scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
         selected_arm_count = len(st.session_state.get("overview_arms", available_arms))
         selected_scenario_count = len(
             st.session_state.get("overview_scenarios", scenario_ids)
@@ -111,7 +129,10 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 format_func=_short_scenario_label, key="overview_scenarios",
             ))
         if st.session_state.get("overview_baseline") not in selected_arms:
-            st.session_state["overview_baseline"] = selected_arms[0] if selected_arms else None
+            st.session_state["overview_baseline"] = (
+                default_baseline if default_baseline in selected_arms
+                else selected_arms[0] if selected_arms else None
+            )
         baseline = None
         if selected_arms:
             baseline = st.selectbox(
@@ -140,14 +161,20 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         )
         if pairs:
             try:
-                report = compare_runs(store, pairs, baseline_arm=baseline)
+                report = compare_runs(
+                    store,
+                    pairs,
+                    baseline_arm=baseline,
+                    profile_setting_overrides=setting_overrides,
+                )
             except ComparisonError as error:
                 st.error("The selected runs do not share compatible controls.")
                 st.code(str(error), language=None)
                 return
 
     paired_count = report.pair_count if report else 0
-    missing_arms = tuple(arm for arm in ExperimentArm if arm not in recorded_arms)
+    coverage_arms = available_arms if source_kind == "experiment" else tuple(ExperimentArm)
+    missing_arms = tuple(arm for arm in coverage_arms if arm not in recorded_arms)
     label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
         store, group_rows, selected_scenarios,
     )
@@ -161,7 +188,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         f"{len(selected_scenarios)} {'case' if len(selected_scenarios) == 1 else 'cases'} · "
         f"{paired_count} comparison {'pair' if paired_count == 1 else 'pairs'} · "
         f"{len(selected_arms)} architectures selected · "
-        f"{len(recorded_arms)}/{len(ExperimentArm)} architectures recorded · "
+        f"{len(recorded_arms)}/{len(coverage_arms)} architectures recorded · "
         f"{failed_count} failed runs · authored labels {coverage_text}"
         + (" (" + str(possible_labels - labeled_total) + " missing)"
            if possible_labels and labeled_total < possible_labels else "")
@@ -172,6 +199,9 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
 
     if not selected_run_rows:
         st.info("No saved runs match the selected architectures and scenarios.")
+        if incomplete:
+            with st.expander("Scenarios excluded from paired comparisons"):
+                st.dataframe(incomplete, hide_index=True, width="stretch")
         return
     if len(selected_arms) < 2:
         st.info("Select at least two recorded architectures to view paired comparisons.")
@@ -252,6 +282,33 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             _render_evaluation_details(store, report)
         with st.expander("Comparison controls and provenance"):
             st.json(to_dict(report), expanded=False)
+
+
+def _experiment_source(store, manifest: StoredExperimentManifest):
+    """Load the declared scope and saved summaries for one experiment trial."""
+    try:
+        document = json.loads(manifest.manifest_json)
+        scenario_ids = tuple(sorted(
+            scenario_id
+            for profile in document["profiles"]
+            for scenario_id in profile["scenario_ids"]
+        ))
+        arms = tuple(ExperimentArm(value) for value in document["arms"])
+        baseline = ExperimentArm(document["baseline_arm"])
+        setting_overrides = tuple(document["profile_setting_overrides"])
+    except (KeyError, TypeError, ValueError):
+        raise RunStoreError("Stored experiment manifest is invalid") from None
+    memberships = store.list_experiment_memberships(
+        manifest.experiment_id,
+        trial_index=manifest.trial_index,
+    )
+    summaries = []
+    for membership in memberships:
+        snapshot = store.get(membership.run_id)
+        if snapshot is None:
+            raise RunStoreError("Experiment membership references a missing run")
+        summaries.append(snapshot.summary)
+    return tuple(summaries), scenario_ids, arms, baseline, setting_overrides
 
 
 def _label_coverage(store, group_rows, scenario_ids):
@@ -1435,8 +1492,15 @@ def _corpus_identity(row: RunSummary) -> tuple[str, str] | None:
 
 
 def _short_scenario_label(scenario_id):
-    prefix = "frontier-phishing-"
-    return scenario_id.removeprefix(prefix) if scenario_id.startswith(prefix) else scenario_id
+    prefixes = (
+        ("frontier-endpoint-malware-", "Endpoint"),
+        ("frontier-cloud-workload-", "Cloud"),
+        ("frontier-phishing-", "Phishing"),
+    )
+    for prefix, family in prefixes:
+        if scenario_id.startswith(prefix):
+            return f"{family} · {scenario_id.removeprefix(prefix)}"
+    return scenario_id
 
 
 def _case_axis_labels(scenario_ids):

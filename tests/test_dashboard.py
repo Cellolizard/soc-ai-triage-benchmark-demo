@@ -16,8 +16,10 @@ from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
 from soc_demo.demo import DEMO_VERSION, run_demo
 from soc_demo.domain import ExperimentArm
+from soc_demo.experiment_manifest import load_experiment_manifest
 from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
 from soc_demo.run_capture import capture_run
+from soc_demo.scenario_profiles import load_corpus_profile
 from soc_demo.sqlite_runs import SqliteRunStore
 from test_api_typesafe_investigation import run_investigation as run_typesafe_investigation
 from test_sqlite_runs import make_evaluation, make_snapshot
@@ -298,6 +300,7 @@ class DashboardTest(unittest.TestCase):
             "soc_demo.experiment.ExperimentRunner.run",
             "soc_demo.http_transport.UrllibJsonTransport.post",
             "soc_demo.sqlite_runs.SqliteRunStore.save_many",
+            "soc_demo.sqlite_runs.SqliteRunStore.save_experiment_runs",
         ):
             guard = patch(target, side_effect=AssertionError("The viewer must not execute or save"))
             guard.start()
@@ -528,6 +531,61 @@ class DashboardTest(unittest.TestCase):
             "Action success / dispatch",
         ]
         self.assertEqual(set(cloud_actions), {"1 / 1"})
+        self.assertFalse(app.exception)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_saved_manifest_drives_cross_profile_comparison_and_shows_unrun_cases(self):
+        manifest = load_experiment_manifest(
+            ROOT / "experiments/frontier-bank/cross-family-mock-v1.json",
+        )
+        scenario_ids = (
+            "frontier-phishing-credential-001",
+            "frontier-endpoint-malware-workstation-001",
+        )
+        with SqliteRunStore(self.path) as store:
+            for scenario_id in scenario_ids:
+                pinned_profile = next(
+                    profile for profile in manifest.profiles
+                    if scenario_id in profile.scenario_ids
+                )
+                profile = load_corpus_profile(pinned_profile.path)
+                runs = profile.run(
+                    scenario_ids=(scenario_id,),
+                    arms=manifest.arms,
+                    mode=manifest.mode,
+                    run_group=manifest.run_group,
+                )
+                snapshots = tuple(
+                    capture_run(
+                        run.experiment_input,
+                        run.triage_result,
+                        run.action_result,
+                        investigation_config=run.investigation_config,
+                    )
+                    for run in runs
+                )
+                store.save_experiment_runs(manifest, snapshots)
+
+        before = self.path.read_bytes()
+        app = self.app()
+        source_label = next(
+            option for option in app.selectbox(key="overview_group").options
+            if option.startswith(f"Experiment · {manifest.experiment_id} · trial 0")
+        )
+        app.selectbox(key="overview_group").set_value(source_label).run()
+
+        self.assertFalse(app.error)
+        comparison = table_with(app, "Mean Δ time (ms)")
+        self.assertEqual(set(comparison["Paired scenarios"]), {"2"})
+        excluded = next(
+            item.value for item in app.dataframe
+            if "Missing or duplicate architectures" in item.value.columns
+        )
+        cloud_case = excluded.loc[
+            excluded["Scenario"] == "frontier-cloud-workload-gce-compromise-001"
+        ]
+        self.assertEqual(len(cloud_case), 1)
+        self.assertIn("LLM-only", cloud_case.iloc[0]["Missing or duplicate architectures"])
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 

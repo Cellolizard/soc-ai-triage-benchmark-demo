@@ -246,6 +246,9 @@ class RunStore(Protocol):
     ) -> StoredExperimentManifest | None:
         """Return a verified stored manifest, or None when it is not registered."""
 
+    def list_experiment_manifests(self) -> tuple[StoredExperimentManifest, ...]:
+        """List verified experiment manifests by experiment ID and trial."""
+
     def list_experiment_memberships(
         self, experiment_id: str, *, trial_index: int,
     ) -> tuple[ExperimentRunMembership, ...]:
