@@ -38,6 +38,15 @@ _FAMILY_LABELS = {
     ScenarioFamily.DLP_EXFILTRATION: "DLP / exfiltration",
     "other": "Other",
 }
+_FAMILY_CHART_METRICS = {
+    "elapsed_time": ("Elapsed time", "Mean elapsed (seconds)"),
+    "analyst_effort": ("Analyst effort", "Analyst handling per case (minutes)"),
+    "known_cost": ("Known cost", "Known cost subtotal per case (USD)"),
+    "judgment_accuracy": ("Judgment accuracy", "Judgment accuracy (%)"),
+    "required_action_coverage": (
+        "Required-action coverage", "Required-action proposals covered (%)",
+    ),
+}
 _ARM_COLORS = {
     ExperimentArm.API_ONLY: "#7AB6AD",
     ExperimentArm.LLM_ONLY: "#B3A0D1",
@@ -489,11 +498,28 @@ def _render_family_comparison(store, report, family_reports, family_count):
             ),
         })
 
+    st.markdown("**Metric by family**")
+    measure = st.selectbox(
+        "Measure",
+        tuple(_FAMILY_CHART_METRICS),
+        format_func=lambda item: _FAMILY_CHART_METRICS[item][0],
+        key="overview_family_metric",
+    )
+    option = _family_metric_option(family_reports, measure, quality_by_family)
+    st.echarts_chart(
+        option, width="stretch",
+        height=max(320, min(480, 220 + 48 * len(family_reports))),
+        key="overview_family_metric_chart",
+    )
+    st.caption(
+        "Bars compare the selected measure across complete family pairs. The table shows "
+        "coverage and denominators. Known cost excludes unknown charges."
+    )
     st.caption(
         "The charts above summarize selected complete pairs. This table gives each "
         "represented family equal weight; every metric shows how many selected families "
-        "had usable data. "
-        "Known cost is a subtotal when charges are unknown; priced cases have complete totals."
+        "had usable data. Known cost is a subtotal when charges are unknown; priced cases "
+        "have complete totals."
     )
     st.markdown("**Results by family**")
     st.dataframe(family_rows, hide_index=True, width="stretch", key="overview_family_results")
@@ -515,6 +541,106 @@ def _quality_points(store, report):
                 "value": point["value"],
             }
     return points
+
+
+def _family_metric_option(family_reports, measure, quality_by_family):
+    metric_label, unit_label = _FAMILY_CHART_METRICS[measure]
+    family_labels = [
+        _FAMILY_LABELS.get(family, "Other") for family, _ in family_reports
+    ]
+    arms = tuple(summary.arm for summary in family_reports[0][1].summaries)
+    series = []
+    for arm in arms:
+        data = []
+        for family, family_report in family_reports:
+            summary_by_arm = {
+                item.arm: item for item in family_report.summaries
+            }
+            summary = summary_by_arm.get(arm)
+            comparisons = tuple(
+                item for item in family_report.comparisons if item.arm is arm
+            )
+            value = None
+            if measure == "elapsed_time":
+                aggregate = summary.aggregate if summary is not None else None
+                elapsed = aggregate.average_latency_ms if aggregate is not None else None
+                value = None if elapsed is None else round(elapsed / 1000, 2)
+                timed = aggregate.latency_sample_count if aggregate is not None else 0
+                detail = f"{timed}/{family_report.pair_count} timed"
+            elif measure == "analyst_effort":
+                effort = [item.metrics.human_handling_ms for item in comparisons]
+                value = round(fmean(effort) / 60_000, 2) if effort else None
+                detail = f"{len(effort)}/{family_report.pair_count} measured"
+            elif measure == "known_cost":
+                aggregate = summary.aggregate if summary is not None else None
+                cost = aggregate.average_known_cost_usd if aggregate is not None else None
+                value = None if cost is None else float(Decimal(cost))
+                priced = sum(
+                    item.metrics.cost.unknown_charge_count == 0 for item in comparisons
+                )
+                unpriced = sum(
+                    item.metrics.cost.unknown_charge_count for item in comparisons
+                )
+                detail = (
+                    f"{priced}/{family_report.pair_count} priced · "
+                    f"{unpriced} unpriced charges"
+                )
+            else:
+                point = quality_by_family[family].get(arm, {}).get(measure)
+                score = point.get("value") if point is not None else None
+                value = None if score is None else round(score * 100, 1)
+                detail = point["label"] if point is not None else "Unavailable"
+            data.append({"name": detail, "value": value})
+        series.append({
+            "name": _ARM_LABELS[arm],
+            "type": "bar",
+            "data": data,
+            "barMaxWidth": 30,
+            "itemStyle": {"color": _ARM_COLORS[arm]},
+            "emphasis": {"focus": "series"},
+        })
+
+    axis = {
+        "type": "value",
+        "name": unit_label,
+        "min": 0,
+        "axisLabel": {"color": _CHART_MUTED},
+        "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+    }
+    if measure in ("judgment_accuracy", "required_action_coverage"):
+        axis["max"] = 100
+    return {
+        **_chart_base(),
+        "aria": {
+            "enabled": True,
+            "description": (
+                f"Grouped bars compare {metric_label.lower()} across selected "
+                "incident families and response architectures. Missing observations "
+                "remain blank."
+            ),
+        },
+        "tooltip": {
+            "trigger": "axis",
+            "axisPointer": {"type": "shadow"},
+        },
+        "legend": {
+            "type": "scroll", "bottom": 0,
+            "textStyle": {"color": _CHART_MUTED},
+        },
+        "grid": {
+            "left": 72, "right": 24, "top": 22, "bottom": 66,
+            "containLabel": True,
+        },
+        "xAxis": {
+            "type": "category",
+            "data": family_labels,
+            "axisLabel": {"color": _CHART_TEXT, "interval": 0},
+            "axisLine": {"lineStyle": {"color": _CHART_GRID}},
+        },
+        "yAxis": axis,
+        "series": series,
+    }
 
 
 def _macro_mean(values, family_count, suffix):

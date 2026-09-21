@@ -210,6 +210,112 @@ class DashboardCommandTest(unittest.TestCase):
             ),
         )
 
+    def test_family_metric_chart_shows_family_values_units_and_coverage_gaps(self):
+        from soc_demo.dashboard_overview import _family_metric_option
+
+        arms = (ExperimentArm.API_ONLY, ExperimentArm.API_LLM)
+
+        def family_report(elapsed_by_arm, cost_by_arm, effort_by_arm, unpriced_by_arm):
+            summaries = []
+            comparisons = []
+            for arm in arms:
+                elapsed, elapsed_samples = elapsed_by_arm[arm]
+                summaries.append(SimpleNamespace(
+                    arm=arm,
+                    aggregate=SimpleNamespace(
+                        average_latency_ms=elapsed,
+                        latency_sample_count=elapsed_samples,
+                        average_known_cost_usd=cost_by_arm[arm],
+                    ),
+                ))
+                comparisons.append(SimpleNamespace(
+                    arm=arm,
+                    metrics=SimpleNamespace(
+                        human_handling_ms=effort_by_arm[arm],
+                        cost=SimpleNamespace(
+                            unknown_charge_count=unpriced_by_arm[arm],
+                        ),
+                    ),
+                ))
+            return SimpleNamespace(
+                summaries=tuple(summaries), comparisons=tuple(comparisons), pair_count=1,
+            )
+
+        phishing = family_report(
+            {arms[0]: (1200, 1), arms[1]: (1500, 1)},
+            {arms[0]: "0.50", arms[1]: "0.60"},
+            {arms[0]: 120000, arms[1]: 180000},
+            {arms[0]: 2, arms[1]: 0},
+        )
+        endpoint = family_report(
+            {arms[0]: (None, 0), arms[1]: (2100, 1)},
+            {arms[0]: "0.15", arms[1]: "0.20"},
+            {arms[0]: 180000, arms[1]: 240000},
+            {arms[0]: 0, arms[1]: 1},
+        )
+        quality = {
+            ScenarioFamily.PHISHING: {
+                arms[0]: {
+                    "judgment_accuracy": {"value": 0.75, "label": "75% · 3/4"},
+                },
+                arms[1]: {
+                    "judgment_accuracy": {"value": 1.0, "label": "100% · 4/4"},
+                },
+            },
+            ScenarioFamily.ENDPOINT_MALWARE: {
+                arms[0]: {
+                    "judgment_accuracy": {"value": None, "label": "Unscored · 0/1"},
+                },
+                arms[1]: {
+                    "judgment_accuracy": {"value": 0.5, "label": "50% · 1/2"},
+                },
+            },
+        }
+        reports = (
+            (ScenarioFamily.PHISHING, phishing),
+            (ScenarioFamily.ENDPOINT_MALWARE, endpoint),
+        )
+
+        quality_option = _family_metric_option(
+            reports, "judgment_accuracy", quality,
+        )
+        quality_series = {item["name"]: item for item in quality_option["series"]}
+        self.assertEqual(
+            quality_option["xAxis"]["data"], ["Phishing", "Endpoint malware"],
+        )
+        self.assertEqual(quality_option["yAxis"]["max"], 100)
+        self.assertEqual(
+            quality_series["API-only"]["data"],
+            [
+                {"name": "75% · 3/4", "value": 75.0},
+                {"name": "Unscored · 0/1", "value": None},
+            ],
+        )
+
+        elapsed_option = _family_metric_option(reports, "elapsed_time", quality)
+        elapsed_series = {item["name"]: item for item in elapsed_option["series"]}
+        self.assertEqual(elapsed_option["yAxis"]["name"], "Mean elapsed (seconds)")
+        self.assertEqual(
+            [item["value"] for item in elapsed_series["API-only"]["data"]],
+            [1.2, None],
+        )
+
+        effort_option = _family_metric_option(reports, "analyst_effort", quality)
+        effort_series = {item["name"]: item for item in effort_option["series"]}
+        self.assertEqual(
+            [item["value"] for item in effort_series["API-only"]["data"]], [2.0, 3.0],
+        )
+
+        cost_option = _family_metric_option(reports, "known_cost", quality)
+        cost_series = {item["name"]: item for item in cost_option["series"]}
+        self.assertEqual(
+            cost_option["yAxis"]["name"], "Known cost subtotal per case (USD)",
+        )
+        self.assertEqual(
+            cost_series["API-only"]["data"][0],
+            {"name": "0/1 priced · 2 unpriced charges", "value": 0.5},
+        )
+
     def test_cost_coverage_counts_only_runs_without_unknown_charges(self):
         from soc_demo.dashboard_overview import _priced_case_coverage
 
@@ -591,6 +697,8 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertEqual(len(family_rows), 2 * len(ExperimentArm))
         self.assertEqual(set(family_rows["Paired cases"]), {1})
+        family_metric = app.selectbox(key="overview_family_metric")
+        self.assertEqual(family_metric.value, "elapsed_time")
         family_caption = " ".join(item.value for item in app.caption)
         self.assertIn("each represented family equal weight", family_caption)
         self.assertNotIn("weight each complete case equally", family_caption)
@@ -649,6 +757,7 @@ class DashboardTest(unittest.TestCase):
         app.multiselect(key="overview_families").set_value([
             ScenarioFamily.ENDPOINT_MALWARE,
         ]).run()
+        app.selectbox(key="overview_family_metric").set_value("judgment_accuracy").run()
         filtered = table_with(app, "Family")
         self.assertEqual(set(filtered["Family"]), {"Endpoint malware"})
         filtered_macro = table_with(app, "Equal-family mean elapsed (s)")
