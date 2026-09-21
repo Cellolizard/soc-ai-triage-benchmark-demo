@@ -28,13 +28,14 @@ class ExperimentCliTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "experiment.sqlite3"
+            relative_database = os.path.relpath(database, Path.cwd())
             reports = []
             for arm in manifest.arms:
                 output = io.StringIO()
                 arguments = [
                     "experiment",
                     "--manifest", str(MANIFEST_PATH),
-                    "--database", str(database),
+                    "--database", relative_database,
                     "--arm", arm.value,
                 ]
                 for scenario_id in selected_scenarios:
@@ -51,6 +52,7 @@ class ExperimentCliTest(unittest.TestCase):
                 )
 
         self.assertEqual(report["experiment_id"], manifest.experiment_id)
+        self.assertEqual(report["database"], str(Path(relative_database).absolute()))
         self.assertEqual(report["run_count"], len(selected_scenarios))
         self.assertEqual(
             report["experiment_run_count"],

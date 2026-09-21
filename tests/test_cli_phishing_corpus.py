@@ -200,6 +200,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
     def test_command_saves_all_arms_and_pairs_the_selected_case(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "runs.sqlite3"
+            relative_database = Path(os.path.relpath(database, Path.cwd()))
             output = io.StringIO()
 
             with patch("soc_demo.cli.create_live_provider_clients") as create_clients:
@@ -207,7 +208,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
                     result = main([
                         "phishing-corpus",
                         "--profile", str(PROFILE_PATH),
-                        "--database", str(database),
+                        "--database", str(relative_database),
                         "--scenario", "frontier-phishing-malware-001",
                     ])
             create_clients.assert_not_called()
@@ -215,6 +216,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
             report = json.loads(output.getvalue())
             self.assertEqual(result, 0)
             self.assertTrue(report["saved"])
+            self.assertEqual(report["database"], str(relative_database.absolute()))
             self.assertEqual(report["run_count"], len(ExperimentArm))
             self.assertEqual(report["trial_index"], 0)
             self.assertEqual(report["comparison"]["pair_count"], 1)

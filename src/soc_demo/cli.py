@@ -88,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        investigation_config=investigation)
                 with SqliteRunStore(args.database) as store:
                     store.save(snapshot)
-                report.update(saved=True, database=str(args.database),
+                report.update(saved=True, database=str(args.database.absolute()),
                               snapshot_hash=snapshot.content_hash)
             exit_code = int(run.triage_result.failure is not None)
         elif args.command in {"corpus", "phishing-corpus"}:
@@ -216,7 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "scenario_count": len({run.entry.scenario.scenario_id for run in runs}),
                 "run_count": len(snapshots),
                 "saved": True,
-                "database": str(args.database),
+                "database": str(args.database.absolute()),
                 "snapshot_hashes": {
                     snapshot.summary.run_id: snapshot.content_hash for snapshot in snapshots
                 },
@@ -400,7 +400,7 @@ def _run_experiment_command(
         "run_count": len(result.snapshots),
         "experiment_run_count": sum(len(case.runs) for case in comparison.cases),
         "saved": True,
-        "database": str(args.database),
+        "database": str(args.database.absolute()),
         "snapshot_hashes": {
             snapshot.summary.run_id: snapshot.content_hash for snapshot in result.snapshots
         },
