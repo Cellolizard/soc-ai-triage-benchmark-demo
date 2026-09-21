@@ -59,10 +59,13 @@ source .venv/bin/activate
 python -m pip install -e '.[dashboard]'
 soc-demo demo --database data/demo.sqlite3
 soc-demo dashboard --database data/demo.sqlite3
+soc-demo experiment --database data/cross-family.sqlite3
 ```
 
-Use `soc-demo --help` and `soc-demo corpus --help` for experiment options. The
-dashboard reads saved runs; it does not execute experiments or provider calls.
+The default experiment manifest selects a mock-mode multi-profile cohort; the
+command reports paired and incomplete cases. Use `soc-demo --help`,
+`soc-demo corpus --help`, and `soc-demo experiment --help` for command options.
+The dashboard reads saved runs; it does not execute experiments or provider calls.
 
 Mock mode is the default. Live model requests require explicit confirmation and a
 request limit. Enrichment and MCP calls remain mocked. See [.env.example](.env.example)

@@ -21,6 +21,8 @@ from .comparison_records import ComparisonPair
 from .demo import DEMO_VERSION, run_demo
 from .domain import ExperimentArm, RunMode, SchemaError, to_dict
 from .evaluation_reporting import evaluate_corpus_runs, summarize_corpus_evaluations
+from .experiment_execution import execute_experiment_profiles
+from .experiment_manifest import load_experiment_manifest
 from .failure_messages import failure_message
 from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
@@ -61,6 +63,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "phishing-corpus", help="Run a phishing profile through the five experiment arms",
     )
     _add_corpus_arguments(phishing_corpus)
+    experiment = commands.add_parser(
+        "experiment", help="Run a pinned experiment across multiple scenario profiles",
+    )
+    _add_experiment_arguments(experiment)
     dashboard = commands.add_parser("dashboard", help="Inspect saved runs without executing them")
     dashboard.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     dashboard.add_argument("--port", type=int, default=8501)
@@ -70,7 +76,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--port must be between 1 and 65535")
         return _launch_dashboard(args.database, args.port)
     try:
-        if args.command == "bec-replay":
+        if args.command == "experiment":
+            report, exit_code = _run_experiment_command(args, parser)
+        elif args.command == "bec-replay":
             investigation = bec_investigation()
             run = run_bec_replay(args.corpus, args.sop, run_group=args.run_group,
                                  investigation=investigation)
@@ -263,6 +271,173 @@ def main(argv: Sequence[str] | None = None) -> int:
     return exit_code
 
 
+def _run_experiment_command(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+) -> tuple[dict[str, object], int]:
+    """Validate live-call limits, execute a manifest, and format its report.
+
+    Args:
+        args: Parsed arguments for the experiment command.
+        parser: Main parser used to report invalid command selections.
+
+    Returns:
+        A JSON-compatible report and the command exit code.
+    """
+    manifest = load_experiment_manifest(args.manifest)
+    declared_scenarios = tuple(
+        scenario_id
+        for profile in manifest.profiles
+        for scenario_id in profile.scenario_ids
+    )
+    if args.scenario_ids:
+        if len(set(args.scenario_ids)) != len(args.scenario_ids):
+            parser.error("--scenario values must be unique")
+        unknown_scenarios = set(args.scenario_ids) - set(declared_scenarios)
+        if unknown_scenarios:
+            parser.error(
+                "scenario is not selected in the manifest: "
+                + ", ".join(sorted(unknown_scenarios))
+            )
+        scenario_ids = tuple(
+            scenario_id for scenario_id in declared_scenarios
+            if scenario_id in set(args.scenario_ids)
+        )
+    else:
+        scenario_ids = declared_scenarios
+
+    requested_arms = (
+        tuple(ExperimentArm(value) for value in args.arm)
+        if args.arm else manifest.arms
+    )
+    if len(set(requested_arms)) != len(requested_arms):
+        parser.error("--arm values must be unique")
+    unselected_arms = set(requested_arms) - set(manifest.arms)
+    if unselected_arms:
+        parser.error(
+            "arm is not selected in the manifest: "
+            + ", ".join(sorted(arm.value for arm in unselected_arms))
+        )
+    selected_arms = tuple(arm for arm in manifest.arms if arm in set(requested_arms))
+
+    live_clients = None
+    if manifest.mode is RunMode.LIVE:
+        if not args.confirm_live_provider_calls:
+            parser.error("live manifests require --confirm-live-provider-calls")
+        if not args.scenario_ids:
+            parser.error("live manifests require at least one --scenario")
+        if not args.arm:
+            parser.error("live manifests require at least one --arm")
+        if args.max_provider_calls is None or args.max_provider_calls < 0:
+            parser.error("live manifests require a non-negative --max-provider-calls")
+
+        expected_calls = 0
+        for profile_entry in manifest.profiles:
+            profile_scenarios = tuple(
+                scenario_id for scenario_id in profile_entry.scenario_ids
+                if scenario_id in set(scenario_ids)
+            )
+            if profile_scenarios:
+                profile = load_corpus_profile(profile_entry.path)
+                expected_calls += maximum_provider_calls(
+                    selected_arms,
+                    len(profile_scenarios),
+                    profile.assembly.max_mcp_tool_calls,
+                )
+        if args.max_provider_calls != expected_calls:
+            parser.error(
+                "--max-provider-calls must equal the calculated upper bound "
+                f"of {expected_calls} for the selected cases and arms"
+            )
+        existing_pairs = _saved_live_run_pairs(
+            args.database, manifest.run_group, manifest.trial_index,
+        )
+        selected_pairs = {
+            (scenario_id, arm) for scenario_id in scenario_ids for arm in selected_arms
+        }
+        if existing_pairs & selected_pairs:
+            parser.error(
+                "this experiment already contains a selected live case and arm; "
+                "choose a new experiment ID and manifest before making provider calls"
+            )
+        print(
+            f"Live preflight: at most {expected_calls} provider requests; "
+            "enrichment and MCP calls remain mocked.",
+            file=sys.stderr,
+        )
+        missing_settings = _load_live_provider_environment(selected_arms)
+        if missing_settings:
+            parser.error(
+                "missing live provider settings: "
+                + ", ".join(missing_settings)
+                + ". If .env is mounted by 1Password, unlock 1Password and "
+                "approve access before retrying."
+            )
+        live_clients = create_live_provider_clients(selected_arms, expected_calls)
+    elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
+        parser.error("live-provider flags require a live experiment manifest")
+
+    with SqliteRunStore(args.database) as store:
+        result = execute_experiment_profiles(
+            store,
+            manifest,
+            scenario_ids=scenario_ids,
+            arms=selected_arms,
+            live_provider_clients=live_clients,
+        )
+
+    comparison = result.comparison
+    report = {
+        "experiment_id": manifest.experiment_id,
+        "manifest_hash": manifest.manifest_hash,
+        "run_group": manifest.run_group,
+        "trial_index": manifest.trial_index,
+        "mode": manifest.mode.value,
+        "selected_scenario_ids": list(result.selected_scenario_ids),
+        "selected_arms": [arm.value for arm in result.selected_arms],
+        "scenario_count": len(result.selected_scenario_ids),
+        "declared_scenario_count": comparison.scenario_count,
+        "run_count": len(result.snapshots),
+        "experiment_run_count": sum(len(case.runs) for case in comparison.cases),
+        "saved": True,
+        "database": str(args.database),
+        "snapshot_hashes": {
+            snapshot.summary.run_id: snapshot.content_hash for snapshot in result.snapshots
+        },
+        "failures": [
+            {
+                "run_id": run.experiment_input.spec.run_id,
+                "scenario_id": run.entry.scenario.scenario_id,
+                "arm": run.experiment_input.spec.configuration.arm.value,
+                **to_dict(run.triage_result.failure),
+                "message": failure_message(
+                    run.triage_result.failure.code,
+                    run.triage_result.failure.stage_id,
+                    run.triage_result.failure.exception_type,
+                ),
+            }
+            for run in result.runs if run.triage_result.failure is not None
+        ],
+        "comparison": (
+            to_dict(comparison.comparison) if comparison.comparison is not None else None
+        ),
+        "comparison_status": (
+            "complete" if comparison.incomplete_case_count == 0
+            else "waiting_for_all_arms"
+        ),
+        "paired_case_count": comparison.paired_case_count,
+        "incomplete_case_count": comparison.incomplete_case_count,
+        "case_coverage": [to_dict(case) for case in comparison.cases],
+        "evaluation_summary": to_dict(result.evaluation_summary),
+    }
+    if live_clients is not None:
+        report["provider_call_budget"] = {
+            "limit": live_clients.budget.maximum_calls,
+            "used": live_clients.budget.calls,
+        }
+    return report, int(bool(report["failures"]))
+
+
 def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--profile", type=Path,
@@ -289,6 +464,31 @@ def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--confirm-live-provider-calls", action="store_true",
         help="Allow direct Gemini or TypeSafe requests for the selected live arms",
+    )
+
+
+def _add_experiment_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--manifest", type=Path,
+        default=Path("experiments/frontier-bank/cross-family-mock-v1.json"),
+        help="Manifest that pins profiles, scenarios, architecture arms, and mode",
+    )
+    parser.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
+    parser.add_argument(
+        "--scenario", action="append", dest="scenario_ids",
+        help="Scenario ID from the manifest; repeat to select cases (default: all)",
+    )
+    parser.add_argument(
+        "--arm", action="append", choices=tuple(arm.value for arm in ExperimentArm),
+        help="Arm from the manifest; repeat to select architectures (default: all)",
+    )
+    parser.add_argument(
+        "--max-provider-calls", type=int,
+        help="Required live request budget; set it to the calculated upper bound",
+    )
+    parser.add_argument(
+        "--confirm-live-provider-calls", action="store_true",
+        help="Allow direct Gemini or TypeSafe requests for a live manifest",
     )
 
 
