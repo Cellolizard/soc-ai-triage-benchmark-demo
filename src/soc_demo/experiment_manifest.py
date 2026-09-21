@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .corpus_profile import CorpusExperimentProfile
 from .domain import ExperimentArm, RunMode, ScenarioFamily
 from .errors import WorkflowError
 from .scenario_profiles import load_corpus_profile
@@ -17,10 +20,18 @@ _MANIFEST_FIELDS = {
     "schema_version", "experiment_id", "run_group", "trial_index", "mode",
     "baseline_arm", "arms", "profiles",
 }
-_PROFILE_FIELDS = {"path", "content_hash", "scenario_ids"}
+_PROFILE_FIELDS = {"path", "content_hash", "scenario_ids", "input_hashes"}
 _CONTENT_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 _EXPERIMENT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _RUN_GROUP_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedInput:
+    """Identify one external file used by a pinned profile."""
+
+    path: str
+    content_hash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +44,7 @@ class ManifestProfile:
     profile_version: str
     family: ScenarioFamily
     scenario_ids: tuple[str, ...]
+    inputs: tuple[PinnedInput, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,19 +59,20 @@ class ExperimentManifest:
     baseline_arm: ExperimentArm
     arms: tuple[ExperimentArm, ...]
     profiles: tuple[ManifestProfile, ...]
+    manifest_hash: str
 
 
 def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
-    """Load a manifest and verify its profile and scenario pins.
+    """Load a manifest and verify its profiles, inputs, and scenario selections.
 
     Args:
         path: Path to the manifest JSON file.
 
     Returns:
-        The validated experiment manifest with resolved profile paths.
+        The validated manifest, resolved profile paths, and canonical manifest hash.
 
     Raises:
-        WorkflowError: If the manifest, profile pins, or scenario selections are invalid.
+        WorkflowError: If the manifest, profile inputs, or scenario selections are invalid.
     """
     manifest_path = Path(path).resolve()
     try:
@@ -74,8 +87,8 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         raise WorkflowError("experiment manifest must be a JSON object")
     _require_fields(document, _MANIFEST_FIELDS, "experiment manifest")
 
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
-        raise WorkflowError("experiment manifest schema_version must be 1")
+    if type(document["schema_version"]) is not int or document["schema_version"] != 2:
+        raise WorkflowError("experiment manifest schema_version must be 2")
     experiment_id = _match_identifier(
         document["experiment_id"], _EXPERIMENT_ID_PATTERN, "experiment_id",
     )
@@ -139,6 +152,9 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         if unknown_scenarios:
             unknown = ", ".join(sorted(unknown_scenarios))
             raise WorkflowError(f"scenario is not present in profile: {unknown}")
+        inputs = _pinned_inputs(
+            entry["input_hashes"], profile_path, profile, scenario_ids,
+        )
         duplicate_scenarios = seen_scenarios.intersection(scenario_ids)
         if duplicate_scenarios:
             duplicate = ", ".join(sorted(duplicate_scenarios))
@@ -151,6 +167,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
             profile_version=profile.version,
             family=profile.family,
             scenario_ids=scenario_ids,
+            inputs=inputs,
         ))
 
     return ExperimentManifest(
@@ -162,7 +179,140 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         baseline_arm=baseline_arm,
         arms=arms,
         profiles=tuple(profiles),
+        manifest_hash=_canonical_hash(document),
     )
+
+
+def _pinned_inputs(
+    value: object,
+    profile_path: Path,
+    profile: CorpusExperimentProfile,
+    scenario_ids: tuple[str, ...],
+) -> tuple[PinnedInput, ...]:
+    if not isinstance(value, dict):
+        raise WorkflowError("input_hashes must be an object")
+    if any(
+        not isinstance(path, str)
+        or not path
+        or not isinstance(content_hash, str)
+        or not _CONTENT_HASH_PATTERN.fullmatch(content_hash)
+        for path, content_hash in value.items()
+    ):
+        raise WorkflowError("input_hashes must map relative paths to SHA-256 values")
+
+    profile_document = _read_profile_document(profile_path)
+    inputs_by_path: dict[str, Path] = {}
+    selected_paths = {
+        entry.scenario.scenario_id: entry.path
+        for entry in profile.entries
+        if entry.scenario.scenario_id in scenario_ids
+    }
+    for scenario_id in scenario_ids:
+        scenario_path = selected_paths[scenario_id].resolve()
+        _add_input_path(inputs_by_path, profile_path, scenario_path)
+
+    catalog_path = _resolve_profile_input(
+        profile_document, "sop_catalog", profile_path,
+    )
+    _add_input_path(inputs_by_path, profile_path, catalog_path)
+    for document_path in _sop_document_paths(catalog_path):
+        _add_input_path(inputs_by_path, profile_path, document_path)
+
+    for key in ("mock_scripts", "approval_simulation_scripts"):
+        if key in profile_document:
+            _add_input_path(
+                inputs_by_path,
+                profile_path,
+                _resolve_profile_input(profile_document, key, profile_path),
+            )
+
+    if set(value) != set(inputs_by_path):
+        raise WorkflowError("input_hashes must pin exactly the selected profile inputs")
+    pinned_inputs = []
+    for relative_path, resolved_path in sorted(inputs_by_path.items()):
+        try:
+            actual_hash = hashlib.sha256(resolved_path.read_bytes()).hexdigest()
+        except OSError as error:
+            raise WorkflowError(f"cannot read pinned input: {relative_path}") from error
+        if value[relative_path] != actual_hash:
+            raise WorkflowError(f"input content hash does not match: {relative_path}")
+        pinned_inputs.append(PinnedInput(relative_path, actual_hash))
+    return tuple(pinned_inputs)
+
+
+def _read_profile_document(profile_path: Path) -> dict[str, Any]:
+    try:
+        document = json.loads(
+            profile_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (OSError, ValueError) as error:
+        raise WorkflowError("cannot load pinned profile inputs") from error
+    if not isinstance(document, dict):
+        raise WorkflowError("pinned profile must be a JSON object")
+    return document
+
+
+def _resolve_profile_input(
+    document: dict[str, Any], key: str, profile_path: Path,
+) -> Path:
+    value = document.get(key)
+    if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+        raise WorkflowError(f"profile {key} must be a relative path")
+    return (profile_path.parent / value).resolve()
+
+
+def _sop_document_paths(catalog_path: Path) -> tuple[Path, ...]:
+    try:
+        catalog = json.loads(
+            catalog_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (OSError, ValueError) as error:
+        raise WorkflowError("cannot load pinned SOP catalog") from error
+    if not isinstance(catalog, dict):
+        raise WorkflowError("pinned SOP catalog must be a JSON object")
+    documents = catalog.get("documents")
+    if documents is None:
+        paths = tuple(
+            path.resolve()
+            for path in catalog_path.parent.rglob("*.md")
+            if path.is_file()
+        )
+    else:
+        if not isinstance(documents, list) or any(
+            not isinstance(path, str) or not path.strip() or Path(path).is_absolute()
+            for path in documents
+        ):
+            raise WorkflowError("pinned SOP catalog documents must be relative paths")
+        paths = tuple((catalog_path.parent / path).resolve() for path in documents)
+    if not paths or any(not path.is_file() for path in paths):
+        raise WorkflowError("pinned SOP catalog references a missing Markdown document")
+    return paths
+
+
+def _add_input_path(
+    inputs_by_path: dict[str, Path], profile_path: Path, input_path: Path,
+) -> None:
+    if not input_path.is_file():
+        raise WorkflowError(f"pinned input does not exist: {input_path.name}")
+    relative_path = Path(os.path.relpath(input_path, profile_path.parent)).as_posix()
+    if relative_path in inputs_by_path:
+        raise WorkflowError("profile input paths must be unique")
+    inputs_by_path[relative_path] = input_path
+
+
+def _canonical_hash(document: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        document,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _arms(value: object) -> tuple[ExperimentArm, ...]:
