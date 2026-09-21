@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .corpus_profile import CorpusExperimentProfile
-from .domain import ExperimentArm, RunMode, ScenarioFamily
+from .domain import ArtifactRef, ExperimentArm, RunMode, ScenarioFamily
 from .errors import WorkflowError
 from .scenario_profiles import load_corpus_profile
 
@@ -20,7 +20,10 @@ _MANIFEST_FIELDS = {
     "schema_version", "experiment_id", "run_group", "trial_index", "mode",
     "baseline_arm", "arms", "profiles",
 }
-_PROFILE_FIELDS = {"path", "content_hash", "scenario_ids", "input_hashes"}
+_PROFILE_FIELDS = {
+    "path", "content_hash", "profile_id", "profile_version", "scenario_family",
+    "scenario_ids", "input_hashes",
+}
 _CONTENT_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 _EXPERIMENT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _RUN_GROUP_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -35,6 +38,15 @@ class PinnedInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ManifestScenario:
+    """Identify a pinned scenario and its referenced SOP bundle."""
+
+    scenario_id: str
+    scenario_ref: ArtifactRef
+    sop_bundle_ref: ArtifactRef
+
+
+@dataclass(frozen=True, slots=True)
 class ManifestProfile:
     """Identify a pinned family profile and its selected scenarios."""
 
@@ -43,8 +55,13 @@ class ManifestProfile:
     profile_id: str
     profile_version: str
     family: ScenarioFamily
-    scenario_ids: tuple[str, ...]
+    scenarios: tuple[ManifestScenario, ...]
     inputs: tuple[PinnedInput, ...]
+
+    @property
+    def scenario_ids(self) -> tuple[str, ...]:
+        """Return selected scenario IDs in manifest order."""
+        return tuple(scenario.scenario_id for scenario in self.scenarios)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +76,7 @@ class ExperimentManifest:
     baseline_arm: ExperimentArm
     arms: tuple[ExperimentArm, ...]
     profiles: tuple[ManifestProfile, ...]
+    manifest_json: str
     manifest_hash: str
 
 
@@ -87,8 +105,8 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         raise WorkflowError("experiment manifest must be a JSON object")
     _require_fields(document, _MANIFEST_FIELDS, "experiment manifest")
 
-    if type(document["schema_version"]) is not int or document["schema_version"] != 2:
-        raise WorkflowError("experiment manifest schema_version must be 2")
+    if type(document["schema_version"]) is not int or document["schema_version"] != 3:
+        raise WorkflowError("experiment manifest schema_version must be 3")
     experiment_id = _match_identifier(
         document["experiment_id"], _EXPERIMENT_ID_PATTERN, "experiment_id",
     )
@@ -140,6 +158,12 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         ]["content_hash"]
         if content_hash != actual_hash:
             raise WorkflowError(f"profile content hash does not match: {profile_path.name}")
+        if (
+            entry["profile_id"] != profile.profile_id
+            or entry["profile_version"] != profile.version
+            or entry["scenario_family"] != profile.family.value
+        ):
+            raise WorkflowError(f"profile metadata does not match: {profile_path.name}")
         profile_trials = {factory.trial_index for factory in profile.factories.values()}
         if profile_trials != {trial_index}:
             raise WorkflowError(
@@ -147,13 +171,24 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
             )
 
         scenario_ids = _scenario_ids(entry["scenario_ids"])
-        available_scenarios = {item.scenario.scenario_id for item in profile.entries}
+        scenarios_by_id = {
+            item.scenario.scenario_id: item for item in profile.entries
+        }
+        available_scenarios = set(scenarios_by_id)
         unknown_scenarios = set(scenario_ids) - available_scenarios
         if unknown_scenarios:
             unknown = ", ".join(sorted(unknown_scenarios))
             raise WorkflowError(f"scenario is not present in profile: {unknown}")
         inputs = _pinned_inputs(
             entry["input_hashes"], profile_path, profile, scenario_ids,
+        )
+        scenarios = tuple(
+            ManifestScenario(
+                scenario_id=scenario_id,
+                scenario_ref=scenarios_by_id[scenario_id].scenario_ref,
+                sop_bundle_ref=scenarios_by_id[scenario_id].scenario.sop_bundle_ref,
+            )
+            for scenario_id in scenario_ids
         )
         duplicate_scenarios = seen_scenarios.intersection(scenario_ids)
         if duplicate_scenarios:
@@ -166,7 +201,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
             profile_id=profile.profile_id,
             profile_version=profile.version,
             family=profile.family,
-            scenario_ids=scenario_ids,
+            scenarios=scenarios,
             inputs=inputs,
         ))
 
@@ -179,6 +214,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         baseline_arm=baseline_arm,
         arms=arms,
         profiles=tuple(profiles),
+        manifest_json=_canonical_json(document),
         manifest_hash=_canonical_hash(document),
     )
 
@@ -305,14 +341,17 @@ def _add_input_path(
 
 
 def _canonical_hash(document: dict[str, Any]) -> str:
-    encoded = json.dumps(
+    return hashlib.sha256(_canonical_json(document).encode("utf-8")).hexdigest()
+
+
+def _canonical_json(document: dict[str, Any]) -> str:
+    return json.dumps(
         document,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
         allow_nan=False,
     )
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _arms(value: object) -> tuple[ExperimentArm, ...]:

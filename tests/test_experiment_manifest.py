@@ -1,5 +1,6 @@
 """Verify experiment manifests pin the selected scenario cohort."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -49,6 +50,14 @@ class ExperimentManifestTest(unittest.TestCase):
             },
         )
         self.assertEqual(len(manifest.manifest_hash), 64)
+        self.assertEqual(
+            hashlib.sha256(manifest.manifest_json.encode("utf-8")).hexdigest(),
+            manifest.manifest_hash,
+        )
+        self.assertEqual(
+            json.dumps(json.loads(manifest.manifest_json), sort_keys=True, separators=(",", ":")),
+            manifest.manifest_json,
+        )
         self.assertTrue(all(profile.inputs for profile in manifest.profiles))
 
     def make_manifest(self, directory, **overrides):
@@ -67,11 +76,14 @@ class ExperimentManifestTest(unittest.TestCase):
                 "content_hash": profile.factories[
                     ExperimentArm.API_ONLY
                 ].configuration.settings["profile"]["content_hash"],
+                "profile_id": profile.profile_id,
+                "profile_version": profile.version,
+                "scenario_family": profile.family.value,
                 "scenario_ids": [scenario_id],
                 "input_hashes": input_hashes,
             })
         manifest = {
-            "schema_version": 2,
+            "schema_version": 3,
             "experiment_id": "frontier-cross-family-v1",
             "run_group": "frontier-cross-family-v1",
             "trial_index": 0,
@@ -195,6 +207,7 @@ class ExperimentManifestTest(unittest.TestCase):
             reformatted = load_experiment_manifest(manifest_path)
 
             self.assertEqual(reformatted.manifest_hash, manifest.manifest_hash)
+            self.assertEqual(reformatted.manifest_json, manifest.manifest_json)
             document["run_group"] = "changed-run-group"
             manifest_path.write_text(json.dumps(document), encoding="utf-8")
             changed = load_experiment_manifest(manifest_path)
@@ -209,6 +222,16 @@ class ExperimentManifestTest(unittest.TestCase):
             manifest_path.write_text(json.dumps(data), encoding="utf-8")
 
             with self.assertRaisesRegex(WorkflowError, "profile paths must be unique"):
+                load_experiment_manifest(manifest_path)
+
+    def test_rejects_profile_metadata_that_does_not_match_the_profile(self):
+        with TemporaryDirectory() as directory:
+            manifest_path = self.make_manifest(directory)
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            data["profiles"][0]["scenario_family"] = "endpoint_malware"
+            manifest_path.write_text(json.dumps(data), encoding="utf-8")
+
+            with self.assertRaisesRegex(WorkflowError, "profile metadata"):
                 load_experiment_manifest(manifest_path)
 
 

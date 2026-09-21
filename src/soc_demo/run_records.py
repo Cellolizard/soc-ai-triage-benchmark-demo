@@ -7,11 +7,14 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from .domain import Evaluation, ExperimentArm, RunMode
+from .domain import Evaluation, ExperimentArm, RunMode, ScenarioFamily
 from .metric_records import CostBreakdown, RunMetrics, StageMetrics
 from .run_validation import validate_snapshot_metrics
+
+if TYPE_CHECKING:
+    from .experiment_manifest import ExperimentManifest
 
 
 class RunStoreError(Exception):
@@ -24,6 +27,84 @@ class RunConflictError(RunStoreError):
 
 class RunFormatError(RunStoreError):
     """Report an unsupported or inconsistent run snapshot."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredExperimentManifest:
+    """Contain an immutable, canonical experiment manifest from the run store."""
+
+    experiment_id: str
+    trial_index: int
+    manifest_json: str = field(repr=False)
+    manifest_hash: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.experiment_id, str) or not self.experiment_id:
+            raise RunFormatError("stored experiment ID is invalid")
+        if type(self.trial_index) is not int or self.trial_index < 0:
+            raise RunFormatError("stored experiment trial index is invalid")
+        if not isinstance(self.manifest_json, str):
+            raise RunFormatError("stored experiment manifest is invalid")
+        try:
+            document = json.loads(
+                self.manifest_json,
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+            )
+            canonical = json.dumps(
+                document, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=True, allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RunFormatError("stored experiment manifest is invalid") from error
+        if (
+            not isinstance(document, dict)
+            or canonical != self.manifest_json
+            or document.get("experiment_id") != self.experiment_id
+            or document.get("trial_index") != self.trial_index
+            or type(document.get("trial_index")) is not int
+            or not isinstance(self.manifest_hash, str)
+            or hashlib.sha256(canonical.encode("utf-8")).hexdigest() != self.manifest_hash
+        ):
+            raise RunFormatError("stored experiment manifest does not match its identity")
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentRunMembership:
+    """Associate one saved run with its declared experiment slot."""
+
+    experiment_id: str
+    trial_index: int
+    scenario_id: str
+    arm: ExperimentArm
+    run_id: str
+    scenario_family: ScenarioFamily
+    profile_id: str
+    profile_version: str
+    profile_hash: str
+    mode: RunMode
+
+    def __post_init__(self) -> None:
+        for name in (
+            "experiment_id", "scenario_id", "run_id", "profile_id", "profile_version",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise RunFormatError(f"experiment membership {name} is invalid")
+        if type(self.trial_index) is not int or self.trial_index < 0:
+            raise RunFormatError("experiment membership trial index is invalid")
+        if not isinstance(self.arm, ExperimentArm):
+            raise RunFormatError("experiment membership arm is invalid")
+        if not isinstance(self.scenario_family, ScenarioFamily):
+            raise RunFormatError("experiment membership scenario family is invalid")
+        if not isinstance(self.mode, RunMode):
+            raise RunFormatError("experiment membership mode is invalid")
+        if (
+            not isinstance(self.profile_hash, str)
+            or len(self.profile_hash) != 64
+            or any(char not in "0123456789abcdef" for char in self.profile_hash)
+        ):
+            raise RunFormatError("experiment membership profile hash is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +200,9 @@ class RunStore(Protocol):
     def save(self, snapshot: RunSnapshot) -> None:
         """Save a snapshot or reject conflicting content for the same run ID."""
 
+    def save_many(self, snapshots: Iterable[RunSnapshot]) -> None:
+        """Save snapshots atomically or reject conflicting content."""
+
     def get(self, run_id: str) -> RunSnapshot | None:
         """Return a saved snapshot, or None if the run ID is unknown."""
 
@@ -145,6 +229,27 @@ class RunStore(Protocol):
 
     def list_evaluations(self, run_id: str) -> tuple[Evaluation, ...]:
         """List a run's evaluations by descending evaluation time, then ID."""
+
+    def register_experiment(self, manifest: ExperimentManifest) -> None:
+        """Register the immutable manifest or reject a conflicting experiment ID."""
+
+    def save_experiment_runs(
+        self,
+        manifest: ExperimentManifest,
+        snapshots: Iterable[RunSnapshot],
+        evaluations: Iterable[Evaluation] = (),
+    ) -> None:
+        """Save a manifest, run snapshots, evaluations, and memberships atomically."""
+
+    def get_experiment_manifest(
+        self, experiment_id: str,
+    ) -> StoredExperimentManifest | None:
+        """Return a verified stored manifest, or None when it is not registered."""
+
+    def list_experiment_memberships(
+        self, experiment_id: str, *, trial_index: int,
+    ) -> tuple[ExperimentRunMembership, ...]:
+        """Return verified run memberships for one experiment trial."""
 
 
 def _validate_document(document: Any) -> None:

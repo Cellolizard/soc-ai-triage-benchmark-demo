@@ -7,15 +7,22 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .domain import ArtifactRef, CriterionResult, Evaluation, ExperimentArm, RunMode, SchemaError
-from .run_records import (
-    RunConflictError, RunFormatError, RunSnapshot, RunStoreError, RunSummary,
+from .domain import (
+    ArtifactRef, CriterionResult, Evaluation, ExperimentArm, RunMode, SchemaError,
 )
+from .run_records import (
+    ExperimentRunMembership, RunConflictError, RunFormatError, RunSnapshot,
+    RunStoreError, RunSummary, StoredExperimentManifest,
+)
+from .sqlite_experiments import SqliteExperimentStore, create_experiment_tables
+
+if TYPE_CHECKING:
+    from .experiment_manifest import ExperimentManifest
 
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _SUMMARY_COLUMNS = (
     "run_id", "scenario_id", "arm", "mode", "started_at", "ended_at",
     "terminal_outcome", "total_latency_ms", "total_known_cost_usd",
@@ -62,11 +69,14 @@ class SqliteRunStore:
             connection.execute("PRAGMA foreign_keys = ON")
             if read_only:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version not in {1, _SCHEMA_VERSION}:
+                if version not in {1, 2, _SCHEMA_VERSION}:
                     raise RunStoreError("Unsupported run database schema version")
                 connection.execute(f"{_SELECT} LIMIT 0")
-                if version == _SCHEMA_VERSION:
+                if version >= 2:
                     connection.execute(f"{_SELECT_EVALUATIONS} LIMIT 0")
+                if version == _SCHEMA_VERSION:
+                    connection.execute("SELECT * FROM experiment_manifests LIMIT 0")
+                    connection.execute("SELECT * FROM experiment_run_memberships LIMIT 0")
                 self._schema_version = version
             else:
                 self._schema_version = self._initialize(connection)
@@ -79,6 +89,7 @@ class SqliteRunStore:
                 connection.close()
             raise
         self._connection = connection
+        self._experiment_store = SqliteExperimentStore(self)
 
     @staticmethod
     def _initialize(connection: sqlite3.Connection) -> int:
@@ -116,7 +127,7 @@ class SqliteRunStore:
                     )
                 connection.execute("PRAGMA user_version = 1")
                 version = 1
-            elif version not in {1, _SCHEMA_VERSION}:
+            elif version not in {1, 2, _SCHEMA_VERSION}:
                 raise RunStoreError("Unsupported run database schema version")
             connection.execute(f"{_SELECT} LIMIT 0")
             if version == 1:
@@ -135,7 +146,15 @@ class SqliteRunStore:
                     "ON evaluations (run_id, evaluated_at DESC, evaluation_id ASC)"
                 )
                 connection.execute("PRAGMA user_version = 2")
+                version = 2
             connection.execute(f"{_SELECT_EVALUATIONS} LIMIT 0")
+            if version == 2:
+                create_experiment_tables(connection)
+                connection.execute("PRAGMA user_version = 3")
+                version = 3
+            if version == 3:
+                connection.execute("SELECT * FROM experiment_manifests LIMIT 0")
+                connection.execute("SELECT * FROM experiment_run_memberships LIMIT 0")
             return _SCHEMA_VERSION
 
     def __enter__(self) -> SqliteRunStore:
@@ -160,6 +179,16 @@ class SqliteRunStore:
             raise RunStoreError("Run database is closed")
         return self._connection
 
+    def _save_snapshot_records(
+        self, connection: sqlite3.Connection, snapshots: Iterable[RunSnapshot],
+    ) -> None:
+        _save_snapshots(connection, snapshots)
+
+    def _save_evaluation_records(
+        self, connection: sqlite3.Connection, evaluations: Iterable[Evaluation],
+    ) -> None:
+        _save_evaluations(connection, evaluations)
+
     def save(self, snapshot: RunSnapshot) -> None:
         """Save a snapshot once, rejecting different content for an existing ID."""
         self.save_many((snapshot,))
@@ -178,20 +207,7 @@ class SqliteRunStore:
         try:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                for snapshot in batch:
-                    summary = snapshot.summary
-                    row = connection.execute(
-                        f"{_SELECT} WHERE run_id = ?", (summary.run_id,)
-                    ).fetchone()
-                    if row is not None:
-                        existing = _load_snapshot(row)
-                        if existing.document_json != snapshot.document_json:
-                            raise RunConflictError("Run ID already has different content")
-                        continue
-                    connection.execute(
-                        _INSERT,
-                        (*_summary_values(summary), snapshot.document_json, snapshot.content_hash),
-                    )
+                _save_snapshots(connection, batch)
         except (sqlite3.Error, OverflowError, UnicodeError):
             raise RunStoreError("Could not save run snapshot") from None
 
@@ -273,38 +289,36 @@ class SqliteRunStore:
         try:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                for evaluation in batch:
-                    run_id = evaluation.run_ref.artifact_id
-                    row = connection.execute(
-                        f"{_SELECT} WHERE run_id = ?", (run_id,),
-                    ).fetchone()
-                    if row is None:
-                        raise RunStoreError("Evaluation requires a previously saved run")
-                    snapshot = _load_snapshot(row)
-                    _validate_evaluation_run(evaluation, snapshot)
-                    document_json = _evaluation_json(evaluation)
-                    digest = hashlib.sha256(document_json.encode("utf-8")).hexdigest()
-                    existing = connection.execute(
-                        f"{_SELECT_EVALUATIONS} WHERE evaluation_id = ?",
-                        (evaluation.evaluation_id,),
-                    ).fetchone()
-                    if existing is not None:
-                        if _load_evaluation(existing) != evaluation:
-                            raise RunConflictError("Evaluation ID already has different content")
-                        continue
-                    connection.execute(
-                        _INSERT_EVALUATION,
-                        (
-                            evaluation.evaluation_id,
-                            run_id,
-                            evaluation.evaluated_at,
-                            evaluation.evaluator_version,
-                            document_json,
-                            digest,
-                        ),
-                    )
+                _save_evaluations(connection, batch)
         except (sqlite3.Error, OverflowError, UnicodeError):
             raise RunStoreError("Could not save run evaluation") from None
+
+    def register_experiment(self, manifest: ExperimentManifest) -> None:
+        """Register an immutable manifest or reject a conflicting experiment ID."""
+        self._experiment_store.register(manifest)
+
+    def save_experiment_runs(
+        self,
+        manifest: ExperimentManifest,
+        snapshots: Iterable[RunSnapshot],
+        evaluations: Iterable[Evaluation] = (),
+    ) -> None:
+        """Save experiment registration and run records in one transaction."""
+        self._experiment_store.save_runs(manifest, snapshots, evaluations)
+
+    def get_experiment_manifest(
+        self, experiment_id: str,
+    ) -> StoredExperimentManifest | None:
+        """Return a verified stored manifest without loading its source files."""
+        return self._experiment_store.get_manifest(experiment_id)
+
+    def list_experiment_memberships(
+        self, experiment_id: str, *, trial_index: int,
+    ) -> tuple[ExperimentRunMembership, ...]:
+        """Return memberships verified against their manifest and run snapshots."""
+        return self._experiment_store.list_memberships(
+            experiment_id, trial_index=trial_index,
+        )
 
     def get_evaluation(self, evaluation_id: str) -> Evaluation | None:
         """Return a verified evaluation, or None when its ID is absent."""
@@ -344,6 +358,60 @@ def _summary_values(summary: RunSummary) -> tuple[str | int, ...]:
         value.value if isinstance(value, (ExperimentArm, RunMode)) else value
         for value in (getattr(summary, column) for column in _SUMMARY_COLUMNS)
     )
+
+
+def _save_snapshots(
+    connection: sqlite3.Connection,
+    snapshots: Iterable[RunSnapshot],
+) -> None:
+    for snapshot in snapshots:
+        summary = snapshot.summary
+        row = connection.execute(
+            f"{_SELECT} WHERE run_id = ?", (summary.run_id,),
+        ).fetchone()
+        if row is not None:
+            existing = _load_snapshot(row)
+            if existing.document_json != snapshot.document_json:
+                raise RunConflictError("Run ID already has different content")
+            continue
+        connection.execute(
+            _INSERT,
+            (*_summary_values(summary), snapshot.document_json, snapshot.content_hash),
+        )
+
+
+def _save_evaluations(
+    connection: sqlite3.Connection,
+    evaluations: Iterable[Evaluation],
+) -> None:
+    for evaluation in evaluations:
+        run_id = evaluation.run_ref.artifact_id
+        row = connection.execute(f"{_SELECT} WHERE run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise RunStoreError("Evaluation requires a previously saved run")
+        snapshot = _load_snapshot(row)
+        _validate_evaluation_run(evaluation, snapshot)
+        document_json = _evaluation_json(evaluation)
+        digest = hashlib.sha256(document_json.encode("utf-8")).hexdigest()
+        existing = connection.execute(
+            f"{_SELECT_EVALUATIONS} WHERE evaluation_id = ?",
+            (evaluation.evaluation_id,),
+        ).fetchone()
+        if existing is not None:
+            if _load_evaluation(existing) != evaluation:
+                raise RunConflictError("Evaluation ID already has different content")
+            continue
+        connection.execute(
+            _INSERT_EVALUATION,
+            (
+                evaluation.evaluation_id,
+                run_id,
+                evaluation.evaluated_at,
+                evaluation.evaluator_version,
+                document_json,
+                digest,
+            ),
+        )
 
 
 def _load_snapshot(row: sqlite3.Row) -> RunSnapshot:

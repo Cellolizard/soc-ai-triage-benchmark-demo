@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "experiment_id": "frontier-bank-cross-family-mock-v1",
   "run_group": "frontier-bank-cross-family-mock-v1",
   "trial_index": 0,
@@ -47,7 +47,10 @@
         "../../sops/frontier-bank/phishing/payment-fraud.md": "30cb38dcf540faf1b883faf49299804e8b5048d3e49cdffb60bb5068cc0efe31",
         "../../sops/frontier-bank/requirements.json": "173a750215e35c8d311ec1cce11e6eb59196bdab9c32dfff850f1e39522e8752",
         "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
-      }
+      },
+      "profile_id": "frontier-bank-phishing-mock",
+      "profile_version": "3",
+      "scenario_family": "phishing"
     },
     {
       "path": "../../profiles/frontier-bank/endpoint-malware-mock-v2.json",
@@ -70,7 +73,10 @@
         "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
         "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
         "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
-      }
+      },
+      "profile_id": "frontier-bank-endpoint-malware-mock",
+      "profile_version": "2",
+      "scenario_family": "endpoint_malware"
     },
     {
       "path": "../../profiles/frontier-bank/compromised-cloud-workload-mock-v1.json",
@@ -88,7 +94,10 @@
         "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
         "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
         "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
-      }
+      },
+      "profile_id": "frontier-bank-cloud-workload-mock",
+      "profile_version": "1",
+      "scenario_family": "compromised_cloud_workload"
     }
   ]
 }

@@ -22,7 +22,7 @@ from soc_demo.failures import RunFailure
 from soc_demo.models import ModelError
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunConflictError, RunSnapshot, RunStoreError
-from soc_demo.sqlite_runs import SqliteRunStore
+from soc_demo.sqlite_runs import SqliteRunStore, _evaluation_json, _summary_values
 from soc_demo.trace import StageSpan
 from soc_demo.typesafe import TypeSafeError
 from test_workflow import TIMESTAMP, make_scenario
@@ -381,14 +381,17 @@ class SqliteRunStoreTest(unittest.TestCase):
         with SqliteRunStore(self.path):
             pass
         with closing(sqlite3.connect(self.path)) as database, database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 3)
             indexes = database.execute("PRAGMA index_list(runs)").fetchall()
             self.assertGreaterEqual(len(indexes), 5)
-            self.assertEqual(
-                database.execute("SELECT name FROM sqlite_schema WHERE type = 'table' "
-                                 "AND name = 'evaluations'").fetchone(),
-                ("evaluations",),
-            )
+            tables = {
+                row[0] for row in database.execute(
+                    "SELECT name FROM sqlite_schema WHERE type = 'table'"
+                )
+            }
+            self.assertTrue({
+                "evaluations", "experiment_manifests", "experiment_run_memberships",
+            }.issubset(tables))
 
     def test_version_one_database_migrates_without_changing_saved_runs(self):
         snapshot = make_snapshot()
@@ -439,9 +442,79 @@ class SqliteRunStoreTest(unittest.TestCase):
             store.save_evaluation(evaluation)
             self.assertEqual(store.get_evaluation(evaluation.evaluation_id), evaluation)
         with closing(sqlite3.connect(self.path)) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(database.execute("SELECT run_id FROM runs").fetchone(),
                              (summary.run_id,))
+
+    def test_version_two_database_migrates_without_changing_saved_records(self):
+        snapshot = make_snapshot()
+        evaluation = make_evaluation(snapshot)
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("""CREATE TABLE runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                scenario_id TEXT NOT NULL,
+                arm TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                terminal_outcome TEXT NOT NULL,
+                total_latency_ms INTEGER NOT NULL,
+                total_known_cost_usd TEXT NOT NULL,
+                unknown_charge_count INTEGER NOT NULL,
+                unknown_duration_count INTEGER NOT NULL,
+                document_json TEXT NOT NULL,
+                content_hash TEXT NOT NULL
+            )""")
+            database.execute("""CREATE TABLE evaluations (
+                evaluation_id TEXT PRIMARY KEY NOT NULL,
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE RESTRICT,
+                evaluated_at TEXT NOT NULL,
+                evaluator_version TEXT NOT NULL,
+                document_json TEXT NOT NULL,
+                content_hash TEXT NOT NULL
+            )""")
+            summary = snapshot.summary
+            database.execute(
+                "INSERT INTO runs VALUES (" + ",".join("?" for _ in range(13)) + ")",
+                (*_summary_values(summary), snapshot.document_json, snapshot.content_hash),
+            )
+            evaluation_json = _evaluation_json(evaluation)
+            database.execute(
+                "INSERT INTO evaluations VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    evaluation.evaluation_id,
+                    evaluation.run_ref.artifact_id,
+                    evaluation.evaluated_at,
+                    evaluation.evaluator_version,
+                    evaluation_json,
+                    hashlib.sha256(evaluation_json.encode("utf-8")).hexdigest(),
+                ),
+            )
+            database.execute("PRAGMA user_version = 2")
+
+        before = self.path.read_bytes()
+        with SqliteRunStore(self.path, read_only=True) as reader:
+            self.assertEqual(reader.get(snapshot.summary.run_id), snapshot)
+            self.assertEqual(reader.get_evaluation(evaluation.evaluation_id), evaluation)
+            self.assertIsNone(reader.get_experiment_manifest("legacy-experiment"))
+            self.assertEqual(
+                reader.list_experiment_memberships("legacy-experiment", trial_index=0),
+                (),
+            )
+        self.assertEqual(self.path.read_bytes(), before)
+
+        with SqliteRunStore(self.path) as store:
+            self.assertEqual(store.get(snapshot.summary.run_id), snapshot)
+            self.assertEqual(store.get_evaluation(evaluation.evaluation_id), evaluation)
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(
+                database.execute(
+                    "SELECT run_id FROM runs WHERE run_id = ?",
+                    (snapshot.summary.run_id,),
+                ).fetchone(),
+                (snapshot.summary.run_id,),
+            )
 
     def test_future_and_unversioned_unrelated_databases_are_unchanged(self):
         for version in (0, 2, 999):
