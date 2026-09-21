@@ -125,7 +125,8 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
 def _clear_selection() -> None:
     for key in (
         "inspect_run", "compare_runs", "baseline", "selection_context", "overview_group",
-        "overview_context", "overview_arms", "overview_scenarios", "overview_baseline",
+        "overview_context", "overview_arms", "overview_families", "overview_scenarios",
+        "overview_baseline",
         "overview_quality_measure",
     ):
         st.session_state.pop(key, None)

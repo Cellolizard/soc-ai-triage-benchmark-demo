@@ -11,7 +11,7 @@ import streamlit as st
 
 from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
-from .domain import ExperimentArm, to_dict
+from .domain import ExperimentArm, ScenarioFamily, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
 from .run_records import RunStore, RunStoreError, RunSummary, StoredExperimentManifest
 
@@ -29,6 +29,14 @@ _ARM_AXIS_LABELS = {
     ExperimentArm.API_LLM: "API + LLM",
     ExperimentArm.API_TYPESAFE: "API + TypeSafe",
     ExperimentArm.API_LLM_TYPESAFE: "API + LLM\n+ TypeSafe",
+}
+_FAMILY_LABELS = {
+    ScenarioFamily.PHISHING: "Phishing",
+    ScenarioFamily.ENDPOINT_MALWARE: "Endpoint malware",
+    ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD: "Compromised cloud workload",
+    ScenarioFamily.INSIDER_RISK: "Insider risk",
+    ScenarioFamily.DLP_EXFILTRATION: "DLP / exfiltration",
+    "other": "Other",
 }
 _ARM_COLORS = {
     ExperimentArm.API_ONLY: "#7AB6AD",
@@ -91,29 +99,53 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         )
         source_kind, identity = sources[selected_source]
         if source_kind == "experiment":
-            group_rows, scenario_ids, available_arms, default_baseline, setting_overrides = (
-                _experiment_source(store, manifest_by_source[identity])
-            )
+            (
+                group_rows,
+                scenario_ids,
+                family_by_scenario,
+                available_arms,
+                default_baseline,
+                setting_overrides,
+            ) = _experiment_source(store, manifest_by_source[identity])
         else:
             group_rows = tuple(groups[identity])
             scenario_ids = tuple(sorted({row.scenario_id for row in group_rows}))
+            family_by_scenario = {
+                scenario_id: _scenario_family(scenario_id) for scenario_id in scenario_ids
+            }
             available_arms = tuple(
                 arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
             )
             default_baseline = available_arms[0] if available_arms else None
             setting_overrides = ()
-        context = (source_kind, identity, available_arms, scenario_ids)
+        available_families = tuple(
+            family for family in ScenarioFamily
+            if family in family_by_scenario.values()
+        ) + (("other",) if "other" in family_by_scenario.values() else ())
+        context = (
+            source_kind, identity, available_arms, scenario_ids, available_families,
+        )
         if st.session_state.get("overview_context") != context:
-            for key in ("overview_arms", "overview_scenarios", "overview_baseline"):
+            for key in (
+                "overview_arms", "overview_families", "overview_scenarios",
+                "overview_baseline",
+            ):
                 st.session_state.pop(key, None)
             st.session_state["overview_context"] = context
 
         selected_arm_count = len(st.session_state.get("overview_arms", available_arms))
-        selected_scenario_count = len(
-            st.session_state.get("overview_scenarios", scenario_ids)
+        family_state = tuple(
+            st.session_state.get("overview_families", available_families)
+        )
+        scenario_state = tuple(st.session_state.get("overview_scenarios", scenario_ids))
+        selected_scenario_count = sum(
+            family_by_scenario[scenario_id] in family_state
+            for scenario_id in scenario_state
+            if scenario_id in family_by_scenario
         )
         with st.expander(
             f"Scope · {selected_arm_count} architectures · "
+            f"{len(family_state)} families · "
             f"{selected_scenario_count} cases",
             expanded=False,
         ):
@@ -124,10 +156,29 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 format_func=_ARM_LABELS.get,
                 key="overview_arms",
             ))
-            selected_scenarios = tuple(st.multiselect(
-                "Scenarios", scenario_ids, default=scenario_ids,
-                format_func=_short_scenario_label, key="overview_scenarios",
+            selected_families = tuple(st.multiselect(
+                "Families",
+                available_families,
+                default=available_families,
+                format_func=_FAMILY_LABELS.get,
+                on_change=_filter_scenarios_to_families,
+                args=(family_by_scenario, scenario_ids),
+                key="overview_families",
             ))
+            scenario_options = tuple(
+                scenario_id for scenario_id in scenario_ids
+                if family_by_scenario[scenario_id] in selected_families
+            )
+            if "overview_scenarios" in st.session_state:
+                selected_scenarios = tuple(st.multiselect(
+                    "Scenarios", scenario_options,
+                    format_func=_short_scenario_label, key="overview_scenarios",
+                ))
+            else:
+                selected_scenarios = tuple(st.multiselect(
+                    "Scenarios", scenario_options, default=scenario_options,
+                    format_func=_short_scenario_label, key="overview_scenarios",
+                ))
         if st.session_state.get("overview_baseline") not in selected_arms:
             st.session_state["overview_baseline"] = (
                 default_baseline if default_baseline in selected_arms
@@ -171,6 +222,12 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 st.error("The selected runs do not share compatible controls.")
                 st.code(str(error), language=None)
                 return
+    family_reports = _family_comparisons(
+        store, pairs, group_rows, family_by_scenario, baseline, setting_overrides,
+    ) if report is not None else ()
+    selected_case_families = {
+        family_by_scenario[scenario_id] for scenario_id in selected_scenarios
+    }
 
     paired_count = report.pair_count if report else 0
     coverage_arms = available_arms if source_kind == "experiment" else tuple(ExperimentArm)
@@ -211,6 +268,14 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         st.info("Aggregate charts need at least one complete pair across selected architectures.")
     else:
         _render_architecture_summary(store, report)
+
+    st.subheader("Family-level comparison")
+    if report is None:
+        st.info("Family summaries need at least one complete pair across selected architectures.")
+    else:
+        _render_family_comparison(
+            store, report, family_reports, len(selected_case_families),
+        )
 
     st.subheader("Architecture outcomes")
     _render_outcome_table(
@@ -284,6 +349,187 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             st.json(to_dict(report), expanded=False)
 
 
+def _family_comparisons(
+    store, pairs, rows, family_by_scenario, baseline, setting_overrides,
+):
+    scenario_by_run = {row.run_id: row.scenario_id for row in rows}
+    pairs_by_family: dict[ScenarioFamily | str, list[ComparisonPair]] = defaultdict(list)
+    for pair in pairs:
+        scenario_id = scenario_by_run[pair.run_ids[0]]
+        pairs_by_family[family_by_scenario[scenario_id]].append(pair)
+    family_order = {family: index for index, family in enumerate(ScenarioFamily)}
+    return tuple(
+        (
+            family,
+            compare_runs(
+                store,
+                tuple(family_pairs),
+                baseline_arm=baseline,
+                profile_setting_overrides=setting_overrides,
+            ),
+        )
+        for family, family_pairs in sorted(
+            pairs_by_family.items(),
+            key=lambda item: family_order.get(item[0], len(family_order)),
+        )
+    )
+
+
+def _filter_scenarios_to_families(family_by_scenario, scenario_ids):
+    selected_families = set(st.session_state.get("overview_families", ()))
+    selected_scenarios = st.session_state.get("overview_scenarios", scenario_ids)
+    st.session_state["overview_scenarios"] = tuple(
+        scenario_id for scenario_id in selected_scenarios
+        if family_by_scenario[scenario_id] in selected_families
+    )
+
+
+def _render_family_comparison(store, report, family_reports, family_count):
+    if not family_reports:
+        st.info("No selected family has a complete case pair across these architectures.")
+        return
+
+    family_rows = []
+    quality_by_family = {}
+    summary_by_family = {}
+    effort_by_family = {}
+    for family, family_report in family_reports:
+        quality = _quality_points(store, family_report)
+        quality_by_family[family] = quality
+        summary_by_family[family] = {
+            summary.arm: summary for summary in family_report.summaries
+        }
+        effort_by_family[family] = {}
+        comparisons_by_arm: dict[ExperimentArm, list] = defaultdict(list)
+        for comparison in family_report.comparisons:
+            comparisons_by_arm[comparison.arm].append(comparison)
+        for summary in family_report.summaries:
+            aggregate = summary.aggregate
+            comparisons = comparisons_by_arm[summary.arm]
+            priced_cases = sum(
+                item.metrics.cost.unknown_charge_count == 0 for item in comparisons
+            )
+            effort_values = [item.metrics.human_handling_ms for item in comparisons]
+            effort_by_family[family][summary.arm] = fmean(effort_values) / 60_000
+            known_cost = _currency(aggregate.average_known_cost_usd)
+            family_rows.append({
+                "Family": _FAMILY_LABELS.get(family, "Other"),
+                "Architecture": _ARM_LABELS[summary.arm],
+                "Paired cases": family_report.pair_count,
+                "Timed cases": (
+                    f"{aggregate.latency_sample_count}/{family_report.pair_count}"
+                ),
+                "Mean elapsed (s)": (
+                    "Unavailable" if aggregate.average_latency_ms is None
+                    else f"{aggregate.average_latency_ms / 1000:.1f}"
+                ),
+                "Analyst effort / case (min)": (
+                    f"{effort_by_family[family][summary.arm]:.2f} · "
+                    f"{len(effort_values)}/{family_report.pair_count}"
+                ),
+                "Priced cases": f"{priced_cases}/{family_report.pair_count}",
+                "Mean known cost / case (USD)": (
+                    known_cost if known_cost == "Unavailable" else f"${known_cost}"
+                ),
+                "Judgment accuracy": quality[summary.arm]["judgment_accuracy"]["label"],
+                "Required-action coverage": (
+                    quality[summary.arm]["required_action_coverage"]["label"]
+                ),
+            })
+
+    pooled_quality = _quality_points(store, report)
+    macro_rows = []
+    for pooled_summary in report.summaries:
+        arm = pooled_summary.arm
+        summaries = [items[arm] for items in summary_by_family.values()]
+        timed_values = [
+            item.aggregate.average_latency_ms
+            for item in summaries
+            if item.aggregate.average_latency_ms is not None
+        ]
+        cost_values = [
+            Decimal(item.aggregate.average_known_cost_usd) for item in summaries
+        ]
+        effort_values = [
+            effort[arm] for effort in effort_by_family.values() if arm in effort
+        ]
+        judgment_values = [
+            quality[arm]["judgment_accuracy"]["value"]
+            for quality in quality_by_family.values()
+            if quality[arm]["judgment_accuracy"]["value"] is not None
+        ]
+        action_values = [
+            quality[arm]["required_action_coverage"]["value"]
+            for quality in quality_by_family.values()
+            if quality[arm]["required_action_coverage"]["value"] is not None
+        ]
+        macro_rows.append({
+            "Architecture": _ARM_LABELS[arm],
+            "Equal-family mean elapsed (s)": _macro_mean(
+                [value / 1000 for value in timed_values], family_count, " s",
+            ),
+            "Equal-family analyst effort (min)": _macro_mean(
+                effort_values, family_count, " min",
+            ),
+            "Families with effort": f"{len(effort_values)}/{family_count}",
+            "Families with time": f"{len(timed_values)}/{family_count}",
+            "Equal-family known cost / case (USD)": _macro_cost(
+                cost_values, family_count,
+            ),
+            "Families with cost": f"{len(cost_values)}/{family_count}",
+            "Equal-family judgment accuracy": _macro_mean(
+                judgment_values, family_count, "%",
+            ),
+            "Pooled judgment accuracy": pooled_quality[arm]["judgment_accuracy"]["label"],
+            "Equal-family required-action coverage": _macro_mean(
+                action_values, family_count, "%",
+            ),
+            "Pooled required-action coverage": (
+                pooled_quality[arm]["required_action_coverage"]["label"]
+            ),
+        })
+
+    st.caption(
+        "The charts above summarize selected complete pairs. This table gives each "
+        "represented family equal weight; every metric shows how many selected families "
+        "had usable data. "
+        "Known cost is a subtotal when charges are unknown; priced cases have complete totals."
+    )
+    st.markdown("**Results by family**")
+    st.dataframe(family_rows, hide_index=True, width="stretch", key="overview_family_results")
+    st.markdown("**Equal-family macro average**")
+    st.dataframe(macro_rows, hide_index=True, width="stretch", key="overview_family_macro")
+
+
+def _quality_points(store, report):
+    option = _aggregate_quality_option(store, report)
+    points = {}
+    for position, summary in enumerate(report.summaries):
+        points[summary.arm] = {}
+        for index, criterion in enumerate((
+            "judgment_accuracy", "required_action_coverage",
+        )):
+            point = option["series"][index]["data"][position]
+            points[summary.arm][criterion] = {
+                "label": point["label"]["formatter"],
+                "value": point["value"],
+            }
+    return points
+
+
+def _macro_mean(values, family_count, suffix):
+    if not values:
+        return f"Unavailable · 0/{family_count} families"
+    return f"{fmean(values):.1f}{suffix} · {len(values)}/{family_count} families"
+
+
+def _macro_cost(values, family_count):
+    if not values:
+        return f"Unavailable · 0/{family_count} families"
+    mean = sum(values, Decimal("0")) / Decimal(len(values))
+    return f"${mean.quantize(Decimal('0.000001')):.6f} · {len(values)}/{family_count} families"
+
+
 def _experiment_source(store, manifest: StoredExperimentManifest):
     """Load the declared scope and saved summaries for one experiment trial."""
     try:
@@ -293,6 +539,11 @@ def _experiment_source(store, manifest: StoredExperimentManifest):
             for profile in document["profiles"]
             for scenario_id in profile["scenario_ids"]
         ))
+        family_by_scenario = {
+            scenario_id: ScenarioFamily(profile["scenario_family"])
+            for profile in document["profiles"]
+            for scenario_id in profile["scenario_ids"]
+        }
         arms = tuple(ExperimentArm(value) for value in document["arms"])
         baseline = ExperimentArm(document["baseline_arm"])
         setting_overrides = tuple(document["profile_setting_overrides"])
@@ -308,7 +559,23 @@ def _experiment_source(store, manifest: StoredExperimentManifest):
         if snapshot is None:
             raise RunStoreError("Experiment membership references a missing run")
         summaries.append(snapshot.summary)
-    return tuple(summaries), scenario_ids, arms, baseline, setting_overrides
+    return (
+        tuple(summaries), scenario_ids, family_by_scenario, arms, baseline, setting_overrides,
+    )
+
+
+def _scenario_family(scenario_id):
+    prefixes = (
+        ("frontier-phishing-", ScenarioFamily.PHISHING),
+        ("frontier-endpoint-malware-", ScenarioFamily.ENDPOINT_MALWARE),
+        ("frontier-cloud-workload-", ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD),
+        ("frontier-insider-risk-", ScenarioFamily.INSIDER_RISK),
+        ("frontier-dlp-exfiltration-", ScenarioFamily.DLP_EXFILTRATION),
+    )
+    for prefix, family in prefixes:
+        if scenario_id.startswith(prefix):
+            return family
+    return "other"
 
 
 def _label_coverage(store, group_rows, scenario_ids):

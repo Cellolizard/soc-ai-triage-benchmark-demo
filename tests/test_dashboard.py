@@ -15,7 +15,8 @@ from soc_demo.bec_profile import bec_investigation
 from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
 from soc_demo.demo import DEMO_VERSION, run_demo
-from soc_demo.domain import ExperimentArm
+from soc_demo.domain import ExperimentArm, ScenarioFamily
+from soc_demo.evaluation_reporting import evaluate_corpus_runs
 from soc_demo.experiment_manifest import load_experiment_manifest
 from soc_demo.human_tasks import HumanLaborRate, HumanTaskStatus
 from soc_demo.run_capture import capture_run
@@ -402,12 +403,17 @@ class DashboardTest(unittest.TestCase):
             headings.index("Architecture outcomes"),
             headings.index("Case-level comparison"),
         )
-        self.assertIn("Run status", app.dataframe[0].value.columns)
+        self.assertIn("Run status", table_with(app, "Run status").columns)
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(len(comparison), len(ExperimentArm))
         self.assertEqual(set(comparison["Paired scenarios"]), {"3"})
         self.assertEqual(set(comparison["Complete timing pairs"]), {"3"})
-        mean_costs = table_with(app, "Mean known cost / case (USD)")
+        mean_costs = next(
+            item.value for item in app.dataframe
+            if {"Mean known cost / case (USD)", "Paired scenarios"}.issubset(
+                item.value.columns
+            )
+        )
         self.assertTrue(
             mean_costs["Mean known cost / case (USD)"].astype(str)
             .str.fullmatch(r"\d+\.\d{6}").all()
@@ -564,7 +570,9 @@ class DashboardTest(unittest.TestCase):
                     )
                     for run in runs
                 )
-                store.save_experiment_runs(manifest, snapshots)
+                store.save_experiment_runs(
+                    manifest, snapshots, evaluate_corpus_runs(runs),
+                )
 
         before = self.path.read_bytes()
         app = self.app()
@@ -577,6 +585,57 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(app.error)
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(set(comparison["Paired scenarios"]), {"2"})
+        family_rows = table_with(app, "Family")
+        self.assertEqual(
+            set(family_rows["Family"]), {"Endpoint malware", "Phishing"},
+        )
+        self.assertEqual(len(family_rows), 2 * len(ExperimentArm))
+        self.assertEqual(set(family_rows["Paired cases"]), {1})
+        family_caption = " ".join(item.value for item in app.caption)
+        self.assertIn("each represented family equal weight", family_caption)
+        self.assertNotIn("weight each complete case equally", family_caption)
+        family_macro = table_with(app, "Equal-family mean elapsed (s)")
+        self.assertEqual(len(family_macro), len(ExperimentArm))
+        self.assertEqual(set(family_macro["Families with time"]), {"2/3"})
+        self.assertEqual(set(family_macro["Families with effort"]), {"2/3"})
+        self.assertEqual(set(family_macro["Families with cost"]), {"2/3"})
+        self.assertTrue(
+            family_macro["Equal-family judgment accuracy"].str.contains("2/3").all()
+        )
+        for _, macro_row in family_macro.iterrows():
+            arm_rows = family_rows.loc[
+                family_rows["Architecture"] == macro_row["Architecture"]
+            ]
+            family_times = [float(value) for value in arm_rows["Mean elapsed (s)"]]
+            macro_time = float(
+                macro_row["Equal-family mean elapsed (s)"].split(" s", 1)[0]
+            )
+            self.assertLessEqual(
+                abs(macro_time - sum(family_times) / len(family_times)), 0.051,
+            )
+            family_scores = [
+                float(value.split("%", 1)[0]) for value in arm_rows["Judgment accuracy"]
+            ]
+            macro_score = float(
+                macro_row["Equal-family judgment accuracy"].split("%", 1)[0]
+            )
+            self.assertLessEqual(
+                abs(macro_score - sum(family_scores) / len(family_scores)), 0.051,
+            )
+            family_effort = [
+                float(value.split(" ·", 1)[0])
+                for value in arm_rows["Analyst effort / case (min)"]
+            ]
+            macro_effort = float(
+                macro_row["Equal-family analyst effort (min)"].split(" min", 1)[0]
+            )
+            self.assertLessEqual(
+                abs(macro_effort - sum(family_effort) / len(family_effort)), 0.006,
+            )
+            self.assertTrue(
+                arm_rows["Mean known cost / case (USD)"].str.startswith("$").all()
+            )
+
         excluded = next(
             item.value for item in app.dataframe
             if "Missing or duplicate architectures" in item.value.columns
@@ -586,6 +645,15 @@ class DashboardTest(unittest.TestCase):
         ]
         self.assertEqual(len(cloud_case), 1)
         self.assertIn("LLM-only", cloud_case.iloc[0]["Missing or duplicate architectures"])
+
+        app.multiselect(key="overview_families").set_value([
+            ScenarioFamily.ENDPOINT_MALWARE,
+        ]).run()
+        filtered = table_with(app, "Family")
+        self.assertEqual(set(filtered["Family"]), {"Endpoint malware"})
+        filtered_macro = table_with(app, "Equal-family mean elapsed (s)")
+        self.assertEqual(set(filtered_macro["Families with time"]), {"1/1"})
+
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 
