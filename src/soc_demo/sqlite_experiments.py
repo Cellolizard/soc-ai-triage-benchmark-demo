@@ -217,13 +217,15 @@ def _stored_manifest(manifest: ExperimentManifest) -> StoredExperimentManifest:
 
 def _validate_manifest_object(manifest: ExperimentManifest, document: dict[str, Any]) -> None:
     if (
-        document.get("schema_version") != 3
+        document.get("schema_version") != 4
         or document.get("experiment_id") != manifest.experiment_id
         or document.get("run_group") != manifest.run_group
         or document.get("trial_index") != manifest.trial_index
         or document.get("mode") != manifest.mode.value
         or document.get("baseline_arm") != manifest.baseline_arm.value
         or document.get("arms") != [arm.value for arm in manifest.arms]
+        or document.get("profile_setting_overrides")
+        != list(manifest.profile_setting_overrides)
         or not isinstance(document.get("profiles"), list)
         or len(document["profiles"]) != len(manifest.profiles)
     ):

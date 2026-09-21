@@ -18,7 +18,7 @@ from .scenario_profiles import load_corpus_profile
 
 _MANIFEST_FIELDS = {
     "schema_version", "experiment_id", "run_group", "trial_index", "mode",
-    "baseline_arm", "arms", "profiles",
+    "baseline_arm", "arms", "profile_setting_overrides", "profiles",
 }
 _PROFILE_FIELDS = {
     "path", "content_hash", "profile_id", "profile_version", "scenario_family",
@@ -75,6 +75,7 @@ class ExperimentManifest:
     mode: RunMode
     baseline_arm: ExperimentArm
     arms: tuple[ExperimentArm, ...]
+    profile_setting_overrides: tuple[str, ...]
     profiles: tuple[ManifestProfile, ...]
     manifest_json: str
     manifest_hash: str
@@ -105,8 +106,8 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         raise WorkflowError("experiment manifest must be a JSON object")
     _require_fields(document, _MANIFEST_FIELDS, "experiment manifest")
 
-    if type(document["schema_version"]) is not int or document["schema_version"] != 3:
-        raise WorkflowError("experiment manifest schema_version must be 3")
+    if type(document["schema_version"]) is not int or document["schema_version"] != 4:
+        raise WorkflowError("experiment manifest schema_version must be 4")
     experiment_id = _match_identifier(
         document["experiment_id"], _EXPERIMENT_ID_PATTERN, "experiment_id",
     )
@@ -137,6 +138,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
     profiles = []
     seen_paths: set[Path] = set()
     seen_scenarios: set[str] = set()
+    available_profile_settings: set[str] = set()
     for entry in profile_entries:
         if not isinstance(entry, dict):
             raise WorkflowError("each profile entry must be a JSON object")
@@ -169,6 +171,8 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
             raise WorkflowError(
                 f"profile trial_index must match the manifest: {profile_path.name}"
             )
+        for factory in profile.factories.values():
+            available_profile_settings.update(factory.configuration.settings)
 
         scenario_ids = _scenario_ids(entry["scenario_ids"])
         scenarios_by_id = {
@@ -205,6 +209,11 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
             inputs=inputs,
         ))
 
+    profile_setting_overrides = _profile_setting_overrides(
+        document["profile_setting_overrides"],
+        available_profile_settings | {"corpus_execution"},
+    )
+
     return ExperimentManifest(
         manifest_path=manifest_path,
         experiment_id=experiment_id,
@@ -213,6 +222,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         mode=mode,
         baseline_arm=baseline_arm,
         arms=arms,
+        profile_setting_overrides=profile_setting_overrides,
         profiles=tuple(profiles),
         manifest_json=_canonical_json(document),
         manifest_hash=_canonical_hash(document),
@@ -364,6 +374,23 @@ def _arms(value: object) -> tuple[ExperimentArm, ...]:
     if len(set(arms)) != len(arms):
         raise WorkflowError("arms must not contain duplicates")
     return arms
+
+
+def _profile_setting_overrides(
+    value: object,
+    available_settings: set[str],
+) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise WorkflowError("profile_setting_overrides must be a list of setting names")
+    if len(set(value)) != len(value):
+        raise WorkflowError("profile_setting_overrides must not contain duplicates")
+    unknown = set(value) - available_settings
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise WorkflowError(f"profile setting overrides are not present in profile settings: {names}")
+    return tuple(value)
 
 
 def _scenario_ids(value: object) -> tuple[str, ...]:

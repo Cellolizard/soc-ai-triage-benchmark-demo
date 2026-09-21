@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "experiment_id": "frontier-bank-cross-family-mock-v1",
   "run_group": "frontier-bank-cross-family-mock-v1",
   "trial_index": 0,
@@ -11,6 +11,15 @@
     "api_llm",
     "api_llm_typesafe",
     "api_typesafe"
+  ],
+  "profile_setting_overrides": [
+    "corpus_execution",
+    "decision_postprocessors",
+    "decision_routing",
+    "max_mcp_tool_calls",
+    "mock_script_version",
+    "payment_max_age_ms",
+    "profile"
   ],
   "profiles": [
     {

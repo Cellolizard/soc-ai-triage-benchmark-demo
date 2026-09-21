@@ -23,12 +23,28 @@ def compare_runs(
     pairs: Sequence[ComparisonPair],
     *,
     baseline_arm: ExperimentArm,
+    profile_setting_overrides: tuple[str, ...] = (),
 ) -> ComparisonReport:
     """Load compatible run pairs and report baseline-subtracted differences.
 
     Unknown charges and durations are excluded from their respective paired
     means. Known cost subtotals, action measurements, and failures include every
-    selected run.
+    selected run. Profile-specific settings remain comparable unless their names
+    appear in the experiment manifest's override list.
+
+    Args:
+        store: Store containing every selected run snapshot.
+        pairs: Explicit case pairings, with one run per selected arm.
+        baseline_arm: Architecture used to calculate each paired difference.
+        profile_setting_overrides: Manifest-declared settings that may vary
+            between profiles while each individual case remains internally
+            consistent.
+
+    Returns:
+        A comparison report with paired measurements and per-metric sample counts.
+
+    Raises:
+        ComparisonError: If a run is missing or selected runs are incompatible.
     """
     if not isinstance(baseline_arm, ExperimentArm):
         raise ComparisonError("baseline_arm must be an ExperimentArm value")
@@ -51,7 +67,11 @@ def compare_runs(
                 raise ComparisonError("store.get must return a RunSnapshot value")
             snapshots.append(snapshot)
         loaded.append((pair, tuple(snapshots)))
-    validate_pairs(tuple(loaded), baseline_arm)
+    validate_pairs(
+        tuple(loaded),
+        baseline_arm,
+        profile_setting_overrides=profile_setting_overrides,
+    )
 
     first_snapshots = loaded[0][1]
     arms = {snapshot.summary.arm for snapshot in first_snapshots}

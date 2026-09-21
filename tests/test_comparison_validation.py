@@ -357,6 +357,42 @@ class ComparisonValidationTest(unittest.TestCase):
                 label = "configuration" if name == "unclassified_option" else name
                 self.assert_invalid((paired(self.snapshots), paired(second, "second")), label)
 
+    def test_profile_setting_variation_requires_an_explicit_allowlist(self):
+        changed_runs = []
+        for arm in ExperimentArm:
+            snapshot = make_snapshot(arm, run_id=f"family-{arm.value}")
+            settings = dict(snapshot.to_dict()["experiment_input"]["spec"][
+                "configuration"]["settings"])
+            settings["mock_script_version"] = "family-specific-mock-v9"
+            changed_runs.append(changed(snapshot, CONFIG + "settings", settings))
+        pairs = (paired(self.snapshots), paired(tuple(changed_runs), "family-two"))
+
+        with self.assertRaisesRegex(ComparisonError, "configuration.settings"):
+            validate_pairs(pairs, self.baseline)
+
+        self.assertIsNone(validate_pairs(
+            pairs,
+            self.baseline,
+            profile_setting_overrides=("mock_script_version",),
+        ))
+
+    def test_profile_override_does_not_hide_other_setting_changes(self):
+        changed_runs = []
+        for arm in ExperimentArm:
+            snapshot = make_snapshot(arm, run_id=f"family-{arm.value}")
+            settings = dict(snapshot.to_dict()["experiment_input"]["spec"][
+                "configuration"]["settings"])
+            settings["mock_script_version"] = "family-specific-mock-v9"
+            settings["default_enrichment_version"] = "unexpected-enrichment-v9"
+            changed_runs.append(changed(snapshot, CONFIG + "settings", settings))
+
+        with self.assertRaisesRegex(ComparisonError, "configuration.settings"):
+            validate_pairs(
+                (paired(self.snapshots), paired(tuple(changed_runs), "family-two")),
+                self.baseline,
+                profile_setting_overrides=("mock_script_version",),
+            )
+
     def test_api_only_policy_latency_must_remain_stable(self):
         second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}") for arm in ExperimentArm)
         for missing in (False, True):

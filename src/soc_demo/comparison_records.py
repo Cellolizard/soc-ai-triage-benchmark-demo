@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .domain import ArtifactRef, CacheMode, ExperimentArm, ModelReference, RunMode, SchemaError
+from .domain import (
+    ArtifactRef, CacheMode, ExperimentArm, ModelReference, RunMode, ScenarioFamily,
+    SchemaError,
+)
 from .metric_records import AggregateMetrics, RunMetrics
 
 
@@ -34,6 +37,60 @@ class ComparisonPair:
         if len(set(run_ids)) != len(run_ids):
             raise ComparisonError("run IDs within a pair must be unique")
         object.__setattr__(self, "run_ids", run_ids)
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentCaseRun:
+    """Identify one architecture run and its terminal outcome in a case cohort."""
+
+    arm: ExperimentArm
+    run_id: str
+    terminal_outcome: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentCaseCoverage:
+    """Describe saved and missing architecture slots for one declared case."""
+
+    scenario_id: str
+    scenario_family: ScenarioFamily
+    profile_id: str
+    profile_version: str
+    runs: tuple[ExperimentCaseRun, ...]
+    missing_arms: tuple[ExperimentArm, ...]
+
+    @property
+    def is_complete(self) -> bool:
+        """Return whether the case has one saved run for every selected arm."""
+        return not self.missing_arms
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentComparisonReport:
+    """Summarize experiment coverage and compare complete case cohorts."""
+
+    experiment_id: str
+    manifest_hash: str
+    trial_index: int
+    baseline_arm: ExperimentArm
+    arms: tuple[ExperimentArm, ...]
+    cases: tuple[ExperimentCaseCoverage, ...]
+    comparison: ComparisonReport | None
+
+    @property
+    def scenario_count(self) -> int:
+        """Return the number of scenarios declared in the manifest."""
+        return len(self.cases)
+
+    @property
+    def paired_case_count(self) -> int:
+        """Return the number of cases included in paired outcome metrics."""
+        return 0 if self.comparison is None else self.comparison.pair_count
+
+    @property
+    def incomplete_case_count(self) -> int:
+        """Return the number of declared cases missing at least one selected arm."""
+        return sum(not case.is_complete for case in self.cases)
 
 
 @dataclass(frozen=True, slots=True)

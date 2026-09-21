@@ -35,16 +35,34 @@ _MISSING = object()
 def validate_pairs(
     pairs: tuple[tuple[ComparisonPair, tuple[RunSnapshot, ...]], ...],
     baseline_arm: ExperimentArm,
+    *,
+    profile_setting_overrides: tuple[str, ...] = (),
 ) -> None:
     """Require compatible controls and stable treatments for every selected run.
 
     Scenario inputs and seeds may vary between pairs. Requested model references
     must agree throughout the corpus, including runs that failed before inference.
+
+    Args:
+        pairs: Explicit pair descriptors and their loaded snapshots.
+        baseline_arm: Architecture present in every pair.
+        profile_setting_overrides: Manifest-declared setting names excluded from
+            cross-profile treatment equality checks.
+
+    Raises:
+        ComparisonError: If pair membership or shared controls are inconsistent.
     """
     if not pairs:
         raise ComparisonError("pairs must not be empty")
     if not isinstance(baseline_arm, ExperimentArm):
         raise ComparisonError("baseline_arm must be an ExperimentArm value")
+    if (
+        not isinstance(profile_setting_overrides, tuple)
+        or any(not isinstance(name, str) or not name.strip()
+               for name in profile_setting_overrides)
+        or len(set(profile_setting_overrides)) != len(profile_setting_overrides)
+    ):
+        raise ComparisonError("profile_setting_overrides must contain unique setting names")
 
     pair_ids: set[str] = set()
     run_ids: set[str] = set()
@@ -141,7 +159,7 @@ def validate_pairs(
                         )
                     models[name] = model
 
-            treatment = _arm_treatment(configuration)
+            treatment = _arm_treatment(configuration, profile_setting_overrides)
             if arm in configurations:
                 previous = configurations[arm]
                 for name in _CONFIGURATION_FIELDS:
@@ -163,15 +181,21 @@ def _required(record: dict[str, Any], name: str, label: str) -> Any:
     return record[name]
 
 
-def _arm_treatment(configuration: dict[str, Any]) -> dict[str, Any]:
+def _arm_treatment(
+    configuration: dict[str, Any],
+    profile_setting_overrides: tuple[str, ...],
+) -> dict[str, Any]:
     """Return arm controls without references pinned to individual scenarios."""
     treatment = {name: value for name, value in configuration.items()
                  if name not in {"configuration_id", "seed"}}
     settings = treatment.get("settings")
     if isinstance(settings, dict):
-        treatment["settings"] = _arm_settings(
+        arm_settings = _arm_settings(
             settings, ExperimentArm(configuration["arm"]),
         )
+        for name in profile_setting_overrides:
+            arm_settings.pop(name, None)
+        treatment["settings"] = arm_settings
     return treatment
 
 

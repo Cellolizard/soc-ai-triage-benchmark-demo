@@ -49,6 +49,14 @@ class ExperimentManifestTest(unittest.TestCase):
                 ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD,
             },
         )
+        self.assertEqual(
+            manifest.profile_setting_overrides,
+            (
+                "corpus_execution", "decision_postprocessors", "decision_routing",
+                "max_mcp_tool_calls", "mock_script_version", "payment_max_age_ms",
+                "profile",
+            ),
+        )
         self.assertEqual(len(manifest.manifest_hash), 64)
         self.assertEqual(
             hashlib.sha256(manifest.manifest_json.encode("utf-8")).hexdigest(),
@@ -83,13 +91,18 @@ class ExperimentManifestTest(unittest.TestCase):
                 "input_hashes": input_hashes,
             })
         manifest = {
-            "schema_version": 3,
+            "schema_version": 4,
             "experiment_id": "frontier-cross-family-v1",
             "run_group": "frontier-cross-family-v1",
             "trial_index": 0,
             "mode": "mock",
             "baseline_arm": "api_only",
             "arms": [arm.value for arm in ExperimentArm],
+            "profile_setting_overrides": [
+                "corpus_execution", "decision_postprocessors", "decision_routing",
+                "max_mcp_tool_calls", "mock_script_version", "payment_max_age_ms",
+                "profile",
+            ],
             "profiles": profiles,
         }
         manifest.update(overrides)
@@ -136,6 +149,15 @@ class ExperimentManifestTest(unittest.TestCase):
             manifest_path.write_text(json.dumps(data), encoding="utf-8")
 
             with self.assertRaisesRegex(WorkflowError, "content hash"):
+                load_experiment_manifest(manifest_path)
+
+    def test_rejects_profile_setting_override_not_present_in_a_profile(self):
+        with TemporaryDirectory() as directory:
+            manifest_path = self.make_manifest(
+                directory, profile_setting_overrides=["not_a_profile_setting"],
+            )
+
+            with self.assertRaisesRegex(WorkflowError, "not present in profile settings"):
                 load_experiment_manifest(manifest_path)
 
     def test_rejects_a_scenario_not_in_its_pinned_profile(self):
