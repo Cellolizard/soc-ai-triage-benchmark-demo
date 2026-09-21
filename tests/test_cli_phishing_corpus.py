@@ -150,7 +150,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
 
         load_dotenv.assert_not_called()
 
-    def test_live_environment_skips_a_mounted_pipe_without_interactive_input(self):
+    def test_live_environment_reads_a_mounted_pipe_without_a_tty(self):
         with TemporaryDirectory() as directory:
             env_path = Path(directory) / ".env"
             os.mkfifo(env_path)
@@ -158,25 +158,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
                 patch.dict(os.environ, {}, clear=True),
                 patch("soc_demo.cli.Path.cwd", return_value=Path(directory)),
                 patch("soc_demo.cli.sys.stdin", io.StringIO()),
-                patch("soc_demo.cli.load_dotenv") as load_dotenv,
-            ):
-                _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
-
-        load_dotenv.assert_not_called()
-
-    def test_live_environment_reads_mounted_pipe_with_interactive_output(self):
-        class InteractiveOutput(io.StringIO):
-            def isatty(self):
-                return True
-
-        with TemporaryDirectory() as directory:
-            env_path = Path(directory) / ".env"
-            os.mkfifo(env_path)
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch("soc_demo.cli.Path.cwd", return_value=Path(directory)),
-                patch("soc_demo.cli.sys.stdin", io.StringIO()),
-                patch("soc_demo.cli.sys.stdout", InteractiveOutput()),
+                patch("soc_demo.cli.sys.stdout", io.StringIO()),
                 patch("soc_demo.cli.load_dotenv") as load_dotenv,
             ):
                 _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))

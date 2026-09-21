@@ -6,7 +6,6 @@ import argparse
 import importlib.util
 import json
 import os
-import stat
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -304,12 +303,7 @@ def _load_live_provider_environment(
         required.add("TYPESAFE_API_KEY")
     if any(not os.environ.get(name) for name in required):
         env_path = Path.cwd() / ".env"
-        try:
-            is_pipe = stat.S_ISFIFO(env_path.stat().st_mode)
-        except OSError:
-            is_pipe = False
-        if not is_pipe or sys.stdin.isatty() or sys.stdout.isatty():
-            load_dotenv(env_path, override=False)
+        load_dotenv(env_path, override=False)
     return tuple(sorted(name for name in required if not os.environ.get(name)))
 
 
