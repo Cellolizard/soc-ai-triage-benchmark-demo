@@ -10,7 +10,7 @@ from .errors import WorkflowError
 from .mcp import McpToolDefinition
 
 
-LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v4"
+LOOKUP_CATALOG_VERSION = "soc-lookup-catalog-v5"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +91,26 @@ _LOOKUPS = (
     _Lookup(
         "lookup_cloud_activity", "Google Cloud", "audit_log_lookup",
         "Look up cloud audit activity for a principal.", "The principal ID to investigate.",
+    ),
+    _Lookup(
+        'lookup_data_profile', 'Google Sensitive Data Protection', 'data_profile_lookup',
+        'Look up the classification profile for an exact dataset.', 'The full dataset resource name.',
+    ),
+    _Lookup(
+        'lookup_change_record', 'ServiceNow', 'change_record_lookup',
+        'Look up an attributable change record and its approved action scope.', 'The change record ID.',
+    ),
+    _Lookup(
+        'lookup_export_scope', 'Frontier Data Access Registry', 'export_scope_lookup',
+        'Look up the current exact export permission, owner, and preservation records.', 'The bank-controlled staging bucket URI.',
+    ),
+    _Lookup(
+        'lookup_dlp_activity', 'Microsoft Purview Endpoint DLP', 'dlp_activity_lookup',
+        'Look up enforcement and policy scope for one endpoint upload attempt.', 'The exact attempt ID from the alert.',
+    ),
+    _Lookup(
+        'lookup_file_lineage', 'Frontier File Registry', 'file_lineage_lookup',
+        'Look up an attributable file-to-dataset lineage record.', 'The exact file SHA-256 hash.',
     ),
 )
 
