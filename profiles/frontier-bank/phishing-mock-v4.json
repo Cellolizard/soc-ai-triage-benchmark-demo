@@ -1,0 +1,273 @@
+{
+  "schema_version": 5,
+  "scenario_family": "phishing",
+  "profile_id": "frontier-bank-phishing-mock",
+  "version": "4",
+  "run_group": "frontier-phishing-mock-4",
+  "seed": 7,
+  "trial_index": 0,
+  "workflow_version": "phishing-corpus-v3",
+  "policy_version": "phishing-assessment-v4",
+  "configuration_version": "4",
+  "analyst_version": "scripted-analyst-v2",
+  "scenario_directory": "../../scenarios/frontier-bank/phishing",
+  "sop_catalog": "../../sops/frontier-bank/requirements.json",
+  "mock_scripts": "../../mock_scripts/frontier-bank/phishing-v3.json",
+  "approval_simulation_scripts": "../../mock_scripts/frontier-bank/phishing-approval-v2.json",
+  "decision_routing": {
+    "api_llm": {
+      "version": "phishing-api-llm-routing-v2",
+      "routes": [
+        {
+          "question_id": "message_assessment",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "credential_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "application_access_exposure",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "payload_execution",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "financial_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "instruction_verification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "privileged_access_exposure",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        }
+      ]
+    },
+    "api_typesafe": {
+      "version": "phishing-api-typesafe-routing-v2",
+      "routes": [
+        {
+          "question_id": "message_assessment",
+          "primary_executor": "typesafe",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "credential_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "application_access_exposure",
+          "primary_executor": "typesafe",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "payload_execution",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "financial_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "instruction_verification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "privileged_access_exposure",
+          "primary_executor": "typesafe",
+          "comparison_executors": []
+        }
+      ]
+    },
+    "api_llm_typesafe": {
+      "version": "phishing-hybrid-routing-v2",
+      "routes": [
+        {
+          "question_id": "message_assessment",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "credential_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "application_access_exposure",
+          "primary_executor": "typesafe",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "payload_execution",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "financial_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "instruction_verification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "privileged_access_exposure",
+          "primary_executor": "typesafe",
+          "comparison_executors": [
+            "llm"
+          ]
+        }
+      ]
+    }
+  },
+  "payment_max_age_ms": 3600000,
+  "max_mcp_tool_calls": 10,
+  "policy_latency_ms": 10,
+  "cache_latency_ms": 5,
+  "provider_calls": {
+    "model_latency_ms": 5,
+    "model_input_tokens": 100,
+    "model_output_tokens": 20,
+    "model_input_cost_per_1k_usd": "0.001",
+    "model_output_cost_per_1k_usd": "0.002",
+    "typesafe_latency_ms": 5,
+    "typesafe_input_tokens": 50,
+    "typesafe_output_tokens": 10,
+    "typesafe_input_cost_per_1k_usd": "0.001",
+    "typesafe_output_cost_per_1k_usd": "0.002"
+  },
+  "analyst_rates": [
+    {
+      "tier": "tier_1",
+      "annual_loaded_cost_usd": "104000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_2",
+      "annual_loaded_cost_usd": "156000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_3",
+      "annual_loaded_cost_usd": "208000",
+      "annual_workable_hours": "2080"
+    }
+  ],
+  "review_timing": [
+    {
+      "tier": "tier_1",
+      "queue_delay_ms": 120000,
+      "active_handling_time_ms": 90000
+    },
+    {
+      "tier": "tier_2",
+      "queue_delay_ms": 300000,
+      "active_handling_time_ms": 180000
+    },
+    {
+      "tier": "tier_3",
+      "queue_delay_ms": 900000,
+      "active_handling_time_ms": 600000
+    }
+  ],
+  "analyst_responses": {
+    "frontier-phishing-bec-pending-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-bec-sent-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-credential-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-legitimate-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "legitimate"
+      }
+    },
+    "frontier-phishing-malware-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-multibranch-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-cloud-privileged-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "completed",
+        "response": "malicious"
+      }
+    },
+    "frontier-phishing-undetermined-001": {
+      "phishing-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      },
+      "phishing-message-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      }
+    }
+  }
+}
