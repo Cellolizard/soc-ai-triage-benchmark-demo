@@ -54,6 +54,37 @@ explain their evidence boundaries and simulated outcomes.
 4. Inspect `failures`, provider usage, evaluations, and saved traces. A saved
    result can include a provider failure. Missing prices remain unknown charges.
 
+## Validate one live case per family
+
+The [live validation manifest](cross-family-live-v1.json) pins one case from each
+of the five families and all five architectures. It uses a separate experiment
+ID and run group from the mock cohort. The request ceiling covers up to four
+LLM-only turns per case, one API + LLM request, one API + TypeSafe request, and
+two hybrid requests. Actual usage can be lower.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m soc_demo experiment \
+  --manifest experiments/frontier-bank/cross-family-live-v1.json \
+  --database data/five-family-live-v1.sqlite3 \
+  --scenario frontier-phishing-credential-001 \
+  --scenario frontier-endpoint-malware-workstation-001 \
+  --scenario frontier-cloud-workload-gce-compromise-001 \
+  --scenario frontier-insider-risk-internal-export-001 \
+  --scenario frontier-dlp-blocked-upload-001 \
+  --arm api_only \
+  --arm llm_only \
+  --arm api_llm \
+  --arm api_typesafe \
+  --arm api_llm_typesafe \
+  --confirm-live-provider-calls \
+  --max-provider-calls 40
+```
+
+The CLI loads missing provider settings from the project-root `.env`. After the
+command finishes, open the same database with `soc_demo dashboard --database`.
+Check failures and recorded provider activity before interpreting the scores.
+Saving a result does not imply that every provider or decision succeeded.
+
 Every architecture uses the same full SOP Markdown for its case. TypeSafe context
 limits remain recorded failures; the harness does not retry with a shorter SOP.
 Mock decisions are authored independently of the ground-truth labels. They test
