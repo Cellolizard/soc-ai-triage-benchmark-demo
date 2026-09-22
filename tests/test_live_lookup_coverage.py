@@ -25,6 +25,8 @@ class LiveLookupCoverageTest(unittest.TestCase):
              "lookup_change_record", "SCTASK-FB-CLOUD-007-001", EvidenceStatus.AVAILABLE),
             ("dlp-exfiltration-mock-v2.json", "frontier-dlp-blocked-upload-001",
              "lookup_host_context", "fb-wks-data-042", EvidenceStatus.UNAVAILABLE),
+            ("insider-risk-mock-v2.json", "frontier-insider-risk-internal-export-001",
+             "lookup_cloud_resource_context", "gs://frontier-restricted-staging", EvidenceStatus.UNAVAILABLE),
         )
         for filename, scenario_id, name, target, expected in cases:
             with self.subTest(scenario=scenario_id):
@@ -51,6 +53,7 @@ class LiveLookupCoverageTest(unittest.TestCase):
             ("endpoint-malware-mock-v2.json", "endpoint-malware-mock-v3.json"),
             ("compromised-cloud-workload-mock-v1.json", "compromised-cloud-workload-mock-v2.json"),
             ("dlp-exfiltration-mock-v1.json", "dlp-exfiltration-mock-v2.json"),
+            ("insider-risk-mock-v1.json", "insider-risk-mock-v2.json"),
         )
         for old, new in versions:
             with self.subTest(profile=new):
