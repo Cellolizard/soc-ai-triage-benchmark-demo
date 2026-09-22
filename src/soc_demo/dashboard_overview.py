@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from decimal import Decimal
+from html import escape
 from statistics import fmean
 
 import streamlit as st
@@ -1042,9 +1043,11 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
     }
     selected = set(selected_arms)
     data = []
+    descriptions = []
     for arm_index, arm in enumerate(ExperimentArm):
         for scenario_id, scenario_index in index_by_scenario.items():
             row = rows_by_cell.get((scenario_id, arm))
+            snapshot = None
             score = -1
             if row is None:
                 name = "Not run"
@@ -1062,21 +1065,42 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
                     denominator = _criterion_denominator(
                         criterion, snapshot, _decision_question_ids(snapshot),
                     )
-                    name = (
-                        f"{result.score * 100:.0f}% · "
-                        f"{_cell_denominator(criterion, denominator)}"
-                    )
-                    score = round(result.score * 100, 1)
+                    if criterion == "required_action_coverage" and denominator == 0:
+                        name = "N/A · no required actions"
+                    elif criterion == "judgment_accuracy" and denominator == 0:
+                        name = "Unscored"
+                    else:
+                        name = (
+                            f"{result.score * 100:.0f}% · "
+                            f"{_cell_denominator(criterion, denominator)}"
+                        )
+                        score = round(result.score * 100, 1)
+            context = [scenario_id, _ARM_LABELS[arm], name]
+            if row is not None:
+                context.append(row.terminal_outcome.replace("_", " "))
+            if snapshot is not None:
+                context.extend((
+                    f"{snapshot.metrics.action_proposal_count} proposals",
+                    f"{snapshot.metrics.action_dispatch_count} dispatches",
+                ))
+            descriptions.append(": ".join(context))
             cell = {
                 "name": name,
                 "value": [arm_index, scenario_index, score],
+                "tooltip": {"formatter": "<br/>".join(escape(item) for item in context)},
             }
+            if name == "N/A · no required actions":
+                cell["label"] = {"formatter": "N/A\nno required actions"}
             if score < 0:
                 cell["itemStyle"] = {"color": "#292F36"}
             data.append(cell)
 
     option = {
         **_chart_base(),
+        "aria": {"enabled": True, "label": {"description": (
+            f"{_CRITERIA[criterion]} by case and architecture. "
+            + "; ".join(descriptions)
+        )}},
         "tooltip": {"position": "top", "formatter": "{b}"},
         "grid": {"left": 18, "right": 18, "top": 20, "bottom": 88,
                  "containLabel": True},
@@ -1095,7 +1119,7 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
         "visualMap": {
             "min": 0, "max": 100, "show": False,
             "outOfRange": {"color": "#292F36"},
-            "inRange": {"color": ["#344551", "#9E8355", "#4D8E83"]},
+            "inRange": {"color": ["#293A45", "#5A4A2C", "#28584F"]},
         },
         "series": [{
             "name": _CRITERIA[criterion], "type": "heatmap", "data": data,
@@ -1139,8 +1163,9 @@ def _aggregate_quality_option(store: RunStore, report: ComparisonReport) -> dict
             )
             for snapshot in snapshots
         }
+        evaluations_by_run = _evaluations_by_snapshot(store, snapshots)
         samples = _criterion_samples(
-            _evaluations_by_snapshot(store, snapshots),
+            evaluations_by_run,
             scenario_by_run,
             label_counts,
             required_counts,
@@ -1163,6 +1188,12 @@ def _aggregate_quality_option(store: RunStore, report: ComparisonReport) -> dict
                 name = f"{matches}/{denominator} {units[criterion]}{coverage}"
                 value = round(score * 100, 1)
                 label = f"{value:.1f}% · {matches}/{denominator}{coverage}"
+            elif criterion == "required_action_coverage" and expected == 0 and any(
+                _criterion_result(evaluations, criterion) is not None
+                for evaluations in evaluations_by_run.values()
+            ):
+                name = label = "N/A · no required actions"
+                value = None
             else:
                 name = f"Unscored · 0/{expected} {units[criterion]}"
                 value = None

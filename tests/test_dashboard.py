@@ -244,6 +244,50 @@ class DashboardCommandTest(unittest.TestCase):
             ),
         )
 
+    def test_zero_required_actions_are_inapplicable_without_hiding_missing_evaluations(self):
+        from soc_demo.comparison import compare_runs
+        from soc_demo.comparison_records import ComparisonPair
+        from soc_demo.dashboard_overview import (
+            _aggregate_quality_option, _quality_matrix_option,
+        )
+
+        profile = load_corpus_profile(
+            ROOT / "profiles/frontier-bank/dlp-exfiltration-mock-v2.json",
+        )
+        scenario_id = "frontier-dlp-blocked-upload-001"
+        arms = (ExperimentArm.API_ONLY, ExperimentArm.API_LLM)
+        runs = profile.run(scenario_ids=(scenario_id,), arms=arms)
+        snapshots = tuple(
+            capture_run(run.experiment_input, run.triage_result, run.action_result)
+            for run in runs
+        )
+        evaluation = evaluate_corpus_runs((runs[0],))[0]
+        pair = ComparisonPair(scenario_id, tuple(s.summary.run_id for s in snapshots))
+        with tempfile.TemporaryDirectory() as directory:
+            with SqliteRunStore(Path(directory) / "coverage.sqlite3") as store:
+                store.save_many(snapshots)
+                store.save_evaluation(evaluation)
+                report = compare_runs(store, (pair,), baseline_arm=arms[0])
+                matrix = _quality_matrix_option(
+                    store, store.list_runs(), (scenario_id,), arms,
+                    "required_action_coverage",
+                )
+                aggregate = _aggregate_quality_option(store, report)
+                self.assertEqual(store.list_evaluations(snapshots[0].summary.run_id),
+                                 (evaluation,))
+
+        cells = matrix["series"][0]["data"]
+        self.assertEqual(cells[0]["name"], "N/A · no required actions")
+        self.assertEqual(cells[0]["value"][2], -1)
+        self.assertEqual(cells[tuple(ExperimentArm).index(arms[1])]["name"], "Unscored")
+        self.assertIn(scenario_id, matrix["aria"]["label"]["description"])
+        self.assertIn("0 proposals", cells[0]["tooltip"]["formatter"])
+        points = dict(zip(aggregate["yAxis"]["data"],
+                          aggregate["series"][1]["data"], strict=True))
+        self.assertEqual(points["API-only"]["name"], "N/A · no required actions")
+        self.assertIsNone(points["API-only"]["value"])
+        self.assertIn("Unscored", points["API + LLM"]["name"])
+
     def test_family_quality_chart_preserves_saved_evaluation_percentages(self):
         from soc_demo.comparison import compare_runs
         from soc_demo.comparison_records import ComparisonPair
