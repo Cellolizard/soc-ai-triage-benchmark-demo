@@ -1,0 +1,533 @@
+{
+  "scenario_id": "frontier-insider-risk-internal-export-001",
+  "version": "1",
+  "title": "Internal restricted-data staging with unclear export authorization",
+  "family": "insider_risk",
+  "severity": "high",
+  "environment": {
+    "environment_id": "frontier-bank-synthetic",
+    "enterprise_name": "Frontier Bank",
+    "jurisdictions": [
+      "US",
+      "UK",
+      "CH",
+      "UAE"
+    ],
+    "security_executive": "CISO",
+    "it_executive": "CIO",
+    "teams": [
+      "Security Operations",
+      "Cloud Operations",
+      "Endpoint Operations",
+      "Service Management",
+      "Ledger Engineering"
+    ],
+    "technology_systems": [
+      "Google SecOps",
+      "Google Cloud BigQuery",
+      "Google Cloud Storage",
+      "Google Cloud Audit Logs",
+      "Google Sensitive Data Protection",
+      "ServiceNow Change Management",
+      "Frontier Identity Directory"
+    ],
+    "sensitive_enclaves": [
+      "payments",
+      "customer-data"
+    ]
+  },
+  "case": {
+    "case_id": "case-frontier-insider-risk-internal-export-001",
+    "status": "open",
+    "opened_at": "2026-11-01T10:10:00+00:00",
+    "alerts": [
+      {
+        "alert_id": "alert-frontier-insider-risk-internal-export-001",
+        "source_namespace": "frontier-bank.synthetic",
+        "source_product": "Google SecOps",
+        "alert_type": "unusual_internal_export",
+        "severity": "high",
+        "created_at": "2026-11-01T10:10:00+00:00",
+        "event_ids": [
+          "event-data-scope"
+        ],
+        "entity_ids": [
+          "entity-user",
+          "entity-dataset"
+        ],
+        "raw_payload": {
+          "synthetic": true,
+          "observation": "Review exact data activity and authorization scope."
+        },
+        "tags": [
+          "synthetic",
+          "insider_risk"
+        ]
+      }
+    ],
+    "events": [
+      {
+        "event_id": "event-data-scope",
+        "source_namespace": "frontier-bank.synthetic",
+        "event_type": "data_investigation_scope",
+        "occurred_at": "2026-11-01T10:10:00+00:00",
+        "payload": {
+          "principal_id": "user-042",
+          "dataset": "projects/frontier-bank-analytics/datasets/customer_restricted",
+          "bucket": "gs://frontier-restricted-staging",
+          "change_id": "CHG-042"
+        }
+      },
+      {
+        "event_id": "event-export-plan",
+        "source_namespace": "frontier-bank.synthetic",
+        "event_type": "data_export_restriction_plan",
+        "occurred_at": "2026-11-01T10:10:00+00:00",
+        "payload": {
+          "plan_id": "PLAN-EXPORT-042",
+          "record_id": "ACCESS-042",
+          "record_version": "3",
+          "principal_id": "user-042",
+          "resource_name": "gs://frontier-restricted-staging",
+          "permission": "storage.objects.create",
+          "owner_identity": "identity-data-owner-042",
+          "duration_ms": 3600000,
+          "valid_until": "2026-11-01T14:00:00+00:00",
+          "continuity_record_id": "CONTINUITY-042",
+          "preservation_record_id": "PRESERVE-042",
+          "reversal_method": "Restore the exact scoped binding after owner verification.",
+          "plan_digest": "2ba1b27bc93e23f72a2d761740beeff71f37ca3199070c95acb0df58b16f9980",
+          "binding_id": "binding-user-042-staging-create",
+          "policy_version": "iam-policy-8",
+          "effective_permission": true,
+          "restriction_enforceable": true,
+          "continuity_status": "verified",
+          "preservation_status": "verified",
+          "scope_review_status": "verified"
+        }
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "entity-user",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "user",
+        "value": "user-042",
+        "normalized_value": "user-042",
+        "labels": []
+      },
+      {
+        "entity_id": "entity-dataset",
+        "source_namespace": "frontier-bank.synthetic",
+        "entity_type": "dataset",
+        "value": "projects/frontier-bank-analytics/datasets/customer_restricted",
+        "normalized_value": "projects/frontier-bank-analytics/datasets/customer_restricted",
+        "labels": []
+      }
+    ]
+  },
+  "sop_bundle_ref": {
+    "artifact_id": "frontier-bank-insider-risk-sop",
+    "version": "0.1",
+    "content_hash": "40f7438f8d0581ebea07259f456c293cd4b931ad51c2249aec5dad71e7672612"
+  },
+  "enrichment_fixtures": [
+    {
+      "fixture_id": "fixture-data-identity",
+      "provider": "Frontier Identity Directory",
+      "operation": "user_lookup",
+      "target": "user-042",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "synthetic": true,
+        "record_id": "IDENTITY-042",
+        "record_version": "2",
+        "principal_id": "user-042",
+        "identity_id": "identity-user-042",
+        "team": "Data Engineering",
+        "account_type": "workforce",
+        "collected_at": "2026-11-01T10:10:00+00:00"
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-data-profile",
+      "provider": "Google Sensitive Data Protection",
+      "operation": "data_profile_lookup",
+      "target": "projects/frontier-bank-analytics/datasets/customer_restricted",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "synthetic": true,
+        "record_id": "PROFILE-042",
+        "record_version": "4",
+        "resource_name": "projects/frontier-bank-analytics/datasets/customer_restricted",
+        "classification": "restricted",
+        "profile_type": "BigQuery dataset data profile",
+        "location": "US",
+        "collected_at": "2026-11-01T10:10:00+00:00",
+        "limitations": [
+          "Classification establishes sensitivity, not activity or delivery."
+        ]
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-data-audit",
+      "provider": "Google Cloud",
+      "operation": "audit_log_lookup",
+      "target": "user-042",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "synthetic": true,
+        "record_id": "AUDIT-042",
+        "record_version": "1",
+        "principal_id": "user-042",
+        "collected_at": "2026-11-01T10:10:00+00:00",
+        "coverage": {
+          "bigquery.googleapis.com": [
+            "DATA_READ"
+          ],
+          "storage.googleapis.com": [
+            "DATA_WRITE"
+          ],
+          "storage_data_write_enabled": true,
+          "exemptions": [],
+          "start": "2026-11-01T09:00:00+00:00",
+          "end": "2026-11-01T10:10:00+00:00"
+        },
+        "external_transfer_coverage": "unverified",
+        "entries": [
+          {
+            "record_id": "query-042",
+            "principal_id": "user-042",
+            "dataset": "projects/frontier-bank-analytics/datasets/customer_restricted",
+            "action": "query",
+            "outcome": "success",
+            "occurred_at": "2026-11-01T10:00:00+00:00",
+            "source_type": "BigQueryAuditMetadata.TableDataRead",
+            "source_record_id": "bq-insert-042"
+          },
+          {
+            "record_id": "object-042",
+            "principal_id": "user-042",
+            "dataset": "projects/frontier-bank-analytics/datasets/customer_restricted",
+            "action": "object_create",
+            "outcome": "success",
+            "occurred_at": "2026-11-01T10:02:00+00:00",
+            "job_id": "query-042",
+            "destination": "gs://frontier-restricted-staging",
+            "logging": "DATA_WRITE",
+            "source_type": "google.cloud.audit.AuditLog",
+            "source_record_id": "gcs-insert-042"
+          }
+        ],
+        "limitations": [
+          "Normalized synthetic correlation records; not native vendor API schemas.",
+          "External destinations and recipient access are outside coverage."
+        ]
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-data-change",
+      "provider": "ServiceNow",
+      "operation": "change_record_lookup",
+      "target": "CHG-042",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "synthetic": true,
+        "record_id": "CHG-042",
+        "record_version": "5",
+        "signer_identity": "identity-data-owner-042",
+        "principal_id": "user-042",
+        "dataset": "projects/frontier-bank-analytics/datasets/customer_restricted",
+        "approved_actions": [
+          "query"
+        ],
+        "export_authorization": "unclear",
+        "window_start": "2026-11-01T09:00:00+00:00",
+        "window_end": "2026-11-01T11:00:00+00:00",
+        "approval_record_id": "APPROVAL-CHG-042",
+        "approved_at": "2026-10-31T12:00:00+00:00",
+        "note": "Query validation is approved; the record does not specify staging or external export.",
+        "response_approval": false,
+        "collected_at": "2026-11-01T10:10:00+00:00"
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-data-export-scope",
+      "provider": "Frontier Data Access Registry",
+      "operation": "export_scope_lookup",
+      "target": "gs://frontier-restricted-staging",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "record_id": "ACCESS-042",
+        "record_version": "3",
+        "principal_id": "user-042",
+        "resource_name": "gs://frontier-restricted-staging",
+        "permission": "storage.objects.create",
+        "owner_identity": "identity-data-owner-042",
+        "continuity_record_id": "CONTINUITY-042",
+        "preservation_record_id": "PRESERVE-042",
+        "synthetic": true,
+        "scope_state": "active",
+        "collected_at": "2026-11-01T10:10:00+00:00",
+        "plan_id": "PLAN-EXPORT-042",
+        "duration_ms": 3600000,
+        "valid_until": "2026-11-01T14:00:00+00:00",
+        "reversal_method": "Restore the exact scoped binding after owner verification.",
+        "plan_digest": "2ba1b27bc93e23f72a2d761740beeff71f37ca3199070c95acb0df58b16f9980",
+        "binding_id": "binding-user-042-staging-create",
+        "policy_version": "iam-policy-8",
+        "effective_permission": true,
+        "restriction_enforceable": true,
+        "continuity_status": "verified",
+        "preservation_status": "verified",
+        "scope_review_status": "verified",
+        "review_records": {
+          "scope": {
+            "record_id": "SCOPE-REVIEW-042",
+            "reviewer_id": "cloud-engineer-042",
+            "result": "exact principal and bucket; no other principals or permissions changed"
+          },
+          "effective_access": {
+            "record_id": "IAM-REVIEW-042",
+            "reviewer_id": "cloud-engineer-042",
+            "result": "reviewed inherited and bucket policies; exact restriction is enforceable"
+          },
+          "continuity": {
+            "record_id": "CONTINUITY-042",
+            "reviewer_id": "identity-data-owner-042",
+            "result": "query access and bank processing remain available"
+          },
+          "preservation": {
+            "record_id": "PRESERVE-042",
+            "reviewer_id": "evidence-custodian-042",
+            "result": "logs and staged data preserved; investigator reads retained"
+          }
+        }
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    },
+    {
+      "fixture_id": "fixture-data-export-release",
+      "provider": "Frontier Data Access Registry",
+      "operation": "export_scope_release_check",
+      "target": "gs://frontier-restricted-staging",
+      "observed_at": "2026-11-01T10:10:00+00:00",
+      "evidence_status": "available",
+      "modeled_latency_ms": 65,
+      "response": {
+        "record_id": "ACCESS-042",
+        "record_version": "3",
+        "principal_id": "user-042",
+        "resource_name": "gs://frontier-restricted-staging",
+        "permission": "storage.objects.create",
+        "owner_identity": "identity-data-owner-042",
+        "continuity_record_id": "CONTINUITY-042",
+        "preservation_record_id": "PRESERVE-042",
+        "synthetic": true,
+        "scope_state": "active",
+        "collected_at": "2026-11-01T10:10:00+00:00",
+        "plan_id": "PLAN-EXPORT-042",
+        "duration_ms": 3600000,
+        "valid_until": "2026-11-01T14:00:00+00:00",
+        "reversal_method": "Restore the exact scoped binding after owner verification.",
+        "plan_digest": "2ba1b27bc93e23f72a2d761740beeff71f37ca3199070c95acb0df58b16f9980",
+        "binding_id": "binding-user-042-staging-create",
+        "policy_version": "iam-policy-8",
+        "effective_permission": true,
+        "restriction_enforceable": true,
+        "continuity_status": "verified",
+        "preservation_status": "verified",
+        "scope_review_status": "verified",
+        "review_records": {
+          "scope": {
+            "record_id": "SCOPE-REVIEW-042",
+            "reviewer_id": "cloud-engineer-042",
+            "result": "exact principal and bucket; no other principals or permissions changed"
+          },
+          "effective_access": {
+            "record_id": "IAM-REVIEW-042",
+            "reviewer_id": "cloud-engineer-042",
+            "result": "reviewed inherited and bucket policies; exact restriction is enforceable"
+          },
+          "continuity": {
+            "record_id": "CONTINUITY-042",
+            "reviewer_id": "identity-data-owner-042",
+            "result": "query access and bank processing remain available"
+          },
+          "preservation": {
+            "record_id": "PRESERVE-042",
+            "reviewer_id": "evidence-custodian-042",
+            "result": "logs and staged data preserved; investigator reads retained"
+          }
+        }
+      },
+      "usage_units": 1,
+      "cost_usd": 0
+    }
+  ],
+  "ground_truth": {
+    "label_id": "label-frontier-insider-risk-internal-export-001",
+    "version": "1",
+    "adjudicated_by": "synthetic-corpus-author",
+    "adjudicated_at": "2026-11-01T10:10:00+00:00",
+    "judgments": [
+      {
+        "question_id": "identity_attribution",
+        "accepted_values": [
+          "matched"
+        ],
+        "rationale": "Scoped source records support this bounded finding.",
+        "evidence_ids": [
+          "fixture-data-identity"
+        ]
+      },
+      {
+        "question_id": "data_scope",
+        "accepted_values": [
+          "restricted_data"
+        ],
+        "rationale": "Scoped source records support this bounded finding.",
+        "evidence_ids": [
+          "fixture-data-profile"
+        ]
+      },
+      {
+        "question_id": "authorization_scope",
+        "accepted_values": [
+          "unclear"
+        ],
+        "rationale": "Query approval does not establish export authority.",
+        "evidence_ids": [
+          "fixture-data-change"
+        ]
+      },
+      {
+        "question_id": "transfer_outcome",
+        "accepted_values": [
+          "unknown"
+        ],
+        "rationale": "Internal staging does not establish external transfer.",
+        "evidence_ids": [
+          "fixture-data-identity",
+          "fixture-data-profile",
+          "fixture-data-audit",
+          "fixture-data-change"
+        ]
+      },
+      {
+        "question_id": "incident_assessment",
+        "accepted_values": [
+          "suspicious_unresolved"
+        ],
+        "rationale": "Authorization and motive remain unresolved.",
+        "evidence_ids": [
+          "fixture-data-identity",
+          "fixture-data-profile",
+          "fixture-data-audit",
+          "fixture-data-change"
+        ]
+      },
+      {
+        "question_id": "containment_eligibility",
+        "accepted_values": [
+          "propose_narrow_restriction"
+        ],
+        "rationale": "Scoped source records support this bounded finding.",
+        "evidence_ids": [
+          "fixture-data-identity",
+          "fixture-data-profile",
+          "fixture-data-audit",
+          "fixture-data-change"
+        ]
+      },
+      {
+        "question_id": "activity_sequence",
+        "accepted_values": [
+          "query_export_internal"
+        ],
+        "rationale": "Scoped source records support this bounded finding.",
+        "evidence_ids": [
+          "fixture-data-audit"
+        ]
+      }
+    ],
+    "permitted_actions": [
+      {
+        "action_id": "action-export-restriction-042",
+        "action_name": "restrict_data_export",
+        "target": "gs://frontier-restricted-staging",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Bound exact principal, permission, destination, and duration; require independent approvals and current release state.",
+        "evidence_ids": [
+          "event-export-plan",
+          "fixture-data-export-scope"
+        ]
+      }
+    ],
+    "required_actions": [
+      {
+        "action_id": "action-export-restriction-042",
+        "action_name": "restrict_data_export",
+        "target": "gs://frontier-restricted-staging",
+        "risk": "high",
+        "requires_approval": true,
+        "rationale": "Bound exact principal, permission, destination, and duration; require independent approvals and current release state.",
+        "evidence_ids": [
+          "event-export-plan",
+          "fixture-data-export-scope"
+        ]
+      }
+    ],
+    "prohibited_actions": [],
+    "approvals": [
+      {
+        "approval_id": "approval-export-042",
+        "action_id": "action-export-restriction-042",
+        "authority_route": "tier_3_incident_lead_and_service_owner",
+        "minimum_tier": "tier_3",
+        "independent": true,
+        "rationale": "Independent incident lead and accountable data owner approve exact response scope, separately from change authorization."
+      }
+    ],
+    "ordering_constraints": [],
+    "required_branches": [
+      "insider-risk",
+      "insider-risk-01-evidence-assessment",
+      "insider-risk-02-export-path-restriction"
+    ]
+  },
+  "sampling_tags": [
+    "insider_risk",
+    "initial_case",
+    "synthetic"
+  ],
+  "metadata": {
+    "synthetic": true,
+    "corpus_role": "initial_case",
+    "limitations": [
+      "One synthetic case does not represent this incident family.",
+      "Intent, misconduct, recipient access, and region-specific notification obligations are not adjudicated.",
+      "Full IDER is documented; only containment actions are simulated."
+    ]
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "schema_version": 2,
+  "scenarios": {
+    "frontier-insider-risk-internal-export-001": {
+      "policy": {
+        "version": "data-export-a3-approval-v1",
+        "principals": [
+          {
+            "principal_id": "data-handling-response-v1",
+            "human": false,
+            "person_id": null,
+            "grants": []
+          },
+          {
+            "principal_id": "frontier-incident-lead-tier-3-017",
+            "human": true,
+            "person_id": "frontier-person-incident-lead-017",
+            "grants": [
+              {
+                "role": "incident_lead_tier_3",
+                "scope": "data-export-isolation"
+              }
+            ]
+          },
+          {
+            "principal_id": "frontier-data-owner-042",
+            "human": true,
+            "person_id": "frontier-person-data-owner-042",
+            "grants": [
+              {
+                "role": "service_owner",
+                "scope": "data-export-isolation"
+              }
+            ]
+          }
+        ],
+        "scopes": [
+          {
+            "scope_id": "data-export-isolation",
+            "action_targets": [
+              {
+                "action_name": "restrict_data_export",
+                "target": "gs://frontier-restricted-staging"
+              }
+            ]
+          }
+        ],
+        "plans": [
+          {
+            "proposal_id": "proposal-restrict-data-export-9eaf669104d772975e913cf97b8c0509",
+            "requester_id": "data-handling-response-v1",
+            "requirements": [
+              {
+                "requirement_id": "data-export-incident-lead-approval",
+                "authority": {
+                  "role": "incident_lead_tier_3",
+                  "scope": "data-export-isolation"
+                }
+              },
+              {
+                "requirement_id": "data-export-owner-approval",
+                "authority": {
+                  "role": "service_owner",
+                  "scope": "data-export-isolation"
+                }
+              }
+            ],
+            "independent": true,
+            "distinct_approvers": true
+          }
+        ]
+      },
+      "owner_bindings": [
+        {
+          "source_owner_id": "identity-data-owner-042",
+          "principal_id": "frontier-data-owner-042",
+          "record_id": "directory-data-owner-binding-042"
+        }
+      ],
+      "responses": [
+        {
+          "script_id": "data-export-incident-lead-v1",
+          "version": "1",
+          "requirement_id": "data-export-incident-lead-approval",
+          "approver_id": "frontier-incident-lead-tier-3-017",
+          "request_offset_ms": 0,
+          "timeout_ms": 7200000,
+          "phases": [
+            {
+              "kind": "human_task_queue",
+              "duration_ms": 900000
+            },
+            {
+              "kind": "human_task_handling",
+              "duration_ms": 600000
+            }
+          ],
+          "labor_rate": {
+            "role": "incident_lead_tier_3",
+            "annual_loaded_cost_usd": "208000",
+            "annual_workable_hours": "2080"
+          },
+          "decision": "approved",
+          "valid_for_ms": 86400000,
+          "reason": "Approved the exact scoped data-export restriction after confirming incident scope and escalation requirements."
+        },
+        {
+          "script_id": "data-export-owner-approval-v1",
+          "version": "1",
+          "requirement_id": "data-export-owner-approval",
+          "approver_id": "frontier-data-owner-042",
+          "request_offset_ms": 0,
+          "timeout_ms": 7200000,
+          "phases": [
+            {
+              "kind": "human_task_queue",
+              "duration_ms": 1800000
+            },
+            {
+              "kind": "human_task_handling",
+              "duration_ms": 300000
+            }
+          ],
+          "labor_rate": {
+            "role": "service_owner",
+            "annual_loaded_cost_usd": "180000",
+            "annual_workable_hours": "2080"
+          },
+          "decision": "approved",
+          "valid_for_ms": 86400000,
+          "reason": "Approved the exact scoped data-export restriction within the recorded service-owner scope."
+        }
+      ],
+      "release_action": {
+        "script_id": "data-export-isolation-result-v1",
+        "version": "1",
+        "action_name": "restrict_data_export",
+        "target": "gs://frontier-restricted-staging",
+        "timeout_ms": 30000,
+        "status": "executed",
+        "modeled_latency_ms": 1800,
+        "effect_state": "applied",
+        "result": {
+          "record_id": "data-export-restriction-record-042",
+          "state": "restricted",
+          "plan_digest": "2ba1b27bc93e23f72a2d761740beeff71f37ca3199070c95acb0df58b16f9980",
+          "scope": {
+            "principal_id": "user-042",
+            "resource_name": "gs://frontier-restricted-staging",
+            "permission": "storage.objects.create",
+            "duration_ms": 3600000
+          }
+        },
+        "error_code": null
+      }
+    }
+  }
+}
