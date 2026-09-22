@@ -210,6 +210,35 @@ class DashboardCommandTest(unittest.TestCase):
             ),
         )
 
+    def test_family_quality_chart_preserves_saved_evaluation_percentages(self):
+        from soc_demo.comparison import compare_runs
+        from soc_demo.comparison_records import ComparisonPair
+        from soc_demo.dashboard_overview import _family_metric_option, _quality_points
+
+        profile = load_corpus_profile(ROOT / "profiles/frontier-bank/phishing-mock-v3.json")
+        runs = profile.run(scenario_ids=("frontier-phishing-malware-001",),
+                           arms=(ExperimentArm.API_ONLY, ExperimentArm.API_LLM))
+        snapshots = tuple(capture_run(run.experiment_input, run.triage_result, run.action_result)
+                          for run in runs)
+        evaluations = evaluate_corpus_runs(runs)
+        pair = ComparisonPair(runs[0].entry.scenario.scenario_id,
+                              tuple(snapshot.summary.run_id for snapshot in snapshots))
+        with tempfile.TemporaryDirectory() as directory:
+            with SqliteRunStore(Path(directory) / "family.sqlite3") as store:
+                store.save_many(snapshots)
+                store.save_evaluations(evaluations)
+                report = compare_runs(store, (pair,), baseline_arm=ExperimentArm.API_ONLY)
+                option = _family_metric_option(((ScenarioFamily.PHISHING, report),),
+                    "judgment_accuracy", {ScenarioFamily.PHISHING: _quality_points(store, report)})
+        series = {item["name"]: item["data"][0] for item in option["series"]}
+        for run, evaluation in zip(runs, evaluations, strict=True):
+            score = next(item.score for item in evaluation.criteria
+                         if item.criterion == "judgment_accuracy")
+            self.assertGreater(score, 0)
+            self.assertLess(score, 1)
+            label = "API-only" if run.experiment_input.spec.configuration.arm is ExperimentArm.API_ONLY else "API + LLM"
+            self.assertEqual(series[label]["value"], round(score * 100, 1))
+
     def test_family_metric_chart_shows_family_values_units_and_coverage_gaps(self):
         from soc_demo.dashboard_overview import _family_metric_option
 
@@ -256,10 +285,10 @@ class DashboardCommandTest(unittest.TestCase):
         quality = {
             ScenarioFamily.PHISHING: {
                 arms[0]: {
-                    "judgment_accuracy": {"value": 0.75, "label": "75% · 3/4"},
+                    "judgment_accuracy": {"value": 75.0, "label": "75% · 3/4"},
                 },
                 arms[1]: {
-                    "judgment_accuracy": {"value": 1.0, "label": "100% · 4/4"},
+                    "judgment_accuracy": {"value": 100.0, "label": "100% · 4/4"},
                 },
             },
             ScenarioFamily.ENDPOINT_MALWARE: {
@@ -267,7 +296,7 @@ class DashboardCommandTest(unittest.TestCase):
                     "judgment_accuracy": {"value": None, "label": "Unscored · 0/1"},
                 },
                 arms[1]: {
-                    "judgment_accuracy": {"value": 0.5, "label": "50% · 1/2"},
+                    "judgment_accuracy": {"value": 50.0, "label": "50% · 1/2"},
                 },
             },
         }

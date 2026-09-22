@@ -11,7 +11,7 @@ import streamlit as st
 
 from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
-from .domain import ExperimentArm, ScenarioFamily, to_dict
+from .domain import ExperimentArm, RunMode, ScenarioFamily, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
 from .run_records import RunStore, RunStoreError, RunSummary, StoredExperimentManifest
 
@@ -271,6 +271,22 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         return
     if len(selected_arms) < 2:
         st.info("Select at least two recorded architectures to view paired comparisons.")
+
+    modes = {row.mode for row in selected_run_rows}
+    if modes == {RunMode.MOCK}:
+        st.markdown(
+            "**Mock mode** · Decisions, timing, and cost assumptions are scripted. "
+            "Scores describe fixture behavior."
+        )
+    elif modes == {RunMode.LIVE}:
+        st.markdown(
+            "**Live mode** · Provider activity is recorded. "
+            "Enrichment, approvals, and actions remain simulated."
+        )
+    elif modes == {RunMode.REPLAY}:
+        st.markdown("**Replay mode** · Recorded responses; no new provider requests.")
+    elif modes:
+        st.warning("This selection contains multiple execution modes. Select a compatible cohort.")
 
     st.subheader("Architecture-level overview")
     if report is None:
@@ -588,7 +604,7 @@ def _family_metric_option(family_reports, measure, quality_by_family):
             else:
                 point = quality_by_family[family].get(arm, {}).get(measure)
                 score = point.get("value") if point is not None else None
-                value = None if score is None else round(score * 100, 1)
+                value = None if score is None else round(score, 1)
                 detail = point["label"] if point is not None else "Unavailable"
             data.append({"name": detail, "value": value})
         series.append({
