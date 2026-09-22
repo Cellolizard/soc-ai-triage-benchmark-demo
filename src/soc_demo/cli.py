@@ -441,7 +441,7 @@ def _run_experiment_command(
 def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--profile", type=Path,
-        default=Path("profiles/frontier-bank/phishing-mock-v3.json"),
+        default=Path("profiles/frontier-bank/phishing-mock-v4.json"),
     )
     parser.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
     parser.add_argument(
@@ -470,7 +470,7 @@ def _add_corpus_arguments(parser: argparse.ArgumentParser) -> None:
 def _add_experiment_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--manifest", type=Path,
-        default=Path("experiments/frontier-bank/cross-family-mock-v2.json"),
+        default=Path("experiments/frontier-bank/cross-family-mock-v3.json"),
         help="Manifest that pins profiles, scenarios, architecture arms, and mode",
     )
     parser.add_argument("--database", type=Path, default=Path("data/soc_demo.sqlite3"))
