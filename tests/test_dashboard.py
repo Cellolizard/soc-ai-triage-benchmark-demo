@@ -662,10 +662,13 @@ class DashboardTest(unittest.TestCase):
             all(value != "Unavailable" for value in outcomes["Judgment"])
         )
         efficiency = table_with(app, "Fully priced cases")
+        timing = table_with(app, "Modeled handling")
         self.assertEqual(len(efficiency), len(ExperimentArm))
-        self.assertEqual(len(efficiency.columns), 8)
+        self.assertEqual(len(efficiency.columns), 5)
+        self.assertIn("Mean total cost delta / case", efficiency.columns)
+        self.assertEqual(len(timing.columns), 4)
         self.assertEqual(
-            set(efficiency["Mean time delta / case"].str.rsplit(" · ", n=1).str[-1]),
+            set(timing["Mean time delta / case"].str.rsplit(" · ", n=1).str[-1]),
             {"3/3"},
         )
 
@@ -822,6 +825,15 @@ class DashboardTest(unittest.TestCase):
         app.selectbox(key="overview_group").set_value(source_label).run()
 
         self.assertFalse(app.error)
+        provenance = next((
+            value for item in app.json
+            if "source" in (value := json.loads(item.value))
+        ), None)
+        self.assertIsNotNone(provenance)
+        self.assertEqual(provenance["source"]["manifest_sha256"], manifest.manifest_hash)
+        self.assertEqual(provenance["source"]["id"], manifest.experiment_id)
+        self.assertEqual(provenance["source"]["trial_index"], manifest.trial_index)
+        self.assertEqual(provenance["evaluator_version"], "ground-truth-evaluator-v2")
         comparison = table_with(app, "Mean Δ time (ms)")
         self.assertEqual(set(comparison["Paired scenarios"]), {"2"})
         family_rows = table_with(app, "Family")
@@ -949,8 +961,8 @@ class DashboardTest(unittest.TestCase):
         self.assertNotEqual(expected_time, unpaired_time)
 
         app = self.app()
-        efficiency = table_with(app, "Fully priced cases").set_index("Architecture")
-        self.assertEqual(efficiency.loc["API-only", "End-to-end"], expected_time)
+        timing = table_with(app, "End-to-end").set_index("Architecture")
+        self.assertEqual(timing.loc["API-only", "End-to-end"], expected_time)
 
     def test_overview_label_coverage_uses_saved_scenario_contract(self):
         from types import SimpleNamespace

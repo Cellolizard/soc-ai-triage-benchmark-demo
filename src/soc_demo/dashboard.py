@@ -170,9 +170,9 @@ def _measurement_note(mode: RunMode) -> None:
     elif mode is RunMode.REPLAY:
         st.info("Replay measurements use recorded responses, not new provider calls.")
     else:
-        st.info("Live-run records. This viewer does not make new provider calls.")
+        st.info("Live provider records with simulated workflow stages and modeled analyst delays.")
     st.caption(
-        "Execution time includes failures and human delays. It does not measure safe disposition. "
+        "Execution time includes failures and modeled analyst delays. It does not measure safe disposition. "
         "Known subtotals exclude unknown measurements. Accuracy is not inferred from run metrics."
     )
 
@@ -203,8 +203,8 @@ def _run_detail(snapshot: RunSnapshot, evaluations: tuple[Evaluation, ...] = ())
              "Milliseconds": str(metrics.total_latency_ms)},
             {"Measurement": "Recorded triage subtotal",
              "Milliseconds": str(metrics.triage_latency_ms)},
-            {"Measurement": "Human queue", "Milliseconds": str(metrics.human_queue_ms)},
-            {"Measurement": "Human handling", "Milliseconds": str(metrics.human_handling_ms)},
+            {"Measurement": "Modeled queue delay", "Milliseconds": str(metrics.human_queue_ms)},
+            {"Measurement": "Modeled analyst handling", "Milliseconds": str(metrics.human_handling_ms)},
         ], hide_index=True, width="stretch", key="timing")
     with cost:
         st.subheader("Cost")
@@ -318,8 +318,8 @@ def _comparison(store: SqliteRunStore, rows: tuple[RunSummary, ...]) -> None:
             "Enrichment failures": item.metrics.enrichment_failure_count,
             "Review requests": item.metrics.review_request_count,
             "Completed reviews": item.metrics.review_completed_count,
-            "Human queue (ms)": item.metrics.human_queue_ms,
-            "Human handling (ms)": item.metrics.human_handling_ms,
+            "Modeled queue (ms)": item.metrics.human_queue_ms,
+            "Modeled handling (ms)": item.metrics.human_handling_ms,
         } for item in report.comparisons
     ], hide_index=True, width="stretch")
     with st.expander("Comparison controls and provenance"):

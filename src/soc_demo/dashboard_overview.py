@@ -41,7 +41,7 @@ _FAMILY_LABELS = {
 }
 _FAMILY_CHART_METRICS = {
     "elapsed_time": ("Elapsed time", "Mean elapsed (seconds)"),
-    "analyst_effort": ("Analyst effort", "Analyst handling per case (minutes)"),
+    "analyst_effort": ("Modeled analyst effort", "Modeled analyst handling per case (minutes)"),
     "known_cost": ("Known cost", "Known cost subtotal per case (USD)"),
     "judgment_accuracy": ("Judgment accuracy", "Judgment accuracy (%)"),
     "required_action_coverage": (
@@ -290,7 +290,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     elif modes == {RunMode.LIVE}:
         st.markdown(
             "**Live mode** · Provider activity is recorded. "
-            "Enrichment, approvals, and actions remain simulated."
+            "Enrichment, analyst work, approvals, and actions remain simulated."
         )
     elif modes == {RunMode.REPLAY}:
         st.markdown("**Replay mode** · Recorded responses; no new provider requests.")
@@ -327,7 +327,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         )
         st.caption(
             "Each cell shows its score and denominator. Not run, Not selected, and Unscored "
-            "states are shown separately."
+            "states are shown separately. N/A means no required actions."
         )
         _render_quality_matrix(
             store, group_rows, selected_scenarios, selected_arms, measure,
@@ -381,7 +381,14 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         with st.expander("Evaluation coverage and limitations"):
             _render_evaluation_details(store, report)
         with st.expander("Comparison controls and provenance"):
-            st.json(to_dict(report), expanded=False)
+            source = {"kind": source_kind, "id": identity[0], "trial_index": identity[1]}
+            if source_kind == "experiment":
+                source["manifest_sha256"] = manifest_by_source[identity].manifest_hash
+            st.json({
+                "source": source,
+                "evaluator_version": EVALUATOR_VERSION,
+                "comparison": to_dict(report),
+            }, expanded=False)
 
 
 def _family_comparisons(
@@ -551,7 +558,8 @@ def _render_family_comparison(store, report, family_reports, family_count):
     st.caption(
         "This table gives each represented family equal weight and reports usable family "
         "coverage for each metric. Pooled quality weights labeled judgments or required actions. "
-        "Known cost excludes unknown charges; priced cases have complete totals."
+        "Known cost excludes unknown charges. A family is fully priced only when every "
+        "selected case has a complete cost."
     )
     st.dataframe(macro_rows, hide_index=True, width="stretch", key="overview_family_macro")
 
@@ -599,7 +607,7 @@ def _family_metric_option(family_reports, measure, quality_by_family):
             elif measure == "analyst_effort":
                 effort = [item.metrics.human_handling_ms for item in comparisons]
                 value = round(fmean(effort) / 60_000, 2) if effort else None
-                detail = f"{len(effort)}/{family_report.pair_count} measured"
+                detail = f"{len(effort)}/{family_report.pair_count} modeled"
             elif measure == "known_cost":
                 aggregate = summary.aggregate if summary is not None else None
                 cost = aggregate.average_known_cost_usd if aggregate is not None else None
@@ -829,7 +837,7 @@ def _render_outcome_table(
             "Blocked / attempts": _action_attempt_status(metrics, "action_blocked_count"),
             "Skipped / attempts": _action_attempt_status(metrics, "action_skipped_count"),
             "End-to-end": elapsed,
-            "Human handling": human_minutes,
+            "Modeled handling": human_minutes,
             "Known cost / case (USD)": _known_cost_text(metrics, unknowns[0]),
             "Fully priced cases": _priced_case_coverage(metrics),
             "Mean time delta / case": deltas.get("Mean time delta / case", "Unavailable"),
@@ -845,9 +853,12 @@ def _render_outcome_table(
         "Architecture", "Run status", "Judgment", "Proposals", "Action success / dispatch",
         "Blocked / attempts", "Skipped / attempts",
     )
-    efficiency_columns = (
-        "Architecture", "End-to-end", "Human handling", "Known cost / case (USD)",
-        "Fully priced cases", "Mean time delta / case", "Mean known cost delta / case",
+    timing_columns = (
+        "Architecture", "End-to-end", "Modeled handling", "Mean time delta / case",
+    )
+    cost_columns = (
+        "Architecture", "Known cost / case (USD)",
+        "Fully priced cases", "Mean known cost delta / case",
         "Mean total cost delta / case",
     )
     st.markdown("**Decision and action outcomes**")
@@ -855,9 +866,14 @@ def _render_outcome_table(
         [{column: row[column] for column in decision_columns} for row in table],
         hide_index=True, width="stretch", key="overview_outcomes",
     )
-    st.markdown("**Time, effort, cost, and baseline deltas**")
+    st.markdown("**Time and modeled analyst work**")
     st.dataframe(
-        [{column: row[column] for column in efficiency_columns} for row in table],
+        [{column: row[column] for column in timing_columns} for row in table],
+        hide_index=True, width="stretch", key="overview_timing",
+    )
+    st.markdown("**Cost and baseline deltas**")
+    st.dataframe(
+        [{column: row[column] for column in cost_columns} for row in table],
         hide_index=True, width="stretch", key="overview_efficiency",
     )
     scope = (
@@ -877,7 +893,7 @@ def _render_outcome_table(
         "all dispatches. Blocked and skipped counts include action attempts after decision "
         "gates; candidates held for review remain in run status and proposal coverage. "
         "End-to-end time "
-        "includes queue wait and analyst handling. Known cost is a per-case mean; fully priced "
+        "includes modeled queue delay and analyst handling. Known cost is a per-case mean; fully priced "
         f"cases exclude runs with unknown charges. {delta_note}"
         "Mean calls per case: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
     )
@@ -920,11 +936,11 @@ def _render_architecture_summary(store: RunStore, report: ComparisonReport) -> N
 
     effort_column, actions_column = st.columns((1, 1))
     with effort_column:
-        st.markdown("**Queue wait and analyst handling**")
-        st.caption("Mean minutes per case; queue wait and analyst handling are separate measures.")
+        st.markdown("**Modeled queue delay and analyst handling**")
+        st.caption("Mean modeled minutes per case, with queue delay separate from analyst labor.")
         option = _labor_option(report)
         if option is None:
-            st.info("No queue wait or analyst handling was recorded.")
+            st.info("No modeled queue delay or analyst handling was recorded.")
         else:
             st.echarts_chart(
                 option, width="stretch", height=280,
@@ -956,7 +972,7 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
         "Blocked / attempts": "Unavailable",
         "Skipped / attempts": "Unavailable",
         "End-to-end": "Unavailable",
-        "Human handling": "Unavailable",
+        "Modeled handling": "Unavailable",
         "Known cost / case (USD)": "Unavailable",
         "Fully priced cases": "Unavailable",
         "Mean time delta / case": "Unavailable",
@@ -1098,10 +1114,11 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
             cell = {
                 "name": name,
                 "value": [arm_index, scenario_index, score],
+                "label": {"formatter": name.replace(" · ", "\n")},
                 "tooltip": {"formatter": "<br/>".join(escape(item) for item in context)},
             }
             if name == "N/A · no required actions":
-                cell["label"] = {"formatter": "N/A\nno required actions"}
+                cell["label"] = {"formatter": "N/A\n0 actions"}
             if score < 0:
                 cell["itemStyle"] = {"color": "#292F36"}
             data.append(cell)
@@ -1323,7 +1340,7 @@ def _render_time_and_effort(report: ComparisonReport) -> None:
     with timing:
         st.subheader("Elapsed time by scenario")
         st.caption(
-            "End-to-end elapsed time includes queue wait and analyst handling. Failed runs "
+            "End-to-end elapsed time includes modeled queue delay and analyst handling. Failed runs "
             "remain included; zero and unknown durations cannot appear on the log scale."
         )
         option = _elapsed_time_option(report)
@@ -1334,11 +1351,11 @@ def _render_time_and_effort(report: ComparisonReport) -> None:
         else:
             st.info("No paired run has a complete elapsed-time measurement.")
     with labor:
-        st.subheader("Queue wait and analyst work")
-        st.caption("Queue time is elapsed wait. Handling time is modeled analyst labor.")
+        st.subheader("Modeled queue delay and analyst work")
+        st.caption("Queue delay and analyst labor use configured simulation values.")
         option = _labor_option(report)
         if option is None:
-            st.info("No queue wait or analyst handling was recorded for these runs.")
+            st.info("No modeled queue delay or analyst handling was recorded for these runs.")
         else:
             st.echarts_chart(
                 option, width="stretch", height=360,
@@ -1537,9 +1554,9 @@ def _labor_option(report):
             "splitLine": {"lineStyle": {"color": _CHART_GRID}},
         },
         "series": [
-            {"name": "Queue wait", "type": "bar", "data": queue,
+            {"name": "Modeled queue delay", "type": "bar", "data": queue,
              "itemStyle": {"color": "#8C9EAC"}},
-            {"name": "Analyst handling", "type": "bar", "data": handling,
+            {"name": "Modeled analyst handling", "type": "bar", "data": handling,
              "itemStyle": {"color": "#D3A267"}},
         ],
     }
@@ -1671,10 +1688,10 @@ def _measurement_rows(report: ComparisonReport) -> list[dict[str, str]]:
             "Mean Δ total cost (USD)": _value(summary.mean_total_cost_delta_usd),
             "Unknown charges": str(metrics.unknown_charge_count),
             "Unknown durations": str(metrics.unknown_duration_count),
-            "Human queue / case (ms)": _mean(
+            "Modeled queue / case (ms)": _mean(
                 item.metrics.human_queue_ms for item in rows_by_arm[arm]
             ),
-            "Human handling / case (ms)": _mean(
+            "Modeled handling / case (ms)": _mean(
                 item.metrics.human_handling_ms for item in rows_by_arm[arm]
             ),
             "Action success / dispatch": _ratio(
@@ -1701,8 +1718,8 @@ def _render_scenario_differences(report: ComparisonReport) -> None:
             "Known cost (USD)": item.metrics.cost.total_known_cost_usd,
             "Δ known cost (USD)": item.known_cost_delta_usd,
             "Total cost Δ (USD)": _value(item.total_cost_delta_usd),
-            "Human queue (ms)": str(item.metrics.human_queue_ms),
-            "Human handling (ms)": str(item.metrics.human_handling_ms),
+            "Modeled queue (ms)": str(item.metrics.human_queue_ms),
+            "Modeled handling (ms)": str(item.metrics.human_handling_ms),
             "Action success / dispatch": _ratio(
                 item.metrics.action_success_count, item.metrics.action_dispatch_count,
             ),
@@ -1815,9 +1832,9 @@ def _criterion_denominator(criterion, snapshot, questions):
 
 def _cell_denominator(criterion, denominator):
     if criterion == "judgment_accuracy":
-        return f"{denominator} labels"
+        return f"{denominator} label{'s' if denominator != 1 else ''}"
     if criterion == "required_action_coverage":
-        return f"{denominator} actions"
+        return f"{denominator} action{'s' if denominator != 1 else ''}"
     return "1 evaluation"
 
 
