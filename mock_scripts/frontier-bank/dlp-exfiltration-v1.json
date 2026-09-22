@@ -1,0 +1,570 @@
+{
+  "version": "dlp-exfiltration-mock-v1",
+  "cases": {
+    "frontier-dlp-blocked-upload-001": {
+      "tools": [
+        {
+          "name": "lookup_identity_context",
+          "target": "user-042"
+        },
+        {
+          "name": "lookup_data_profile",
+          "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+        },
+        {
+          "name": "lookup_cloud_activity",
+          "target": "user-042"
+        },
+        {
+          "name": "lookup_change_record",
+          "target": "CHG-042"
+        },
+        {
+          "name": "lookup_export_scope",
+          "target": "gs://frontier-restricted-staging"
+        },
+        {
+          "name": "lookup_file_lineage",
+          "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+        },
+        {
+          "name": "lookup_dlp_activity",
+          "target": "upload-042"
+        }
+      ],
+      "llm_only": {
+        "identity_attribution": {
+          "value": "matched",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "data_scope": {
+          "value": "restricted_data",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "authorization_scope": {
+          "value": "unclear",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "transfer_outcome": {
+          "value": "blocked",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "incident_assessment": {
+          "value": "suspicious_unresolved",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "containment_eligibility": {
+          "value": "no_restriction_supported",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        },
+        "file_lineage": {
+          "value": "matched",
+          "events": [
+            "event-data-scope"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_identity_context",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_data_profile",
+              "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "user-042"
+            },
+            {
+              "name": "lookup_change_record",
+              "target": "CHG-042"
+            },
+            {
+              "name": "lookup_export_scope",
+              "target": "gs://frontier-restricted-staging"
+            },
+            {
+              "name": "lookup_file_lineage",
+              "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+            },
+            {
+              "name": "lookup_dlp_activity",
+              "target": "upload-042"
+            }
+          ]
+        }
+      },
+      "routed": {
+        "llm": {
+          "identity_attribution": {
+            "value": "matched",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "data_scope": {
+            "value": "restricted_data",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "authorization_scope": {
+            "value": "unclear",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "transfer_outcome": {
+            "value": "blocked",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "incident_assessment": {
+            "value": "suspicious_unresolved",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "containment_eligibility": {
+            "value": "no_restriction_supported",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          },
+          "file_lineage": {
+            "value": "matched",
+            "events": [
+              "event-data-scope"
+            ],
+            "lookups": [
+              {
+                "name": "lookup_identity_context",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_data_profile",
+                "target": "projects/frontier-bank-analytics/datasets/customer_restricted"
+              },
+              {
+                "name": "lookup_cloud_activity",
+                "target": "user-042"
+              },
+              {
+                "name": "lookup_change_record",
+                "target": "CHG-042"
+              },
+              {
+                "name": "lookup_export_scope",
+                "target": "gs://frontier-restricted-staging"
+              },
+              {
+                "name": "lookup_file_lineage",
+                "target": "7904e275a53f612b6a9e7efbb100e7919bb1ff006a01865881a4df48e5a13d6b"
+              },
+              {
+                "name": "lookup_dlp_activity",
+                "target": "upload-042"
+              }
+            ]
+          }
+        },
+        "typesafe": {
+          "identity_attribution": {
+            "value": "matched"
+          },
+          "data_scope": {
+            "value": "restricted_data"
+          },
+          "authorization_scope": {
+            "value": "unclear"
+          },
+          "transfer_outcome": {
+            "value": "blocked"
+          },
+          "incident_assessment": {
+            "value": "suspicious_unresolved"
+          },
+          "containment_eligibility": {
+            "value": "no_restriction_supported"
+          },
+          "file_lineage": {
+            "value": "matched"
+          }
+        }
+      }
+    }
+  }
+}
