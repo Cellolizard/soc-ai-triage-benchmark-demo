@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "scenario_family": "compromised_cloud_workload",
+  "profile_id": "frontier-bank-cloud-workload-mock",
+  "version": "2",
+  "run_group": "frontier-cloud-workload-mock-2",
+  "seed": 23,
+  "trial_index": 0,
+  "workflow_version": "cloud-workload-corpus-v1",
+  "policy_version": "cloud-workload-assessment-v2",
+  "configuration_version": "2",
+  "analyst_version": "scripted-analyst-v1",
+  "scenario_directory": "../../scenarios/frontier-bank/compromised-cloud-workload-v2",
+  "sop_catalog": "../../sops/frontier-bank/compromised-cloud-workload-requirements.json",
+  "mock_scripts": "../../mock_scripts/frontier-bank/compromised-cloud-workload-v2.json",
+  "decision_routing": {
+    "api_llm": {
+      "version": "cloud-workload-api-llm-routing-v1",
+      "routes": [
+        {
+          "question_id": "workload_identity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "asset_classification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "configuration_integrity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "workload_containment_state",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "guest_execution",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "data_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "containment_eligibility",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        }
+      ]
+    },
+    "api_typesafe": {
+      "version": "cloud-workload-api-typesafe-routing-v1",
+      "routes": [
+        {
+          "question_id": "workload_identity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "asset_classification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "configuration_integrity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "workload_containment_state",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "guest_execution",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "data_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "containment_eligibility",
+          "primary_executor": "typesafe",
+          "comparison_executors": []
+        }
+      ]
+    },
+    "api_llm_typesafe": {
+      "version": "cloud-workload-hybrid-routing-v1",
+      "routes": [
+        {
+          "question_id": "workload_identity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "asset_classification",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "configuration_integrity",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "workload_containment_state",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "guest_execution",
+          "primary_executor": "llm",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "data_exposure",
+          "primary_executor": "api_automation",
+          "comparison_executors": []
+        },
+        {
+          "question_id": "containment_eligibility",
+          "primary_executor": "typesafe",
+          "comparison_executors": [
+            "llm"
+          ]
+        }
+      ]
+    }
+  },
+  "max_mcp_tool_calls": 10,
+  "policy_latency_ms": 10,
+  "cache_latency_ms": 5,
+  "provider_calls": {
+    "model_latency_ms": 5,
+    "model_input_tokens": 100,
+    "model_output_tokens": 20,
+    "model_input_cost_per_1k_usd": "0.001",
+    "model_output_cost_per_1k_usd": "0.002",
+    "typesafe_latency_ms": 5,
+    "typesafe_input_tokens": 50,
+    "typesafe_output_tokens": 10,
+    "typesafe_input_cost_per_1k_usd": "0.001",
+    "typesafe_output_cost_per_1k_usd": "0.002"
+  },
+  "analyst_rates": [
+    {
+      "tier": "tier_1",
+      "annual_loaded_cost_usd": "104000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_2",
+      "annual_loaded_cost_usd": "156000",
+      "annual_workable_hours": "2080"
+    },
+    {
+      "tier": "tier_3",
+      "annual_loaded_cost_usd": "208000",
+      "annual_workable_hours": "2080"
+    }
+  ],
+  "review_timing": [
+    {
+      "tier": "tier_1",
+      "queue_delay_ms": 120000,
+      "active_handling_time_ms": 90000
+    },
+    {
+      "tier": "tier_2",
+      "queue_delay_ms": 300000,
+      "active_handling_time_ms": 180000
+    },
+    {
+      "tier": "tier_3",
+      "queue_delay_ms": 900000,
+      "active_handling_time_ms": 600000
+    }
+  ],
+  "analyst_responses": {
+    "frontier-cloud-workload-gce-compromise-001": {
+      "cloud-workload-assessment-review-tier_2": {
+        "outcome": "escalated",
+        "response": "continue_investigation"
+      }
+    }
+  }
+}

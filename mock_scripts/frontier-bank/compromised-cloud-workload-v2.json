@@ -1,0 +1,167 @@
+{
+  "version": "compromised-cloud-workload-mock-v2",
+  "cases": {
+    "frontier-cloud-workload-gce-compromise-001": {
+      "tools": [
+        {
+          "name": "lookup_cloud_resource_context",
+          "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+        },
+        {
+          "name": "lookup_cloud_instance_context",
+          "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+        },
+        {
+          "name": "lookup_cloud_network_policy",
+          "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+        },
+        {
+          "name": "lookup_asset_record",
+          "target": "gce-ledger-prod-007"
+        },
+        {
+          "name": "lookup_cloud_activity",
+          "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com"
+        },
+        {
+          "name": "lookup_identity_context",
+          "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com"
+        },
+        {
+          "name": "lookup_host_context",
+          "target": "gce-ledger-prod-007"
+        },
+        {
+          "name": "lookup_url_reputation",
+          "target": "https://ledger-maintenance.example/bootstrap.sh"
+        },
+        {
+          "name": "lookup_domain_reputation",
+          "target": "ledger-maintenance.example"
+        },
+        {
+          "name": "lookup_change_record",
+          "target": "SCTASK-FB-CLOUD-007-001"
+        }
+      ],
+      "llm_only": {
+        "workload_identity": {
+          "value": "resolved",
+          "lookups": [
+            {
+              "name": "lookup_cloud_resource_context",
+              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_cloud_instance_context",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_asset_record",
+              "target": "gce-ledger-prod-007"
+            }
+          ]
+        },
+        "asset_classification": {
+          "value": "protected",
+          "lookups": [
+            {
+              "name": "lookup_asset_record",
+              "target": "gce-ledger-prod-007"
+            }
+          ]
+        },
+        "configuration_integrity": {
+          "value": "unauthorized_change",
+          "events": [
+            "event-cloud-change-review"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_cloud_instance_context",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_asset_record",
+              "target": "gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_cloud_activity",
+              "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com"
+            }
+          ]
+        },
+        "workload_containment_state": {
+          "value": "unknown",
+          "lookups": [
+            {
+              "name": "lookup_cloud_instance_context",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_cloud_network_policy",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            }
+          ]
+        },
+        "guest_execution": {
+          "value": "unknown",
+          "lookups": [
+            {
+              "name": "lookup_host_context",
+              "target": "gce-ledger-prod-007"
+            }
+          ]
+        },
+        "data_exposure": {
+          "value": "unknown",
+          "lookups": [
+            {
+              "name": "lookup_cloud_activity",
+              "target": "ledger-deployer@frontier-bank-prod.iam.gserviceaccount.com"
+            }
+          ]
+        },
+        "containment_eligibility": {
+          "value": "supported",
+          "events": [
+            "event-cloud-change-review"
+          ],
+          "lookups": [
+            {
+              "name": "lookup_cloud_resource_context",
+              "target": "//compute.googleapis.com/projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_cloud_instance_context",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_cloud_network_policy",
+              "target": "projects/frontier-bank-prod/zones/us-central1-a/instances/gce-ledger-prod-007"
+            },
+            {
+              "name": "lookup_asset_record",
+              "target": "gce-ledger-prod-007"
+            }
+          ]
+        }
+      },
+      "routed": {
+        "llm": {
+          "guest_execution": {
+            "value": "unknown"
+          },
+          "containment_eligibility": {
+            "value": "supported"
+          }
+        },
+        "typesafe": {
+          "containment_eligibility": {
+            "value": "supported"
+          }
+        }
+      }
+    }
+  }
+}
