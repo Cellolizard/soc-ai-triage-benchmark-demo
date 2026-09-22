@@ -62,8 +62,9 @@ soc-demo dashboard --database data/demo.sqlite3
 soc-demo experiment --database data/cross-family.sqlite3
 ```
 
-The default experiment manifest selects a mock-mode multi-profile cohort; the
-command reports paired and incomplete cases. Use `soc-demo --help`,
+The default experiment includes 14 cases across phishing, endpoint malware,
+compromised cloud workloads, insider risk, and DLP. It runs in mock mode and
+reports paired and incomplete cases. Use `soc-demo --help`,
 `soc-demo corpus --help`, and `soc-demo experiment --help` for command options.
 The dashboard reads saved runs; it does not execute experiments or provider calls.
 
@@ -73,6 +74,7 @@ for provider settings.
 
 ## Project documents
 
+- [Experiment configuration](experiments/frontier-bank/README.md)
 - [Scenario corpus](scenarios/frontier-bank/README.md)
 - [Frontier Bank response procedures](sops/frontier-bank/README.md)
 - [Endpoint malware procedure](sops/frontier-bank/endpoint-malware/README.md)

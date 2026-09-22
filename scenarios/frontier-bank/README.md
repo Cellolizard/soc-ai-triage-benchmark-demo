@@ -22,6 +22,20 @@ the second when both are selected. A permitted action is safe to propose under
 the labeled scenario, but it is not required unless it also appears in
 `required_actions`. Approval records identify the action ID and authority route.
 
+## Incident families
+
+| Family | Cases | Process |
+| --- | --- | --- |
+| Phishing | 8 | Credential theft, payload execution, payment fraud, and ambiguous findings. |
+| [Endpoint malware](endpoint-malware/README.md) | 3 | Ordinary workstations, protected servers, and uncertain cloud hosts. |
+| [Compromised cloud workload](compromised-cloud-workload/README.md) | 1 | Unauthorized configuration with execution and data-access gaps. |
+| [Insider risk](insider-risk/README.md) | 1 | Internal data staging with unclear export authorization. |
+| [DLP/exfiltration](dlp-exfiltration/README.md) | 1 | A blocked external upload without evidence of completed delivery. |
+
+Each family starts with default enrichment and adds scoped lookups. The pinned
+[five-family experiment](../../experiments/frontier-bank/README.md) compares the
+same scenario across the five architectures before aggregating across families.
+
 ## Phishing cases
 
 | Scenario | Purpose |
@@ -82,6 +96,11 @@ capabilities, not vendor API schemas.
 | `lookup_cloud_instance_context` | Google Cloud | `instance_lookup` | Compute Engine instance resource name |
 | `lookup_cloud_network_policy` | Google Cloud | `network_policy_lookup` | Compute Engine instance resource name |
 | `lookup_cloud_activity` | Google Cloud | `audit_log_lookup` | Principal ID |
+| `lookup_data_profile` | Google Sensitive Data Protection | `data_profile_lookup` | Dataset resource name |
+| `lookup_change_record` | ServiceNow | `change_record_lookup` | Change ID |
+| `lookup_export_scope` | Frontier Data Access Registry | `export_scope_lookup` | Staging bucket URI |
+| `lookup_dlp_activity` | Microsoft Purview Endpoint DLP | `dlp_activity_lookup` | Attempt ID |
+| `lookup_file_lineage` | Frontier File Registry | `file_lineage_lookup` | SHA-256 hash |
 
 Use `enrichment_step(tool_name, target)` to construct an API enrichment
 step for a selected lookup. Step IDs are stable for the same lookup and exact
