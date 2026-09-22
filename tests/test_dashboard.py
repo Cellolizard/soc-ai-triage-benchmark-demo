@@ -225,6 +225,10 @@ class DashboardCommandTest(unittest.TestCase):
         self.assertEqual(
             cost_series["API-only"]["data"][0]["value"], [0.0, "case-a"],
         )
+        self.assertNotEqual(
+            cost_series["API-only"]["data"][0]["symbol"],
+            cost_series["API-only"]["data"][1]["symbol"],
+        )
         self.assertEqual(
             cost_series["API + LLM"]["data"][1]["name"],
             "case-b · completed · 2 unpriced charges",
@@ -447,6 +451,7 @@ class DashboardCommandTest(unittest.TestCase):
                     mean_execution_latency_delta_ms=0,
                     latency_pair_count=2,
                     mean_known_cost_delta_usd="0",
+                    mean_total_cost_delta_usd="0",
                     cost_pair_count=1,
                 ),
                 SimpleNamespace(
@@ -454,7 +459,16 @@ class DashboardCommandTest(unittest.TestCase):
                     mean_execution_latency_delta_ms=-1234.5,
                     latency_pair_count=1,
                     mean_known_cost_delta_usd="-0.001234",
+                    mean_total_cost_delta_usd=None,
                     cost_pair_count=0,
+                ),
+                SimpleNamespace(
+                    arm=ExperimentArm.API_TYPESAFE,
+                    mean_execution_latency_delta_ms=-1000,
+                    latency_pair_count=2,
+                    mean_known_cost_delta_usd="-8.25",
+                    mean_total_cost_delta_usd="1.345302",
+                    cost_pair_count=1,
                 ),
             ),
         )
@@ -469,6 +483,9 @@ class DashboardCommandTest(unittest.TestCase):
         self.assertEqual(
             rows["API + LLM"]["Mean known cost delta / case"], "−$0.001234 · 2 subtotal pairs · 0/2 fully priced",
         )
+        self.assertEqual(rows["API + LLM"]["Mean total cost delta / case"], "Unavailable · 0/2 fully priced")
+        self.assertEqual(rows["API + TypeSafe"]["Mean total cost delta / case"], "+$1.345302 · 1/2 fully priced")
+        self.assertTrue(rows["API + TypeSafe"]["Mean known cost delta / case"].startswith("−$8.250000"))
 
     def test_optional_launcher_preserves_local_read_only_defaults(self):
         with (
@@ -646,7 +663,7 @@ class DashboardTest(unittest.TestCase):
         )
         efficiency = table_with(app, "Fully priced cases")
         self.assertEqual(len(efficiency), len(ExperimentArm))
-        self.assertEqual(len(efficiency.columns), 7)
+        self.assertEqual(len(efficiency.columns), 8)
         self.assertEqual(
             set(efficiency["Mean time delta / case"].str.rsplit(" · ", n=1).str[-1]),
             {"3/3"},
@@ -822,7 +839,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len(family_macro), len(ExperimentArm))
         self.assertEqual(set(family_macro["Families with time"]), {"2/3"})
         self.assertEqual(set(family_macro["Families with effort"]), {"2/3"})
-        self.assertEqual(set(family_macro["Families with cost"]), {"2/3"})
+        self.assertEqual(set(family_macro["Families with known subtotals"]), {"2/3"})
         self.assertTrue(
             family_macro["Equal-family judgment accuracy"].str.contains("2/3").all()
         )

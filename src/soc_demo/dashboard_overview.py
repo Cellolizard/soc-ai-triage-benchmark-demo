@@ -345,7 +345,8 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         st.caption(
             "Cases align across architectures (TS means TypeSafe). Elapsed time uses a log "
             "scale; known cost is linear and includes zero. Point details show full case IDs "
-            "and unpriced charges."
+            "and unpriced charges. Cost diamonds mark partial subtotals; circles mark fully "
+            "priced cases."
         )
         option = _case_metric_option(report, measure) if report is not None else None
         if option is None:
@@ -510,7 +511,11 @@ def _render_family_comparison(store, report, family_reports, family_count):
             "Equal-family known cost / case (USD)": _macro_cost(
                 cost_values, family_count,
             ),
-            "Families with cost": f"{len(cost_values)}/{family_count}",
+            "Families with known subtotals": f"{len(cost_values)}/{family_count}",
+            "Fully priced families": (
+                f"{sum(item.aggregate.unknown_charge_count == 0 for item in summaries)}"
+                f"/{family_count}"
+            ),
             "Equal-family judgment accuracy": _macro_mean(
                 judgment_values, family_count, "%",
             ),
@@ -831,6 +836,9 @@ def _render_outcome_table(
             "Mean known cost delta / case": deltas.get(
                 "Mean known cost delta / case", "Unavailable",
             ),
+            "Mean total cost delta / case": deltas.get(
+                "Mean total cost delta / case", "Unavailable",
+            ),
         })
 
     decision_columns = (
@@ -840,6 +848,7 @@ def _render_outcome_table(
     efficiency_columns = (
         "Architecture", "End-to-end", "Human handling", "Known cost / case (USD)",
         "Fully priced cases", "Mean time delta / case", "Mean known cost delta / case",
+        "Mean total cost delta / case",
     )
     st.markdown("**Decision and action outcomes**")
     st.dataframe(
@@ -858,7 +867,8 @@ def _render_outcome_table(
     delta_note = (
         f"Deltas are architecture minus {_ARM_LABELS[report.baseline_arm]}; negative values "
         "are lower recorded values, not a quality ranking. Time deltas show complete timing "
-        "pairs. Known-cost deltas use all subtotal pairs and also show fully priced pairs. "
+        "pairs. Known-cost deltas use all subtotal pairs; total-cost deltas use only fully "
+        "priced pairs. The samples can differ. "
         if report is not None else "Baseline deltas are unavailable without a complete pair. "
     )
     st.caption(
@@ -951,6 +961,7 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
         "Fully priced cases": "Unavailable",
         "Mean time delta / case": "Unavailable",
         "Mean known cost delta / case": "Unavailable",
+        "Mean total cost delta / case": "Unavailable",
     }
 
 
@@ -1444,10 +1455,13 @@ def _case_metric_option(report, measure):
                 name = f"{metrics.scenario_id} · {metrics.terminal_outcome}"
                 if metrics.cost.unknown_charge_count:
                     name += f" · {metrics.cost.unknown_charge_count} unpriced charges"
-            points.append({
+            point = {
                 "name": name,
                 "value": [value, scenario_label_by_id[metrics.scenario_id]],
-            })
+            }
+            if measure == "known_cost":
+                point["symbol"] = "diamond" if metrics.cost.unknown_charge_count else "circle"
+            points.append(point)
         if points:
             series.append({
                 "name": _case_chart_arm_label(arm), "type": "scatter", "data": points,
@@ -1610,6 +1624,10 @@ def _overview_delta_rows(report: ComparisonReport) -> list[dict[str, str]]:
                 f"{report.pair_count} subtotal pairs · "
                 f"{summary.cost_pair_count}/{report.pair_count} fully priced"
             ),
+            "Mean total cost delta / case": (
+                f"{_signed_currency(summary.mean_total_cost_delta_usd)} · "
+                f"{summary.cost_pair_count}/{report.pair_count} fully priced"
+            ),
         }
         for summary in report.summaries
     ]
@@ -1622,7 +1640,9 @@ def _signed_time_delta(value: float | None) -> str:
     return f"{sign}{abs(value) / 1000:.1f} s"
 
 
-def _signed_currency(value: str) -> str:
+def _signed_currency(value: str | None) -> str:
+    if value is None:
+        return "Unavailable"
     amount = Decimal(value)
     sign = "+" if amount >= 0 else "−"
     rounded = abs(amount).quantize(Decimal("0.000001"))
