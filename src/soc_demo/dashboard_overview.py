@@ -85,15 +85,23 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     stored_manifests = store.list_experiment_manifests()
     sources = {}
     manifest_by_source = {}
+    registered_run_ids = set()
     for manifest in sorted(
         stored_manifests,
         key=lambda item: (item.experiment_id, item.trial_index),
         reverse=True,
     ):
         label = f"Experiment · {manifest.experiment_id} · trial {manifest.trial_index}"
+        registered_run_ids.update(
+            membership.run_id for membership in store.list_experiment_memberships(
+                manifest.experiment_id, trial_index=manifest.trial_index,
+            )
+        )
         sources[label] = ("experiment", (manifest.experiment_id, manifest.trial_index))
         manifest_by_source[(manifest.experiment_id, manifest.trial_index)] = manifest
     for identity in sorted(groups, reverse=True):
+        if all(row.run_id in registered_run_ids for row in groups[identity]):
+            continue
         label = f"Run group · {identity[0]} · trial {identity[1]}"
         sources[label] = ("group", identity)
     if not sources:
@@ -531,15 +539,14 @@ def _render_family_comparison(store, report, family_reports, family_count):
         "Bars compare the selected measure across complete family pairs. The table shows "
         "coverage and denominators. Known cost excludes unknown charges."
     )
-    st.caption(
-        "The charts above summarize selected complete pairs. This table gives each "
-        "represented family equal weight; every metric shows how many selected families "
-        "had usable data. Known cost is a subtotal when charges are unknown; priced cases "
-        "have complete totals."
-    )
     st.markdown("**Results by family**")
     st.dataframe(family_rows, hide_index=True, width="stretch", key="overview_family_results")
     st.markdown("**Equal-family macro average**")
+    st.caption(
+        "This table gives each represented family equal weight and reports usable family "
+        "coverage for each metric. Pooled quality weights labeled judgments or required actions. "
+        "Known cost excludes unknown charges; priced cases have complete totals."
+    )
     st.dataframe(macro_rows, hide_index=True, width="stretch", key="overview_family_macro")
 
 
@@ -713,6 +720,7 @@ def _scenario_family(scenario_id):
         ("frontier-cloud-workload-", ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD),
         ("frontier-insider-risk-", ScenarioFamily.INSIDER_RISK),
         ("frontier-dlp-exfiltration-", ScenarioFamily.DLP_EXFILTRATION),
+        ("frontier-dlp-", ScenarioFamily.DLP_EXFILTRATION),
     )
     for prefix, family in prefixes:
         if scenario_id.startswith(prefix):
@@ -746,6 +754,7 @@ def _render_outcome_table(
     paired_run_ids = {
         run_id for pair in pairs for run_id in pair.run_ids
     }
+    recorded_arms = {row.arm for row in group_rows if row.scenario_id in scenario_ids}
     rows_by_arm: dict[ExperimentArm, list[RunSummary]] = defaultdict(list)
     for row in group_rows:
         if (
@@ -762,7 +771,7 @@ def _render_outcome_table(
     for arm in ExperimentArm:
         arm_rows = [row for row in rows_by_arm.get(arm, ()) if row.scenario_id in scenario_ids]
         if arm not in selected_arms:
-            run_status = "Not selected" if arm_rows else "Not run"
+            run_status = "Not selected" if arm in recorded_arms else "Not run"
             table.append(_empty_outcome_row(arm, run_status))
             continue
         if not arm_rows:
@@ -847,8 +856,8 @@ def _render_outcome_table(
     )
     delta_note = (
         f"Deltas are architecture minus {_ARM_LABELS[report.baseline_arm]}; negative values "
-        "are lower recorded values, not a quality ranking. Each delta includes its complete "
-        "pair count. "
+        "are lower recorded values, not a quality ranking. Time deltas show complete timing "
+        "pairs. Known-cost deltas use all subtotal pairs and also show fully priced pairs. "
         if report is not None else "Baseline deltas are unavailable without a complete pair. "
     )
     st.caption(
@@ -1210,6 +1219,15 @@ def _action_status_option(report: ComparisonReport) -> dict | None:
         return None
     return {
         **_chart_base(),
+        "aria": {
+            "enabled": True,
+            "description": "Simulated action attempts. " + "; ".join(
+                _ARM_LABELS[item.arm] + ": " + ", ".join(
+                    f"{label.lower()} {getattr(item.aggregate, field)}"
+                    for label, field, _ in statuses
+                ) for item in summaries
+            ) + ". Approval candidates held for review are excluded.",
+        },
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
         "legend": {"bottom": 0, "textStyle": {"color": _CHART_MUTED}},
         "grid": {"left": 148, "right": 18, "top": 14, "bottom": 58,
@@ -1541,7 +1559,8 @@ def _overview_delta_rows(report: ComparisonReport) -> list[dict[str, str]]:
             ),
             "Mean known cost delta / case": (
                 f"{_signed_currency(summary.mean_known_cost_delta_usd)} · "
-                f"{summary.cost_pair_count}/{report.pair_count} priced"
+                f"{report.pair_count} subtotal pairs · "
+                f"{summary.cost_pair_count}/{report.pair_count} fully priced"
             ),
         }
         for summary in report.summaries

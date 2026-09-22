@@ -385,11 +385,11 @@ class DashboardCommandTest(unittest.TestCase):
 
         self.assertEqual(rows["API-only"]["Mean time delta / case"], "+0.0 s · 2/2")
         self.assertEqual(
-            rows["API-only"]["Mean known cost delta / case"], "+$0.000000 · 1/2 priced",
+            rows["API-only"]["Mean known cost delta / case"], "+$0.000000 · 2 subtotal pairs · 1/2 fully priced",
         )
         self.assertEqual(rows["API + LLM"]["Mean time delta / case"], "−1.2 s · 1/2")
         self.assertEqual(
-            rows["API + LLM"]["Mean known cost delta / case"], "−$0.001234 · 0/2 priced",
+            rows["API + LLM"]["Mean known cost delta / case"], "−$0.001234 · 2 subtotal pairs · 0/2 fully priced",
         )
 
     def test_optional_launcher_preserves_local_read_only_defaults(self):
@@ -672,6 +672,11 @@ class DashboardTest(unittest.TestCase):
             "Action success / dispatch",
         ]
         self.assertEqual(set(cloud_actions), {"1 / 1"})
+        app.multiselect(key="overview_arms").set_value(
+            (ExperimentArm.API_ONLY, ExperimentArm.LLM_ONLY),
+        ).run()
+        outcomes = table_with(app, "Run status").set_index("Architecture")
+        self.assertEqual(outcomes.loc["API + LLM", "Run status"], "Not selected")
         self.assertFalse(app.exception)
         self.assertEqual(self.path.read_bytes(), before)
 
@@ -714,6 +719,10 @@ class DashboardTest(unittest.TestCase):
         source_label = next(
             option for option in app.selectbox(key="overview_group").options
             if option.startswith(f"Experiment · {manifest.experiment_id} · trial 0")
+        )
+        self.assertNotIn(
+            f"Run group · {manifest.run_group} · trial 0",
+            app.selectbox(key="overview_group").options,
         )
         app.selectbox(key="overview_group").set_value(source_label).run()
 
