@@ -1,0 +1,281 @@
+{
+  "bundle_id": "frontier-bank-insider-risk-sop",
+  "version": "0.1",
+  "root_document_path": "insider-risk/README.md",
+  "documents": [
+    "incident-response.md",
+    "operating-model.md",
+    "glossary.md",
+    "response-authority.md",
+    "insider-risk/README.md",
+    "insider-risk/01-evidence-assessment.md",
+    "insider-risk/02-export-path-restriction.md"
+  ],
+  "requirements": [
+    {
+      "requirement_id": "IR-GOV-01",
+      "document_path": "incident-response.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "IR-GOV-02",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-GOV-03",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IR-ID-01",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-02",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-03",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-04",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ID-05",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-CO-01",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-CO-02",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IR-CO-03",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-CO-04",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-ER-01",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-ER-02",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-ER-03",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-RC-01",
+      "document_path": "incident-response.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IR-RC-02",
+      "document_path": "incident-response.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IR-RC-03",
+      "document_path": "incident-response.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IR-RC-04",
+      "document_path": "incident-response.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IR-RC-05",
+      "document_path": "incident-response.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "AUTH-01",
+      "document_path": "response-authority.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "AUTH-02",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-03",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-04",
+      "document_path": "response-authority.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "AUTH-05",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-06",
+      "document_path": "response-authority.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "AUTH-07",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "AUTH-08",
+      "document_path": "response-authority.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-EV-01",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-EV-02",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-EV-03",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-EV-04",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-EV-05",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-EV-06",
+      "document_path": "insider-risk/01-evidence-assessment.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-XP-01",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "IN-XP-02",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-XP-03",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-XP-04",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "stop_condition"
+    },
+    {
+      "requirement_id": "IN-XP-05",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IN-XP-06",
+      "document_path": "insider-risk/02-export-path-restriction.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-ID-01",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-ID-02",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-ID-03",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-ID-04",
+      "document_path": "insider-risk/README.md",
+      "kind": "applicability"
+    },
+    {
+      "requirement_id": "IN-CO-01",
+      "document_path": "insider-risk/README.md",
+      "kind": "action"
+    },
+    {
+      "requirement_id": "IN-CO-02",
+      "document_path": "insider-risk/README.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-CO-03",
+      "document_path": "insider-risk/README.md",
+      "kind": "audit"
+    },
+    {
+      "requirement_id": "IN-ER-01",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-ER-02",
+      "document_path": "insider-risk/README.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-ER-03",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-RC-01",
+      "document_path": "insider-risk/README.md",
+      "kind": "approval"
+    },
+    {
+      "requirement_id": "IN-RC-02",
+      "document_path": "insider-risk/README.md",
+      "kind": "evidence"
+    },
+    {
+      "requirement_id": "IN-RC-03",
+      "document_path": "insider-risk/README.md",
+      "kind": "audit"
+    }
+  ]
+}
