@@ -6,14 +6,14 @@ Saved experiment membership connects those inputs to immutable run snapshots.
 
 ## Compare five incident families
 
-The default [manifest](cross-family-mock-v3.json) selects 14 cases across five
+The default [manifest](cross-family-mock-v4.json) selects 14 cases across five
 families. Run it and open its saved results:
 
 ```sh
 PYTHONPATH=src .venv/bin/python -m soc_demo experiment \
-  --database data/five-family-mock-v3.sqlite3
+  --database data/five-family-mock-v4.sqlite3
 PYTHONPATH=src .venv/bin/python -m soc_demo dashboard \
-  --database data/five-family-mock-v3.sqlite3
+  --database data/five-family-mock-v4.sqlite3
 ```
 
 Select the saved experiment in the dashboard. Family and case filters change the
@@ -23,7 +23,7 @@ mean gives each measured family the same weight; it is not a production workload
 projection. Measures with no applicable samples remain blank.
 
 The [three-family manifest](cross-family-mock-v1.json) and
-[earlier five-family manifest](cross-family-mock-v2.json) retain their pinned
+[earlier five-family manifest](cross-family-mock-v3.json) retain their pinned
 cohorts. Select either with `--manifest` to inspect those input versions.
 
 ## Run a single family
@@ -57,7 +57,7 @@ explain their evidence boundaries and simulated outcomes.
 
 ## Validate one live case per family
 
-The [live validation manifest](cross-family-live-v2.json) pins one case from each
+The [live validation manifest](cross-family-live-v3.json) pins one case from each
 of the five families and all five architectures, with a common ceiling of 10
 MCP calls per case and four LLM turns. It uses a separate experiment
 ID and run group from the mock cohort. The request ceiling covers up to four
@@ -66,8 +66,8 @@ two hybrid requests. Actual usage can be lower.
 
 ```sh
 PYTHONPATH=src .venv/bin/python -m soc_demo experiment \
-  --manifest experiments/frontier-bank/cross-family-live-v2.json \
-  --database data/five-family-live-v2.sqlite3 \
+  --manifest experiments/frontier-bank/cross-family-live-v3.json \
+  --database data/five-family-live-v3.sqlite3 \
   --scenario frontier-phishing-credential-001 \
   --scenario frontier-endpoint-malware-workstation-001 \
   --scenario frontier-cloud-workload-gce-compromise-001 \
