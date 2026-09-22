@@ -49,6 +49,16 @@ unknown charges, and incomplete runs remain visible. Results describe the select
 synthetic cases and settings; they are not production benchmarks or proof of
 regulatory compliance. A proposal blocked for approval is not a completed action.
 
+![Decision quality and known cost across five architectures](assets/screenshots/overview-dark-hover.jpg)
+
+Example live model runs on five synthetic cases. Failed and pending runs are
+included; known costs exclude unpriced charges.
+
+![Elapsed time and modeled analyst effort](assets/screenshots/time-and-effort-dark-hover.jpg)
+
+Queue delay and analyst handling are modeled. See the [screenshot context](assets/screenshots/README.md)
+for the saved cohort, outcomes, and measurement limits.
+
 ## Run locally
 
 Install the dashboard extra and start the scripted demo:
