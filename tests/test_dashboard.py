@@ -46,6 +46,40 @@ def inspect_run(app, run_id):
 
 
 class DashboardCommandTest(unittest.TestCase):
+    def test_tradeoff_keeps_failed_work_and_discloses_partial_cost_coverage(self):
+        from soc_demo.dashboard_overview import _architecture_tradeoff_option
+
+        report = SimpleNamespace(
+            summaries=(SimpleNamespace(
+                arm=ExperimentArm.API_TYPESAFE,
+                aggregate=SimpleNamespace(
+                    average_latency_ms=500,
+                    average_known_cost_usd="0.01",
+                    latency_sample_count=2,
+                    run_count=2,
+                    failed_run_count=1,
+                    unknown_charge_count=1,
+                ),
+            ),),
+            comparisons=tuple(
+                SimpleNamespace(
+                    arm=ExperimentArm.API_TYPESAFE,
+                    metrics=SimpleNamespace(cost=SimpleNamespace(
+                        unknown_charge_count=unknown,
+                    )),
+                ) for unknown in (0, 1)
+            ),
+        )
+
+        option = _architecture_tradeoff_option(report)
+
+        point = option["series"][0]["data"][0]
+        self.assertEqual(point["value"], [0.5, 0.01])
+        self.assertIn("1/2 failed", point["name"])
+        self.assertIn("1/2 priced", point["name"])
+        self.assertIn("1 unpriced charges", point["name"])
+        self.assertIn("1/2 failed", option["aria"]["label"]["description"])
+
     def test_overview_status_text_uses_readable_state_names(self):
         from soc_demo.dashboard_overview import _status_text
 

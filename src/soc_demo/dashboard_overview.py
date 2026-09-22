@@ -873,6 +873,13 @@ def _render_outcome_table(
 
 
 def _render_architecture_summary(store: RunStore, report: ComparisonReport) -> None:
+    st.caption(
+        "Failed runs included: " + " · ".join(
+            f"{_ARM_LABELS[summary.arm]} "
+            f"{summary.aggregate.failed_run_count}/{summary.aggregate.run_count}"
+            for summary in report.summaries
+        )
+    )
     quality_column, tradeoff_column = st.columns((1, 1))
     with quality_column:
         st.markdown("**Decision quality and required actions**")
@@ -887,8 +894,9 @@ def _render_architecture_summary(store: RunStore, report: ComparisonReport) -> N
     with tradeoff_column:
         st.markdown("**Mean elapsed time and known cost**")
         st.caption(
-            "One point per architecture. Time includes queue wait and analyst handling; "
-            "cost excludes unknown charges."
+            "Means include failed and pending runs. Lower values do not imply successful "
+            "response. Time combines provider activity, simulated stages, and modeled "
+            "analyst delays; cost excludes unknown charges."
         )
         option = _architecture_tradeoff_option(report)
         if option is None:
@@ -971,6 +979,7 @@ def _architecture_tradeoff_option(report):
             for item in report.comparisons if item.arm is summary.arm
         )
         detail = (
+            f"{metrics.failed_run_count}/{metrics.run_count} failed · "
             f"{metrics.latency_sample_count}/{metrics.run_count} timed · "
             f"{priced_count}/{metrics.run_count} priced · "
             f"{metrics.unknown_charge_count} unpriced charges"
@@ -990,6 +999,13 @@ def _architecture_tradeoff_option(report):
         return None
     return {
         **_chart_base(),
+        "aria": {"enabled": True, "label": {"description": (
+            "Mean elapsed time and known cost, including failed and pending runs. "
+            "Lower values do not imply successful response. " + "; ".join(
+                f"{item['name']}: {item['data'][0]['name']}"
+                for item in series
+            )
+        )}},
         "tooltip": {"trigger": "item"},
         "legend": {
             "type": "scroll", "top": 0, "textStyle": {"color": _CHART_MUTED},
@@ -1182,7 +1198,7 @@ def _aggregate_quality_option(store: RunStore, report: ComparisonReport) -> dict
             "formatter": "{a}<br/>{b}<br/>{c}%",
         },
         "legend": {"bottom": 0, "textStyle": {"color": _CHART_MUTED}},
-        "grid": {"left": 152, "right": 44, "top": 14, "bottom": 58,
+        "grid": {"left": 12, "right": 120, "top": 14, "bottom": 58,
                  "containLabel": True},
         "xAxis": {
             "type": "value", "min": 0, "max": 100, "name": "Score (%)",
@@ -1303,7 +1319,8 @@ def _render_cost_profile(report: ComparisonReport) -> None:
     with tradeoff:
         st.subheader("Mean elapsed time and known cost")
         st.caption(
-            "One mark per architecture. Time and known cost are means across paired cases."
+            "Means across paired cases include failed and pending runs. Lower values do "
+            "not imply successful response. Cost excludes unknown charges."
         )
         option = _architecture_tradeoff_option(report)
         if option is not None:
