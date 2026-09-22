@@ -128,7 +128,7 @@ def restore_investigation_case(
             raise SchemaError("saved serial investigation overlaps human work with other stages")
 
     _validate_labor(run, tasks, cost, analyst_cost_model)
-    if schema_version == 3 or (schema_version in {4, 5} and has_mcp):
+    if schema_version == 3 or (schema_version in {4, 5, 6} and has_mcp):
         _validate_mcp_executions(
             investigation.mcp_tool_executions, investigation.turns,
             configuration, run, spans, cost, model_requests, model_responses, failure,

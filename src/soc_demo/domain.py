@@ -1319,6 +1319,7 @@ class ExperimentRun:
             "quarantine_message": "AUTH-03",
             "isolate_endpoint": "EM-HI-03",
             "restrict_cloud_workload_network": "CW-VM-03",
+            "restrict_data_export": "IN-XP-03",
         }
         gates_by_proposal: dict[str, list[ActionGateDecision]] = {}
         for gate_decision in self.action_gate_decisions:

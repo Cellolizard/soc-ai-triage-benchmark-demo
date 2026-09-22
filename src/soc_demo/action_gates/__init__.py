@@ -20,6 +20,9 @@ from .endpoint_isolation import (
     evaluate_endpoint_isolation,
     routing_matches_gate as endpoint_routing_matches_gate,
 )
+from .export_restriction import (
+    evaluate_export_restriction, routing_matches_gate as export_routing_matches_gate,
+)
 from .message_quarantine import (
     evaluate_message_quarantine,
     routing_matches_gate as message_routing_matches_gate,
@@ -39,6 +42,7 @@ GateEvaluator = Callable[
 ]
 
 _ACTION_GATES: dict[str, tuple[GateEvaluator, ...]] = {
+    "restrict_data_export": (evaluate_export_restriction,),
     "isolate_endpoint": (evaluate_endpoint_isolation,),
     "quarantine_message": (evaluate_message_quarantine,),
     "restrict_cloud_workload_network": (evaluate_cloud_network_containment,),
@@ -75,4 +79,6 @@ def routing_matches_gate(
         return endpoint_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
     if gate.proposal.action_name == "restrict_cloud_workload_network" and decision is not None:
         return cloud_network_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
+    if gate.proposal.action_name == "restrict_data_export" and decision is not None:
+        return export_routing_matches_gate(gate, case, decision, attempts, sop_bundle)
     return False

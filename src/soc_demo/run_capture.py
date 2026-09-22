@@ -65,6 +65,7 @@ def capture_run(
         attempt.operation in {
             "configuration_item_release_check",
             "host_state_release_check",
+            "export_scope_release_check",
         }
         for attempt in triage_result.experiment_run.enrichment_attempts
     )

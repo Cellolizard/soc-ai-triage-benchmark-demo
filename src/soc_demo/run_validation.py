@@ -3,7 +3,7 @@
 import hashlib
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import timedelta
 from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
@@ -30,6 +30,7 @@ from .approvals import (
 from .approval_routing import OwnerIdentityBinding, RoutePlanReadiness
 from .action_gates.approval_release import evaluate_a3_release
 from .action_gates.endpoint_isolation_release import evaluate_endpoint_isolation_release
+from .action_gates.export_restriction_release import evaluate_export_restriction_release
 from .approval_simulation import (
     ApprovalResponseScript,
     ApprovalSimulationPlan,
@@ -129,8 +130,17 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     case = scenario.case
     investigation = triage.get("investigation")
     if investigation is not None:
+        investigation_run = triage_run
+        if approval_simulation is not None and document["schema_version"] == 6:
+            release_start = (approval_simulation.base_stage_span_count
+                             + len(approval_stage_ids))
+            release_ids = {record_id for span in spans[release_start:]
+                           for record_id in span.record_ids}
+            investigation_run = replace(triage_run, enrichment_attempts=tuple(
+                attempt for attempt in triage_run.enrichment_attempts
+                if attempt.attempt_id not in release_ids))
         case = restore_investigation_case(
-            case, _record(ExperimentRun, triage["experiment_run"]),
+            case, investigation_run,
             _record(InvestigationTrace, investigation),
             _record(InvestigationConfig, document["investigation_config"]), spans, cost,
             analyst_cost_model,
@@ -149,7 +159,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
         )
     has_sop_gate = any(
         gate.proposal.action_name in {
-            "isolate_endpoint", "restrict_cloud_workload_network",
+            "isolate_endpoint", "restrict_cloud_workload_network", "restrict_data_export",
         }
         for gate in run.action_gate_decisions
     )
@@ -302,6 +312,7 @@ def _validate_approval_simulation(
             if attempt.operation in {
                 "configuration_item_release_check",
                 "host_state_release_check",
+                "export_scope_release_check",
             }
         )
         span_attempt_ids = tuple(
@@ -338,6 +349,7 @@ def _validate_approval_simulation(
         and attempt.operation in {
             "configuration_item_release_check",
             "host_state_release_check",
+            "export_scope_release_check",
         }
         for attempt in run.enrichment_attempts
     )
@@ -374,9 +386,12 @@ def _validate_approval_release(simulation, run, case, sop_bundle, schema_version
         item for item in run.action_gate_decisions
         if item.gate_id == simulation.gate_id
     )
-    if gate.proposal.action_name == "isolate_endpoint":
+    if gate.proposal.action_name in {"isolate_endpoint", "restrict_data_export"}:
         decision, = run.decisions
-        expected = evaluate_endpoint_isolation_release(
+        evaluator = (evaluate_export_restriction_release
+                     if gate.proposal.action_name == "restrict_data_export"
+                     else evaluate_endpoint_isolation_release)
+        expected = evaluator(
             run.run_id,
             gate,
             simulation.plan.policy,
@@ -537,6 +552,7 @@ def _validate_action_gate_evidence(run, case, sop_bundle):
     for gate in run.action_gate_decisions:
         required_questions = {
             "isolate_endpoint": {"process_execution", "containment_eligibility"},
+            "restrict_data_export": {"identity_attribution", "authorization_scope", "containment_eligibility"},
             "restrict_cloud_workload_network": {
                 "workload_identity", "containment_eligibility",
             },
