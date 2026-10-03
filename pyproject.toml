@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "typesafe-soc-triage-demo"
+name = "soc-ai-triage-benchmark-demo"
 version = "0.1.0"
 description = "Standalone, Google SecOps-shaped research harness for AI-assisted SOC triage and response workflows."
 requires-python = ">=3.10"

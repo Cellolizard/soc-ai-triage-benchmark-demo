@@ -1,4 +1,4 @@
-# TypeSafe SOC triage demo
+# SOC AI triage benchmark demo
 
 A local research harness for comparing deterministic security automation, large
 language models (LLMs), TypeSafe Jev, and simulated analyst work. It uses synthetic

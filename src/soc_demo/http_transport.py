@@ -16,7 +16,7 @@ from .models import HttpJsonResponse, JsonTransport, ModelError
 class UrllibJsonTransport:
     """Send JSON requests with Python's standard library."""
 
-    user_agent: str = "typesafe-soc-triage-demo/0.1"
+    user_agent: str = "soc-ai-triage-benchmark-demo/0.1"
 
     def post(
         self,
