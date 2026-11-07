@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import ExperimentArm
 from soc_demo.run_capture import capture_run
 from soc_demo.run_records import RunFormatError, RunSnapshot
@@ -19,7 +20,7 @@ class InsiderRiskProfileTest(unittest.TestCase):
     def test_insider_arms_share_process_and_preserve_approval_release_trace(self):
         profile = load_corpus_profile(ROOT / "profiles/frontier-bank/insider-risk-mock-v1.json")
         runs = profile.run()
-        self.assertEqual({run.experiment_input.spec.configuration.arm for run in runs}, set(ExperimentArm))
+        self.assertEqual({run.experiment_input.spec.configuration.arm for run in runs}, set(LEGACY_ARMS))
         self.assertEqual(len({run.experiment_input.spec.scenario_ref.content_hash for run in runs}), 1)
         for run in runs:
             with self.subTest(arm=run.experiment_input.spec.configuration.arm):

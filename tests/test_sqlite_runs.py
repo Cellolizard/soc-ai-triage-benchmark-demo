@@ -14,6 +14,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import (
     ArtifactRef, CriterionResult, Evaluation, ExperimentArm, ReviewOutcome, RunMode,
 )
@@ -92,7 +93,7 @@ class SqliteRunStoreTest(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             snapshots = tuple(
                 make_snapshot(arm, run_id=f"{arm.value}-{failed}", failed=failed)
-                for arm in ExperimentArm
+                for arm in LEGACY_ARMS
                 for failed in (False, True)
             )
         with SqliteRunStore(self.path) as store:

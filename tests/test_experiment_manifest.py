@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import ExperimentArm, RunMode, ScenarioFamily
 from soc_demo.errors import WorkflowError
 from soc_demo.experiment_manifest import load_experiment_manifest
@@ -97,7 +98,7 @@ class ExperimentManifestTest(unittest.TestCase):
             "trial_index": 0,
             "mode": "mock",
             "baseline_arm": "api_only",
-            "arms": [arm.value for arm in ExperimentArm],
+            "arms": [arm.value for arm in LEGACY_ARMS],
             "profile_setting_overrides": [
                 "corpus_execution", "decision_postprocessors", "decision_routing",
                 "max_mcp_tool_calls", "mock_script_version", "payment_max_age_ms",
@@ -127,7 +128,7 @@ class ExperimentManifestTest(unittest.TestCase):
         self.assertEqual(manifest.trial_index, 0)
         self.assertIs(manifest.mode, RunMode.MOCK)
         self.assertIs(manifest.baseline_arm, ExperimentArm.API_ONLY)
-        self.assertEqual(manifest.arms, tuple(ExperimentArm))
+        self.assertEqual(manifest.arms, LEGACY_ARMS)
         self.assertEqual(
             tuple(profile.family for profile in manifest.profiles),
             (

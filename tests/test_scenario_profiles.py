@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import ExperimentArm, ScenarioFamily
 from soc_demo.errors import WorkflowError
 from soc_demo.phishing_profile import load_phishing_experiment_profile
@@ -49,7 +50,7 @@ class ScenarioProfileDispatchTest(unittest.TestCase):
             )
         )
 
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm.value):
                 configurations = tuple(
                     profile.factories[arm].configuration for profile in profiles

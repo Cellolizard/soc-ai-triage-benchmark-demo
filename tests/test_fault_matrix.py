@@ -3,6 +3,7 @@ import unittest
 from dataclasses import replace
 
 from fault_support import LLM_ARMS, TYPESAFE_ARMS, make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import (
     EnrichmentFixture,
     EvidenceStatus,
@@ -106,7 +107,7 @@ class FaultMatrixTest(unittest.TestCase):
                 else fixture.response
             )
             scenario_refs = set()
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 with self.subTest(fault=name, arm=arm):
                     harness = make_harness(arm, scenario)
                     result = harness.run()
@@ -141,7 +142,7 @@ class FaultMatrixTest(unittest.TestCase):
                 ),
             ),
         )
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, scenario)
                 result = harness.run()
@@ -166,7 +167,7 @@ class FaultMatrixTest(unittest.TestCase):
         )
         scenario = replace(scenario, enrichment_fixtures=scenario.enrichment_fixtures + (identity,))
         scenario = with_fault(scenario, "timeout", EvidenceStatus.UNAVAILABLE, 1000, "timeout")
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, scenario)
                 result = harness.run()
@@ -182,7 +183,7 @@ class FaultMatrixTest(unittest.TestCase):
     def test_warm_cache_avoids_the_provider_fault_and_its_charge(self):
         base = make_scenario()
         scenario = with_fault(base, "timeout", EvidenceStatus.UNAVAILABLE, 1000, "timeout")
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 seed = make_harness(arm, base).run().experiment_run.enrichment_attempts
                 harness = make_harness(arm, scenario, cache_seed=seed)
@@ -201,7 +202,7 @@ class FaultMatrixTest(unittest.TestCase):
             ReviewOutcome.EXPIRED: "pending_review",
             ReviewOutcome.COMPLETED: "pending_review",
         }
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             for outcome in ReviewOutcome:
                 with self.subTest(arm=arm, outcome=outcome):
                     harness = make_harness(arm, make_scenario(), outcome=outcome)
@@ -301,7 +302,7 @@ class FaultMatrixTest(unittest.TestCase):
             scenario,
             enrichment_fixtures=(replace(scenario.enrichment_fixtures[0], cost_usd=None),),
         )
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, scenario)
                 for call_id, response in harness.model.responses.items():
@@ -318,7 +319,7 @@ class FaultMatrixTest(unittest.TestCase):
                 )
 
     def test_measured_and_simulated_model_latencies_produce_the_same_timeline(self):
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 simulated = make_harness(arm, make_scenario()).run()
                 measured = make_harness(arm, make_scenario(), measured_latency=True).run()
@@ -332,7 +333,7 @@ class FaultMatrixTest(unittest.TestCase):
         scenario = with_fault(
             make_scenario(), "timeout", EvidenceStatus.UNAVAILABLE, 1000, "timeout"
         )
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 mock = make_harness(arm, scenario).run()
                 replay = make_harness(arm, scenario, mode=RunMode.REPLAY).run()

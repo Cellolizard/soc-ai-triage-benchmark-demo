@@ -12,6 +12,7 @@ import streamlit as st
 
 from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
+from .arm_capabilities import LEGACY_ARMS
 from .domain import ExperimentArm, RunMode, ScenarioFamily, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
 from .run_records import RunStore, RunStoreError, RunSummary, StoredExperimentManifest
@@ -132,7 +133,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
                 scenario_id: _scenario_family(scenario_id) for scenario_id in scenario_ids
             }
             available_arms = tuple(
-                arm for arm in ExperimentArm if any(row.arm is arm for row in group_rows)
+                arm for arm in LEGACY_ARMS if any(row.arm is arm for row in group_rows)
             )
             default_baseline = available_arms[0] if available_arms else None
             setting_overrides = ()
@@ -248,7 +249,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     }
 
     paired_count = report.pair_count if report else 0
-    coverage_arms = available_arms if source_kind == "experiment" else tuple(ExperimentArm)
+    coverage_arms = available_arms if source_kind == "experiment" else LEGACY_ARMS
     missing_arms = tuple(arm for arm in coverage_arms if arm not in recorded_arms)
     label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
         store, group_rows, selected_scenarios,
@@ -782,7 +783,7 @@ def _render_outcome_table(
     } if report is not None else {}
 
     table = []
-    for arm in ExperimentArm:
+    for arm in LEGACY_ARMS:
         arm_rows = [row for row in rows_by_arm.get(arm, ()) if row.scenario_id in scenario_ids]
         if arm not in selected_arms:
             run_status = "Not selected" if arm in recorded_arms else "Not run"
@@ -1071,7 +1072,7 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
     selected = set(selected_arms)
     data = []
     descriptions = []
-    for arm_index, arm in enumerate(ExperimentArm):
+    for arm_index, arm in enumerate(LEGACY_ARMS):
         for scenario_id, scenario_index in index_by_scenario.items():
             row = rows_by_cell.get((scenario_id, arm))
             snapshot = None
@@ -1134,7 +1135,7 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
                  "containLabel": True},
         "xAxis": {
             "type": "category",
-            "data": [_ARM_AXIS_LABELS[arm] for arm in ExperimentArm],
+            "data": [_ARM_AXIS_LABELS[arm] for arm in LEGACY_ARMS],
             "name": "Architecture", "nameLocation": "middle", "nameGap": 64,
             "axisLabel": {"color": _CHART_MUTED, "interval": 0},
             "axisLine": {"lineStyle": {"color": _CHART_GRID}},

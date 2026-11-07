@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.bec_profile import bec_investigation
 from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
@@ -283,7 +284,7 @@ class DashboardCommandTest(unittest.TestCase):
         cells = matrix["series"][0]["data"]
         self.assertEqual(cells[0]["name"], "N/A · no required actions")
         self.assertEqual(cells[0]["value"][2], -1)
-        self.assertEqual(cells[tuple(ExperimentArm).index(arms[1])]["name"], "Unscored")
+        self.assertEqual(cells[LEGACY_ARMS.index(arms[1])]["name"], "Unscored")
         self.assertIn(scenario_id, matrix["aria"]["label"]["description"])
         self.assertIn("0 proposals", cells[0]["tooltip"]["formatter"])
         points = dict(zip(aggregate["yAxis"]["data"],
@@ -635,7 +636,7 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertIn("Run status", table_with(app, "Run status").columns)
         comparison = table_with(app, "Mean Δ time (ms)")
-        self.assertEqual(len(comparison), len(ExperimentArm))
+        self.assertEqual(len(comparison), len(LEGACY_ARMS))
         self.assertEqual(set(comparison["Paired scenarios"]), {"3"})
         self.assertEqual(set(comparison["Complete timing pairs"]), {"3"})
         mean_costs = next(
@@ -653,7 +654,7 @@ class DashboardTest(unittest.TestCase):
             "0.0",
         )
         outcomes = table_with(app, "Proposals")
-        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertEqual(len(outcomes), len(LEGACY_ARMS))
         self.assertEqual(len(outcomes.columns), 7)
         self.assertIn("Action success / dispatch", outcomes.columns)
         self.assertIn("Blocked / attempts", outcomes.columns)
@@ -663,7 +664,7 @@ class DashboardTest(unittest.TestCase):
         )
         efficiency = table_with(app, "Fully priced cases")
         timing = table_with(app, "Modeled handling")
-        self.assertEqual(len(efficiency), len(ExperimentArm))
+        self.assertEqual(len(efficiency), len(LEGACY_ARMS))
         self.assertEqual(len(efficiency.columns), 5)
         self.assertIn("Mean total cost delta / case", efficiency.columns)
         self.assertEqual(len(timing.columns), 4)
@@ -684,7 +685,7 @@ class DashboardTest(unittest.TestCase):
             run_rows = store.list_runs(limit=100)
             scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
             pairs, incomplete = _make_pairs(
-                run_rows, scenario_ids, tuple(ExperimentArm), ("chart-check", "0"),
+                run_rows, scenario_ids, LEGACY_ARMS, ("chart-check", "0"),
             )
             self.assertFalse(incomplete)
             report = compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
@@ -693,13 +694,13 @@ class DashboardTest(unittest.TestCase):
             architecture_tradeoff = _architecture_tradeoff_option(report)
             elapsed = _elapsed_time_option(report)
             quality = _quality_matrix_option(
-                store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
+                store, run_rows, scenario_ids, LEGACY_ARMS, "judgment_accuracy",
             )
             coverage_by_arm = {
                 _ARM_LABELS[arm]: _priced_case_coverage([
                     store.get(row.run_id).metrics for row in run_rows if row.arm is arm
                 ])
-                for arm in ExperimentArm
+                for arm in LEGACY_ARMS
             }
         self.assertEqual(
             efficiency.set_index("Architecture")["Fully priced cases"].to_dict(),
@@ -735,7 +736,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             architecture_tradeoff["yAxis"]["name"], "Mean known cost per case (USD)",
         )
-        self.assertEqual(len(architecture_tradeoff["series"]), len(ExperimentArm))
+        self.assertEqual(len(architecture_tradeoff["series"]), len(LEGACY_ARMS))
         self.assertTrue(all(
             len(series["data"]) == 1
             and len(series["data"][0]["value"]) == 2
@@ -840,7 +841,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             set(family_rows["Family"]), {"Endpoint malware", "Phishing"},
         )
-        self.assertEqual(len(family_rows), 2 * len(ExperimentArm))
+        self.assertEqual(len(family_rows), 2 * len(LEGACY_ARMS))
         self.assertEqual(set(family_rows["Paired cases"]), {1})
         family_metric = app.selectbox(key="overview_family_metric")
         self.assertEqual(family_metric.value, "elapsed_time")
@@ -848,7 +849,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("each represented family equal weight", family_caption)
         self.assertNotIn("weight each complete case equally", family_caption)
         family_macro = table_with(app, "Equal-family mean elapsed (s)")
-        self.assertEqual(len(family_macro), len(ExperimentArm))
+        self.assertEqual(len(family_macro), len(LEGACY_ARMS))
         self.assertEqual(set(family_macro["Families with time"]), {"2/3"})
         self.assertEqual(set(family_macro["Families with effort"]), {"2/3"})
         self.assertEqual(set(family_macro["Families with known subtotals"]), {"2/3"})
@@ -938,7 +939,7 @@ class DashboardTest(unittest.TestCase):
             run_rows = store.list_runs(limit=100)
             scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
             pairs, incomplete = _make_pairs(
-                run_rows, scenario_ids, tuple(ExperimentArm), (run_group, "0"),
+                run_rows, scenario_ids, LEGACY_ARMS, (run_group, "0"),
             )
             self.assertEqual(len(pairs), 3)
             self.assertEqual(len(incomplete), 1)
@@ -1015,7 +1016,7 @@ class DashboardTest(unittest.TestCase):
         app = self.app()
 
         outcomes = table_with(app, "Run status").set_index("Architecture")
-        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertEqual(len(outcomes), len(LEGACY_ARMS))
         self.assertTrue(outcomes.loc["API + TypeSafe", "Run status"].startswith("failed"))
         self.assertNotIn(
             outcomes.loc["API + LLM + TypeSafe", "Run status"],

@@ -6,6 +6,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.actions import ActionExecutionService, EffectState, SimulatedActionResult
 from soc_demo.domain import (
     ActionAttemptStatus, ArtifactRef, EventFinding, EvidenceRef, ExperimentArm, Judgment,
@@ -96,7 +97,7 @@ class RunCaptureTest(unittest.TestCase):
         self.assertEqual(restored.to_dict(), document)
 
     def test_captures_each_arm_without_changing_results(self):
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, make_scenario())
                 result = harness.run()

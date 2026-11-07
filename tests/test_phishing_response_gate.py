@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.api_contracts import PolicyContext
 from soc_demo.approval_routing import OwnerIdentityBinding
 from soc_demo.approval_simulation import (
@@ -377,7 +378,7 @@ class PhishingResponseGateTest(unittest.TestCase):
         )
         planner = PhishingResponsePlanner()
 
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(arm, self.scenario)
                 result = ExperimentRunner(
@@ -443,7 +444,7 @@ class PhishingResponseGateTest(unittest.TestCase):
             changed = replace(candidate, enrichment_attempts=(
                 profile, evidence["scope"], evidence["reputation"],
             ))
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 with self.subTest(field=field, arm=arm):
                     harness = make_harness(arm, self.scenario)
                     inputs = ExperimentInput(

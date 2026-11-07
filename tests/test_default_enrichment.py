@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.default_enrichment import DefaultEnrichmentPlanner
 from soc_demo.domain import Entity, EntityType, EvidenceStatus, ExperimentArm
 from soc_demo.enrichment import EnrichmentError
@@ -73,7 +74,7 @@ class DefaultEnrichmentTest(unittest.TestCase):
             self.assertTrue(all(step.operation not in {
                 "payment_lookup", "supplier_lookup", "audit_log_lookup"
             } for step in steps))
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 if arm is ExperimentArm.LLM_ONLY:
                     continue
                 with self.subTest(scenario=entry.scenario.scenario_id, arm=arm.value):

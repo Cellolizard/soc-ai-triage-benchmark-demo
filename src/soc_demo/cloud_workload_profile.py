@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from .arm_capabilities import LEGACY_ARMS
 from .cloud_workload_corpus import CloudWorkloadCorpusAssembly
 from .cloud_workload_decision import cloud_workload_decision_contract
 from .cloud_workload_response import CLOUD_WORKLOAD_RESPONSE_VERSION
@@ -174,7 +175,7 @@ def load_cloud_workload_experiment_profile(
             ),
             decision_contract=contract,
         )
-        for arm in ExperimentArm
+        for arm in LEGACY_ARMS
     }
     review_step = next(step for step in timings if step.tier is AnalystTier.TIER_2)
     clients = ScenarioMockClientFactory(

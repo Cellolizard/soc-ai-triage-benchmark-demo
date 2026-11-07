@@ -11,6 +11,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.cli import main
 from soc_demo.demo import DEMO_VERSION, run_demo
 from soc_demo.domain import ExperimentArm, SchemaError
@@ -37,7 +38,7 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(report.comparison.baseline_arm, ExperimentArm.API_ONLY)
             self.assertEqual(len(store.list_runs()), 5)
             rows = {row.arm: row for row in report.comparison.comparisons}
-            self.assertEqual(set(rows), set(ExperimentArm))
+            self.assertEqual(set(rows), set(LEGACY_ARMS))
             for arm, row in rows.items():
                 with self.subTest(arm=arm):
                     snapshot = store.get(row.run_id)

@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.cli import (
     _load_live_provider_environment,
     _saved_run_ids_by_scenario,
@@ -217,12 +218,12 @@ class PhishingCorpusCliTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertTrue(report["saved"])
             self.assertEqual(report["database"], str(relative_database.absolute()))
-            self.assertEqual(report["run_count"], len(ExperimentArm))
+            self.assertEqual(report["run_count"], len(LEGACY_ARMS))
             self.assertEqual(report["trial_index"], 0)
             self.assertEqual(report["comparison"]["pair_count"], 1)
             evaluation_summary = report["evaluation_summary"]
             self.assertEqual(evaluation_summary["scenario_count"], 1)
-            self.assertEqual(evaluation_summary["evaluation_count"], len(ExperimentArm))
+            self.assertEqual(evaluation_summary["evaluation_count"], len(LEGACY_ARMS))
             self.assertEqual(evaluation_summary["labeled_judgment_count"], 4)
             self.assertEqual(evaluation_summary["possible_judgment_count"], 7)
             self.assertLess(evaluation_summary["judgment_label_coverage"], 1.0)
@@ -238,7 +239,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
             self.assertTrue(database.is_file())
             with SqliteRunStore(database, read_only=True) as store:
                 summaries = store.list_runs()
-                self.assertEqual({item.arm for item in summaries}, set(ExperimentArm))
+                self.assertEqual({item.arm for item in summaries}, set(LEGACY_ARMS))
                 for summary in summaries:
                     self.assertEqual(len(store.list_evaluations(summary.run_id)), 1)
                 llm_summary = next(

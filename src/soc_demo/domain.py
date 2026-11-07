@@ -75,6 +75,8 @@ class ExperimentArm(str, Enum):
     API_LLM = "api_llm"
     API_LLM_TYPESAFE = "api_llm_typesafe"
     API_TYPESAFE = "api_typesafe"
+    API_GEMINI_DECISION = "api_gemini_decision"
+    API_LLM_GEMINI_DECISION = "api_llm_gemini_decision"
 
 
 class RunMode(str, Enum):
@@ -829,6 +831,7 @@ class RunConfiguration:
         _require_mapping(self.settings, "settings")
 
         llm_arms = {
+            ExperimentArm.API_LLM_GEMINI_DECISION,
             ExperimentArm.LLM_ONLY,
             ExperimentArm.API_LLM,
             ExperimentArm.API_LLM_TYPESAFE,

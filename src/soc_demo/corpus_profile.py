@@ -6,9 +6,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LEGACY_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .corpus_configuration import CorpusRunFactory
-from .domain import ExperimentArm, RunMode, ScenarioFamily
+from .decision_bindings import (
+    GOOGLE_DECISION_SOURCE_ARMS,
+    derive_google_decision_factory,
+    google_decision_binding,
+)
+from .domain import ExperimentArm, ModelReference, RunMode, ScenarioFamily
 from .errors import WorkflowError
 from .live_providers import LiveProviderClients
 from .scenario_corpus import ScenarioCorpusEntry
@@ -54,8 +59,8 @@ class CorpusExperimentProfile:
             raise WorkflowError("entries must contain ScenarioCorpusEntry values")
         if len({item.scenario.family for item in entries}) != 1:
             raise WorkflowError("a corpus profile must contain one scenario family")
-        if not isinstance(self.factories, Mapping) or set(self.factories) != set(ExperimentArm):
-            raise WorkflowError("factories must define every experiment arm")
+        if not isinstance(self.factories, Mapping) or set(self.factories) != set(LEGACY_ARMS):
+            raise WorkflowError("factories must define every legacy experiment arm")
         if (
             not callable(getattr(self.assembly, "run", None))
             or not callable(getattr(self.assembly, "with_live_provider_clients", None))
@@ -83,7 +88,7 @@ class CorpusExperimentProfile:
         if not isinstance(mode, RunMode) or mode not in {RunMode.MOCK, RunMode.LIVE}:
             raise WorkflowError("corpus profiles support MOCK and LIVE modes")
         if arms is None:
-            selected_arms = tuple(ExperimentArm)
+            selected_arms = LEGACY_ARMS
         else:
             try:
                 requested_arms = tuple(arms)
@@ -99,6 +104,8 @@ class CorpusExperimentProfile:
             selected_arms = tuple(
                 arm for arm in ExperimentArm if arm in selected_arm_set
             )
+        if mode is not RunMode.LIVE and GOOGLE_DECISION_ARMS.intersection(selected_arms):
+            raise WorkflowError("Google Decision arms require live mode")
         if scenario_ids is None:
             selected = self.entries
         else:
@@ -126,6 +133,7 @@ class CorpusExperimentProfile:
             raise WorkflowError("live profiles require an explicit run_group")
 
         live_clients = self.assembly.live_provider_clients
+        google_binding = None
         if mode is RunMode.LIVE:
             if live_clients is not None and not live_clients.supports(selected_arms):
                 raise WorkflowError("live provider clients do not support the selected arms")
@@ -137,11 +145,28 @@ class CorpusExperimentProfile:
                 live_clients is None or live_clients.typesafe_model_reference is None
             ):
                 raise WorkflowError("TypeSafe is required for the selected live arms")
+            if GOOGLE_DECISION_ARMS.intersection(selected_arms):
+                reference = getattr(live_clients, "gemini_decision_model_reference", None)
+                binding = getattr(live_clients, "decision_model_binding", None)
+                if not isinstance(reference, ModelReference) or binding is None:
+                    raise WorkflowError("Google Decision model and binding are required for live arms")
+                google_binding = google_decision_binding(binding)
+                if (
+                    reference.provider != google_binding["provider"]
+                    or reference.model != google_binding["model"]
+                ):
+                    raise WorkflowError("Google Decision model reference must match its binding")
 
         profile_run_group = run_group or self.factories[selected_arms[0]].run_group
         factories = {}
         for arm in selected_arms:
-            factory = self.factories[arm]
+            if arm in GOOGLE_DECISION_ARMS:
+                factory = derive_google_decision_factory(
+                    self.factories[GOOGLE_DECISION_SOURCE_ARMS[arm]], arm,
+                    binding=google_binding,
+                )
+            else:
+                factory = self.factories[arm]
             configuration = factory.configuration
             if mode is RunMode.LIVE:
                 live_settings = (

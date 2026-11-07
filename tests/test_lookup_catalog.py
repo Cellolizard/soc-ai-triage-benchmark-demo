@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import EvidenceStatus, ExperimentArm
 from soc_demo.errors import WorkflowError
 from soc_demo.llm_only import LlmOnlyDecisionComponent
@@ -32,7 +33,7 @@ class LookupCatalogTest(unittest.TestCase):
                 steps = tuple(enrichment_step(tool.name, target)
                               for tool, target in selected)
                 baseline = None
-                for arm in ExperimentArm:
+                for arm in LEGACY_ARMS:
                     with self.subTest(arm=arm.value):
                         harness = make_harness(arm, scenario)
                         harness.policy.steps = steps

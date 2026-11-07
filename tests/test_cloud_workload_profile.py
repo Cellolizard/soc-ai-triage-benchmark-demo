@@ -3,6 +3,7 @@
 import unittest
 from pathlib import Path
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.cloud_resource_names import cloud_lookup_target_matches
 from soc_demo.decision_routing import DecisionExecutor, TaskRoutingPlan
 from soc_demo.domain import ActionRoutingStatus, ExperimentArm, RunMode, ScenarioFamily
@@ -27,7 +28,7 @@ class CloudWorkloadProfileTest(unittest.TestCase):
         routes = {item.question_id: item for item in routing.routes}
 
         self.assertIs(profile.family, ScenarioFamily.COMPROMISED_CLOUD_WORKLOAD)
-        self.assertEqual(set(profile.factories), set(ExperimentArm))
+        self.assertEqual(set(profile.factories), set(LEGACY_ARMS))
         self.assertEqual(profile.assembly.max_mcp_tool_calls, 10)
         self.assertEqual(routes["configuration_integrity"].primary_executor,
                          DecisionExecutor.API_AUTOMATION)
@@ -39,7 +40,7 @@ class CloudWorkloadProfileTest(unittest.TestCase):
     def test_all_arms_record_the_same_blocked_candidate_without_executing_it(self):
         runs = self.profile.run(mode=RunMode.MOCK)
 
-        self.assertEqual(len(runs), len(ExperimentArm))
+        self.assertEqual(len(runs), len(LEGACY_ARMS))
         proposal_ids = set()
         for run in runs:
             with self.subTest(arm=run.experiment_input.spec.configuration.arm.value):

@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from .arm_capabilities import LEGACY_ARMS
 from .data_handling_corpus import DataHandlingCorpusAssembly
 from .data_handling_decision import DATA_HANDLING_FAMILIES, data_handling_contract
 from .approval_profile import load_approval_simulation_plans
@@ -182,7 +183,7 @@ def load_data_handling_experiment_profile(
             ),
             decision_contract=contract,
         )
-        for arm in ExperimentArm
+        for arm in LEGACY_ARMS
     }
     review_step = next(step for step in timings if step.tier is AnalystTier.TIER_2)
     clients = ScenarioMockClientFactory(
