@@ -10,6 +10,9 @@ from enum import Enum
 from typing import Any
 
 from .actions import ActionExecutionResult
+from .arm_capabilities import GOOGLE_DECISION_ARMS
+from .decision_models import Answer, Question
+from .decision_snapshot_validation import workflow_feature_level
 from .experiment import ExperimentInput, TriageResult
 from .investigation import InvestigationConfig
 from .metrics import calculate_run_metrics, trace_from_action, trace_from_triage
@@ -53,22 +56,6 @@ def capture_run(
         mcp_enabled = False
     if action_result is not None and not isinstance(action_result, ActionExecutionResult):
         raise RunFormatError("action_result must be an ActionExecutionResult value")
-    approval_release = (
-        triage_result.approval_simulation.release_decision
-        if triage_result.approval_simulation is not None else None
-    )
-    has_release_rechecks = approval_release is not None and any(
-        condition.condition_id.startswith("post_approval_")
-        for condition in approval_release.conditions
-    )
-    has_release_rechecks = has_release_rechecks or any(
-        attempt.operation in {
-            "configuration_item_release_check",
-            "host_state_release_check",
-            "export_scope_release_check",
-        }
-        for attempt in triage_result.experiment_run.enrichment_attempts
-    )
     trace = (
         trace_from_triage(triage_result, experiment_input.scenario)
         if action_result is None
@@ -79,11 +66,6 @@ def capture_run(
         triage_document["investigation"].pop("turns", None)
         triage_document["investigation"].pop("mcp_tool_executions", None)
     document = {
-        "schema_version": (
-            6 if has_release_rechecks else 5 if approval_release is not None
-            else 4 if triage_result.approval_simulation is not None
-            else 3 if mcp_enabled else 2 if investigation_config is not None else 1
-        ),
         "experiment_input": _serialize(experiment_input),
         "triage_result": triage_document,
         "action_result": _serialize(action_result),
@@ -91,6 +73,17 @@ def capture_run(
     }
     if investigation_config is not None:
         document["investigation_config"] = _serialize(investigation_config)
+    workflow_version = workflow_feature_level(triage_document, document.get("investigation_config"))
+    if experiment_input.spec.configuration.arm in GOOGLE_DECISION_ARMS:
+        document["schema_version"] = 7
+        document["workflow_schema_version"] = workflow_version
+    else:
+        document["schema_version"] = workflow_version
+        if triage_result.decision_calls or triage_result.cost.decision_model_costs:
+            raise RunFormatError("decision calls and costs require a Google decision run")
+        del triage_document["decision_calls"]
+        del triage_document["cost"]["decision_model_costs"]
+        del document["metrics"]["cost"]["decision_model_costs"]
     try:
         return RunSnapshot(json.dumps(document, allow_nan=False))
     except (TypeError, ValueError) as error:
@@ -106,10 +99,13 @@ def _serialize(value: Any) -> Any:
         excluded = (
             {"raw_response"} if isinstance(value, (ModelResponse, TypeSafeResponse)) else set()
         )
-        return {
+        result = {
             item.name: _serialize(getattr(value, item.name))
             for item in fields(value) if item.init and item.name not in excluded
         }
+        if isinstance(value, (Question, Answer)):
+            result["type"] = value.type
+        return result
     if isinstance(value, Mapping):
         if any(not isinstance(key, str) for key in value):
             raise RunFormatError("run record mappings must use string keys")

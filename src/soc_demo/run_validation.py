@@ -39,6 +39,7 @@ from .approval_simulation import (
     simulate_pending_approvals,
 )
 from .decision_contracts import DecisionContract, DecisionQuestion, validate_evidence_references
+from .decision_snapshot_validation import validate_decision_calls
 from .domain import (
     ActionAttempt,
     ActionAttemptStatus,
@@ -96,6 +97,7 @@ from .trace import StageSpan
 
 def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> None:
     """Reject missing source records or metrics that disagree with them."""
+    workflow_version = document.get("workflow_schema_version", document["schema_version"])
     inputs = document["experiment_input"]
     triage = document["triage_result"]
     action = document["action_result"]
@@ -112,6 +114,19 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     failure = _record(RunFailure, triage["failure"]) if triage["failure"] is not None else None
     spans = _records(StageSpan, triage["stage_spans"])
     cost = _record(CostBreakdown, triage["cost"])
+    if document["schema_version"] == 7:
+        provider_unknown = validate_decision_calls(document, triage_run, spans, cost, failure)
+        tasks = (triage.get("investigation") or {}).get("task_results", [])
+        approval_tasks = (triage.get("approval_simulation") or {}).get("result", {}).get("task_results", [])
+        unknown = (
+            provider_unknown
+            + sum(item.cost_usd is None for item in run.enrichment_attempts)
+            + sum(task["labor_cost_usd"] is None for task in (*tasks, *approval_tasks))
+        )
+        if cost.unknown_charge_count != unknown:
+            raise SchemaError("decision run unknown charge count does not match its records")
+        if action and any(span["kind"] == "decision_model_call" for span in action["stage_spans"]):
+            raise SchemaError("decision calls must be linked to triage stages")
     approval_simulation = (
         _record(ApprovalSimulationTrace, triage["approval_simulation"])
         if triage.get("approval_simulation") is not None else None
@@ -125,13 +140,13 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
         cost,
         inputs["spec"]["configuration"]["settings"],
         analyst_cost_model,
-        document["schema_version"],
+        workflow_version,
     )
     case = scenario.case
     investigation = triage.get("investigation")
     if investigation is not None:
         investigation_run = triage_run
-        if approval_simulation is not None and document["schema_version"] == 6:
+        if approval_simulation is not None and workflow_version == 6:
             release_start = (approval_simulation.base_stage_span_count
                              + len(approval_stage_ids))
             release_ids = {record_id for span in spans[release_start:]
@@ -144,7 +159,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
             _record(InvestigationTrace, investigation),
             _record(InvestigationConfig, document["investigation_config"]), spans, cost,
             analyst_cost_model,
-            schema_version=document["schema_version"],
+            schema_version=workflow_version,
             model_requests=triage["model_requests"],
             model_responses=triage["model_responses"],
             typesafe_requests=triage["typesafe_requests"],
@@ -170,7 +185,7 @@ def validate_snapshot_metrics(document: dict[str, Any], metrics: RunMetrics) -> 
     if approval_simulation is not None and approval_simulation.release_decision is not None:
         _validate_approval_release(
             approval_simulation, triage_run, case, sop_bundle,
-            document["schema_version"],
+            workflow_version,
         )
     _validate_action_gate_evidence(run, case, sop_bundle)
     expected_task_stage_ids = set(approval_stage_ids)
@@ -291,6 +306,7 @@ def _validate_approval_simulation(
         attempt.cost_usd is None for attempt in base_enrichment_attempts
     )
     minimum_base_unknown_charges += _unknown_provider_charges(triage, settings)
+    minimum_base_unknown_charges += sum(call["unknown_charge"] for call in triage.get("decision_calls", []))
     if (
         Decimal(simulation.base_analyst_cost_usd) < minimum_base_cost
         or simulation.base_unknown_charge_count < minimum_base_unknown_charges
@@ -483,7 +499,8 @@ def _require_fields(record_type, value):
     expected = {field.name for field in fields(record_type) if field.init}
     optional = {
         ExperimentInput: {"decision_contract"},
-        TriageResult: {"investigation", "approval_simulation"},
+        TriageResult: {"investigation", "approval_simulation", "decision_calls"},
+        CostBreakdown: {"decision_model_costs"},
         ApprovalSimulationPlan: {"action_script"},
         InvestigationConfig: {"max_mcp_tool_calls", "mcp_tool_definitions"},
         InvestigationTrace: {"turns", "mcp_tool_executions"},

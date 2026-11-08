@@ -13,6 +13,7 @@ from typing import Protocol
 from .action_gates import evaluate_action_gates
 from .approval_simulation import ApprovalSimulationTrace
 from .decision_contracts import DecisionContract, DecisionContractError
+from .decision_call_records import DecisionCallRecord, copy_decision_costs
 from .domain import (
     ActionGateDecision,
     ActionGateOutcome,
@@ -67,8 +68,10 @@ class ExperimentCost:
     typesafe_cost_usd: str = "0"
     other_cost_usd: str = "0"
     unknown_charge_count: int = 0
+    decision_model_costs: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "decision_model_costs", copy_decision_costs(self.decision_model_costs))
         for name, value in (
             ("enrichment_cost_usd", self.enrichment_cost_usd),
             ("analyst_cost_usd", self.analyst_cost_usd),
@@ -89,6 +92,7 @@ class ExperimentCost:
                 Decimal(self.llm_cost_usd),
                 Decimal(self.typesafe_cost_usd),
                 Decimal(self.other_cost_usd),
+                *(Decimal(value) for value in self.decision_model_costs.values()),
             ),
             Decimal(0),
         )
@@ -399,6 +403,7 @@ class DecisionResult:
     model_responses: tuple[ModelResponse, ...] = ()
     typesafe_requests: tuple[TypeSafeRequest, ...] = ()
     typesafe_responses: tuple[TypeSafeResponse, ...] = ()
+    decision_calls: tuple[DecisionCallRecord, ...] = field(default=(), kw_only=True)
     cost: ExperimentCost = field(default_factory=ExperimentCost)
     completion_offset_ms: int = 0
     component_version: str = "unversioned-component"
@@ -479,6 +484,10 @@ class DecisionResult:
         for response in self.model_responses:
             if not isinstance(response, ModelResponse):
                 raise WorkflowError("model_responses must contain ModelResponse values")
+        if not isinstance(self.decision_calls, tuple) or any(
+            not isinstance(call, DecisionCallRecord) for call in self.decision_calls
+        ):
+            raise WorkflowError("decision_calls must be a tuple of DecisionCallRecord values")
         for request in self.typesafe_requests:
             if not isinstance(request, TypeSafeRequest):
                 raise WorkflowError(
@@ -641,6 +650,7 @@ class TriageResult:
     model_responses: tuple[ModelResponse, ...] = ()
     typesafe_requests: tuple[TypeSafeRequest, ...] = ()
     typesafe_responses: tuple[TypeSafeResponse, ...] = ()
+    decision_calls: tuple[DecisionCallRecord, ...] = field(default=(), kw_only=True)
     failure: RunFailure | None = None
     investigation: InvestigationTrace | None = field(default=None, kw_only=True)
     approval_simulation: ApprovalSimulationTrace | None = field(default=None, kw_only=True)
@@ -691,6 +701,10 @@ class TriageResult:
         for response in self.model_responses:
             if not isinstance(response, ModelResponse):
                 raise WorkflowError("model_responses must contain ModelResponse values")
+        if not isinstance(self.decision_calls, tuple) or any(
+            not isinstance(call, DecisionCallRecord) for call in self.decision_calls
+        ):
+            raise WorkflowError("decision_calls must be a tuple of DecisionCallRecord values")
         for request in self.typesafe_requests:
             if not isinstance(request, TypeSafeRequest):
                 raise WorkflowError(
@@ -1101,6 +1115,7 @@ class ExperimentRunner:
             model_responses=decision_result.model_responses,
             typesafe_requests=decision_result.typesafe_requests,
             typesafe_responses=decision_result.typesafe_responses,
+            decision_calls=decision_result.decision_calls,
             cost=cost,
             status=status,
             workflow_version=experiment_input.spec.workflow_version,

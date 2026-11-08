@@ -689,6 +689,7 @@ def _cost_from_triage(cost: ExperimentCost) -> CostBreakdown:
         llm_cost_usd=cost.llm_cost_usd,
         typesafe_cost_usd=cost.typesafe_cost_usd,
         other_cost_usd=cost.other_cost_usd,
+        decision_model_costs=cost.decision_model_costs,
         unknown_charge_count=cost.unknown_charge_count,
     )
 
