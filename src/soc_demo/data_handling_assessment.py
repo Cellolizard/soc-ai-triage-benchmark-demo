@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from .decision_provenance import is_decision_model_component
 from .api_contracts import PolicyContext
 from .data_handling_decision import data_handling_contract
 from .data_handling_evidence import assess_data_handling, investigation_scope
@@ -73,7 +74,7 @@ class DataHandlingAssessmentPolicy:
         findings = assess_data_handling(context, self.family)
         judgments = tuple(replace(j, evidence_refs=tuple(dict.fromkeys((
             *j.evidence_refs, *findings[j.question_id][1]))))
-            if j.component.startswith("typesafe:") else j for j in decision.judgments)
+            if is_decision_model_component(j.component) else j for j in decision.judgments)
         questions = {q.question_id: q for q in self.contract.questions}
         unresolved = tuple(j for j in judgments if j.value == questions[j.question_id].uncertain_value)
         decision = replace(decision, judgments=judgments,

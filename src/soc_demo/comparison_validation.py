@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .comparison_records import ComparisonError, ComparisonPair
 from .domain import ExperimentArm, ModelReference, SchemaError
 from .run_records import RunSnapshot
@@ -21,13 +21,15 @@ _CONFIGURATION_FIELDS = (
     "typesafe_placements", "settings",
 )
 _SCENARIO_CONFIGURATION_SETTINGS = ("approval_simulation_plan_ref",)
-_ARM_CONFIGURATION_SETTINGS = ("decision_routing",)
+_ARM_CONFIGURATION_SETTINGS = ("decision_routing", "decision_model", "decision_placements")
 _LIVE_PROVIDER_SHARED_SETTINGS = {
     "provider_call_budget",
     "llm_rate_card_usd_per_1k",
     "typesafe_rate_card_usd_per_1k",
     "gemini",
     "typesafe",
+    "gemini_decision",
+    "gemini_decision_rate_card_usd_per_1k",
 }
 _MISSING = object()
 
@@ -70,6 +72,7 @@ def validate_pairs(
     configurations: dict[ExperimentArm, dict[str, Any]] = {}
     policy_latencies: dict[ExperimentArm, Any] = {}
     models: dict[str, Any] = {}
+    decision_models: dict[str, Any] = {}
     live_provider_settings: dict[str, dict[str, Any]] = {}
     for pair, snapshots in pairs:
         if pair.pair_id in pair_ids:
@@ -95,6 +98,7 @@ def validate_pairs(
         if expected_arms is not None and arm_set != expected_arms:
             raise ComparisonError("arm set must be identical across pairs")
         expected_arms = arm_set
+        _validate_decision_routes(dict(zip(arms, documents)))
 
         controls: dict[str, Any] | None = None
         action_policy: Any = _MISSING
@@ -112,6 +116,7 @@ def validate_pairs(
             inputs = document["experiment_input"]
             spec = inputs["spec"]
             configuration = spec["configuration"]
+            _validate_decision_binding(configuration, arm, decision_models)
             _validate_live_provider_settings(
                 configuration, arm, live_provider_settings,
             )
@@ -228,6 +233,9 @@ def _arm_settings(settings: dict[str, Any], arm: ExperimentArm) -> dict[str, Any
         if arm not in TYPESAFE_ARMS:
             live_provider.pop("typesafe", None)
             live_provider.pop("typesafe_rate_card_usd_per_1k", None)
+        if arm not in GOOGLE_DECISION_ARMS:
+            live_provider.pop("gemini_decision", None)
+            live_provider.pop("gemini_decision_rate_card_usd_per_1k", None)
         normalized["live_provider"] = live_provider
     return normalized
 
@@ -244,6 +252,8 @@ def _validate_live_provider_settings(
     for provider, arms, client_key, rate_key in (
         ("LLM", LLM_ARMS, "gemini", "llm_rate_card_usd_per_1k"),
         ("TypeSafe", TYPESAFE_ARMS, "typesafe", "typesafe_rate_card_usd_per_1k"),
+        ("Gemini Decision", GOOGLE_DECISION_ARMS, "gemini_decision",
+         "gemini_decision_rate_card_usd_per_1k"),
     ):
         if arm not in arms:
             continue
@@ -255,6 +265,67 @@ def _validate_live_provider_settings(
         if previous is not None and not _same_json(controls, previous):
             raise ComparisonError(f"live {provider} settings must match across selected runs")
         recorded[provider] = controls
+
+
+def _validate_decision_binding(configuration, arm, recorded):
+    """Keep requested Google bindings stable, including runs without responses."""
+    if arm not in GOOGLE_DECISION_ARMS:
+        return
+    settings = configuration.get("settings", {})
+    binding = settings.get("decision_model")
+    if (
+        not isinstance(binding, dict)
+        or set(binding) != {"provider", "service", "model", "api_revision"}
+        or binding.get("provider") != "google"
+        or binding.get("service") != "google_decisions"
+        or any(not isinstance(value, str) or not value.strip() for value in binding.values())
+        or settings.get("decision_placements") != ["routing"]
+    ):
+        raise ComparisonError("Google Decision arm requires a valid decision_model binding and placement")
+    previous = recorded.get(binding["service"])
+    if previous is not None and not _same_json(binding, previous):
+        raise ComparisonError("decision_model binding must match across selected Google runs")
+    recorded[binding["service"]] = binding
+    client = settings.get("live_provider", {}).get("gemini_decision")
+    if client is not None and (
+        not isinstance(client, dict)
+        or any(client.get(key) != value for key, value in binding.items())
+    ):
+        raise ComparisonError("live Gemini Decision client must match its requested binding")
+
+
+def _validate_decision_routes(documents):
+    """Require matching Jev and Google treatments to retain the same task plan."""
+    for jev, google in (
+        (ExperimentArm.API_TYPESAFE, ExperimentArm.API_GEMINI_DECISION),
+        (ExperimentArm.API_LLM_TYPESAFE, ExperimentArm.API_LLM_GEMINI_DECISION),
+    ):
+        if jev not in documents or google not in documents:
+            continue
+        plans = []
+        for arm in (jev, google):
+            executors = {"typesafe": "decision_model"} if arm is jev else {}
+            settings = documents[arm]["experiment_input"]["spec"]["configuration"]["settings"]
+            plan = settings.get("decision_routing")
+            if not isinstance(plan, dict) or not isinstance(plan.get("routes"), list):
+                raise ComparisonError("paired decision models require decision_routing plans")
+            routes = []
+            for route in plan["routes"]:
+                if not isinstance(route, dict) or not isinstance(route.get("comparison_executors"), list):
+                    raise ComparisonError("paired decision_routing contains an invalid route")
+                routes.append({
+                    **route,
+                    "primary_executor": executors.get(
+                        route.get("primary_executor"), route.get("primary_executor"),
+                    ),
+                    "comparison_executors": [
+                        executors.get(executor, executor)
+                        for executor in route["comparison_executors"]
+                    ],
+                })
+            plans.append({**plan, "routes": routes})
+        if not _same_json(*plans):
+            raise ComparisonError("paired Jev and Google decision_routing must match")
 
 
 def _shared_investigation_configuration(document: dict[str, Any]) -> dict[str, Any] | None:

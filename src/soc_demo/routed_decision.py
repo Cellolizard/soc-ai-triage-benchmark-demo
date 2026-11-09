@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Protocol
 
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LLM_ARMS
+from .decision_model_stage import DecisionModelStage, judgments_from_decision_response
 from .api_contracts import PolicyContext, validate_policy_evidence
 from .api_llm import ApiLlmDecisionComponent
 from .decision_routing import DecisionExecutor, TaskRoutingPlan, merge_routed_judgments
@@ -51,6 +53,7 @@ class RoutedDecisionComponent:
         policy_latency_ms: int,
         llm_component: ApiLlmDecisionComponent | None = None,
         typesafe_stage: TypeSafeDecisionStage | None = None,
+        decision_stage: DecisionModelStage | None = None,
         investigation_layers: tuple[InvestigationLayer, ...] = (),
         llm_call_id: str = "routed-llm-assessment",
         typesafe_call_id: str = "routed-typesafe-assessment",
@@ -59,6 +62,7 @@ class RoutedDecisionComponent:
             ExperimentArm.API_LLM,
             ExperimentArm.API_TYPESAFE,
             ExperimentArm.API_LLM_TYPESAFE,
+            *GOOGLE_DECISION_ARMS,
         }:
             raise WorkflowError("routed decisions require an API-backed model arm")
         if not callable(getattr(enrichment_planner, "plan", None)):
@@ -71,7 +75,11 @@ class RoutedDecisionComponent:
         if (typesafe_stage is not None
                 and not isinstance(typesafe_stage, TypeSafeDecisionStage)):
             raise WorkflowError("typesafe_stage must be a TypeSafeDecisionStage value")
-        if llm_component is None and typesafe_stage is None:
+        if decision_stage is not None and not isinstance(decision_stage, DecisionModelStage):
+            raise WorkflowError("decision_stage must be a DecisionModelStage value")
+        if decision_stage is not None and typesafe_stage is not None:
+            raise WorkflowError("an arm must bind exactly one decision service")
+        if llm_component is None and typesafe_stage is None and decision_stage is None:
             raise WorkflowError("routed decisions require at least one model executor")
         if not callable(getattr(api_policy, "evaluate", None)) or not callable(
             getattr(api_policy, "finalize_routed", None)
@@ -95,6 +103,7 @@ class RoutedDecisionComponent:
         self.policy_latency_ms = policy_latency_ms
         self.llm_component = llm_component
         self.typesafe_stage = typesafe_stage
+        self.decision_stage = decision_stage
         self.llm_call_id = llm_call_id
         self.typesafe_call_id = typesafe_call_id
         self.version = f"routed-decision:{routing_plan.version}"
@@ -112,9 +121,16 @@ class RoutedDecisionComponent:
             experiment_input, enrichment,
         )
         llm_future = None
-        typesafe_future = None
+        assessment_stage = self.decision_stage or self.typesafe_stage
+        assessment_executor = (
+            DecisionExecutor.DECISION_MODEL if self.decision_stage else DecisionExecutor.TYPESAFE
+        )
+        assessment_call_id = (
+            "routed-decision-assessment" if self.decision_stage else self.typesafe_call_id
+        )
+        assessment_future = None
         executor_count = int(self.llm_component is not None) + int(
-            self.typesafe_stage is not None
+            assessment_stage is not None
         )
         with ThreadPoolExecutor(max_workers=executor_count) as executor:
             if self.llm_component is not None:
@@ -134,34 +150,34 @@ class RoutedDecisionComponent:
                         "proposals after the primary findings are merged."
                     ),
                 )
-            if self.typesafe_stage is not None:
-                typesafe_questions = self.routing_plan.question_ids_for(
-                    DecisionExecutor.TYPESAFE, include_comparisons=True,
+            if assessment_stage is not None:
+                assessment_questions = self.routing_plan.question_ids_for(
+                    assessment_executor, include_comparisons=True,
                 )
-                typesafe_contract = contract.select_questions(typesafe_questions)
-                state = _typesafe_state(experiment_input, enrichment, typesafe_contract)
-                typesafe_future = executor.submit(
-                    self.typesafe_stage.evaluate,
+                assessment_contract = contract.select_questions(assessment_questions)
+                state = _assessment_state(experiment_input, enrichment, assessment_contract)
+                assessment_future = executor.submit(
+                    assessment_stage.evaluate,
                     experiment_input,
                     state,
-                    self.typesafe_call_id,
+                    assessment_call_id,
                     enrichment.completion_offset_ms,
                 )
             llm_result = llm_future.result() if llm_future is not None else None
-            typesafe_result = (
-                typesafe_future.result() if typesafe_future is not None else None
+            assessment_result = (
+                assessment_future.result() if assessment_future is not None else None
             )
 
         stage_spans = list(enrichment.stage_spans)
         stage_spans.extend((api_span,))
         if llm_result is not None:
             stage_spans.extend(llm_result.stage_spans[len(enrichment.stage_spans):])
-        if typesafe_result is not None:
-            stage_spans.append(typesafe_result.stage_span)
+        if assessment_result is not None:
+            stage_spans.append(assessment_result.stage_span)
         completion_offset = max(
             api_completion,
             llm_result.completion_offset_ms if llm_result is not None else 0,
-            typesafe_result.completion_offset_ms if typesafe_result is not None else 0,
+            assessment_result.completion_offset_ms if assessment_result is not None else 0,
         )
         composition_span = StageSpan(
             "routed-decision-composition", "policy_evaluation", completion_offset, 0,
@@ -169,7 +185,7 @@ class RoutedDecisionComponent:
         stage_spans.append(composition_span)
         failures = tuple(
             (name, result.failure)
-            for name, result in (("llm", llm_result), ("typesafe", typesafe_result))
+            for name, result in (("llm", llm_result), (assessment_executor.value, assessment_result))
             if result is not None and result.failure is not None
         )
         failure = _combined_failure(failures, composition_span.stage_id)
@@ -183,7 +199,7 @@ class RoutedDecisionComponent:
             failure = RunFailure(
                 llm_span.stage_id, "assessment_output_contains_actions", "OutputContractError",
             )
-        if failure is None and typesafe_result is not None and typesafe_result.response is None:
+        if failure is None and assessment_result is not None and assessment_result.response is None:
             failure = RunFailure(
                 composition_span.stage_id, "missing_executor_output", "OutputContractError",
             )
@@ -193,15 +209,17 @@ class RoutedDecisionComponent:
             outputs = {DecisionExecutor.API_AUTOMATION: api_result.decision.judgments}
             if llm_result is not None and llm_result.decision is not None:
                 outputs[DecisionExecutor.LLM] = llm_result.decision.judgments
-            if typesafe_result is not None and typesafe_result.response is not None:
-                typesafe_contract = contract.select_questions(
+            if assessment_result is not None and assessment_result.response is not None:
+                assessment_contract = contract.select_questions(
                     self.routing_plan.question_ids_for(
-                        DecisionExecutor.TYPESAFE, include_comparisons=True,
+                        assessment_executor, include_comparisons=True,
                     )
                 )
-                outputs[DecisionExecutor.TYPESAFE] = judgments_from_typesafe_response(
-                    typesafe_contract, typesafe_result.response,
+                converter = (
+                    judgments_from_decision_response if self.decision_stage
+                    else judgments_from_typesafe_response
                 )
+                outputs[assessment_executor] = converter(assessment_contract, assessment_result.response)
             try:
                 merged = merge_routed_judgments(
                     contract,
@@ -231,13 +249,13 @@ class RoutedDecisionComponent:
                     )
 
         llm_cost = llm_result.cost if llm_result is not None else None
-        typesafe_cost = typesafe_result
+        assessment_cost = assessment_result
         llm_unknown_charges = max(
             0,
             llm_cost.unknown_charge_count - enrichment.cost.unknown_charge_count,
         ) if llm_cost is not None else 0
-        typesafe_unknown_charges = int(
-            typesafe_cost is not None and typesafe_cost.unknown_charge
+        decision_unknown_charges = int(
+            assessment_cost is not None and assessment_cost.unknown_charge
         )
         return DecisionResult(
             decision=final_result.decision if final_result else None,
@@ -247,17 +265,27 @@ class RoutedDecisionComponent:
             stage_spans=tuple(stage_spans),
             model_requests=llm_result.model_requests if llm_result is not None else (),
             model_responses=llm_result.model_responses if llm_result is not None else (),
-            typesafe_requests=(typesafe_result.request,) if typesafe_result is not None else (),
-            typesafe_responses=(typesafe_result.response,)
-            if typesafe_result is not None and typesafe_result.response is not None else (),
+            decision_calls=(assessment_result,)
+            if self.decision_stage is not None and assessment_result is not None else (),
+            typesafe_requests=(assessment_result.request,)
+            if self.typesafe_stage is not None and assessment_result is not None else (),
+            typesafe_responses=(assessment_result.response,)
+            if self.typesafe_stage is not None and assessment_result is not None
+            and assessment_result.response is not None else (),
             cost=replace(
                 enrichment.cost,
                 llm_cost_usd=llm_cost.llm_cost_usd if llm_cost is not None else "0",
-                typesafe_cost_usd=(typesafe_cost.cost_usd if typesafe_cost is not None else "0"),
+                typesafe_cost_usd=(
+                    assessment_cost.cost_usd
+                    if self.typesafe_stage is not None and assessment_cost is not None else "0"
+                ),
+                decision_model_costs={
+                    assessment_result.request.service.value: assessment_result.cost_usd,
+                } if self.decision_stage is not None and assessment_result is not None else {},
                 unknown_charge_count=(
                     enrichment.cost.unknown_charge_count
                     + llm_unknown_charges
-                    + typesafe_unknown_charges
+                    + decision_unknown_charges
                 ),
             ),
             completion_offset_ms=completion_offset,
@@ -303,15 +331,17 @@ def _validate_input(
         raise WorkflowError("routed decision requires a shared decision contract")
     routing_plan.validate_contract(contract)
     expected = [DecisionExecutor.API_AUTOMATION]
-    if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
+    if arm in LLM_ARMS:
         expected.append(DecisionExecutor.LLM)
     if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
         expected.append(DecisionExecutor.TYPESAFE)
+    if arm in GOOGLE_DECISION_ARMS:
+        expected.append(DecisionExecutor.DECISION_MODEL)
     routing_plan.validate_executor_coverage(tuple(expected))
     return contract
 
 
-def _typesafe_state(experiment_input, enrichment, contract):
+def _assessment_state(experiment_input, enrichment, contract):
     state = {
         "case": to_dict(experiment_input.scenario.case),
         "enrichment": {
@@ -319,6 +349,14 @@ def _typesafe_state(experiment_input, enrichment, contract):
         },
         "decision_contract": contract.as_input(),
     }
+    configuration = experiment_input.spec.configuration
+    if configuration.arm in GOOGLE_DECISION_ARMS or configuration.settings.get(
+        "live_provider", {}
+    ).get("decision_context") == "stable-evidence-v1":
+        state["enrichment"] = {
+            f"evidence-{index}": {**to_dict(item), "attempt_id": f"evidence-{index}"}
+            for index, item in enumerate(enrichment.attempts)
+        }
     if experiment_input.sop_bundle is not None:
         state["sop"] = model_sop_context(experiment_input.sop_bundle)
     return state

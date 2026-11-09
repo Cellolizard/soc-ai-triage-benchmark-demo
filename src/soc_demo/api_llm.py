@@ -231,9 +231,10 @@ def _validate_input(experiment_input: ExperimentInput) -> None:
     if experiment_input.spec.configuration.arm not in {
         ExperimentArm.API_LLM,
         ExperimentArm.API_LLM_TYPESAFE,
+        ExperimentArm.API_LLM_GEMINI_DECISION,
     }:
         raise LlmDecisionError(
-            "LLM proposal requires the API_LLM or API_LLM_TYPESAFE experiment arm"
+            "LLM proposal requires an API-backed LLM arm"
         )
 
 

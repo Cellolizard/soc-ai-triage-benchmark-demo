@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 
+from .decision_provenance import is_decision_model_component
 from .api_contracts import PolicyContext
 from .cloud_resource_names import cloud_lookup_target_matches
 from .decision_contracts import DecisionContract
@@ -136,7 +137,7 @@ class CloudWorkloadAssessmentPolicy:
                     *findings[judgment.question_id][1],
                 )),
             )
-            if judgment.component.startswith("typesafe:")
+            if is_decision_model_component(judgment.component)
             and judgment.question_id in findings
             else judgment
             for judgment in decision.judgments

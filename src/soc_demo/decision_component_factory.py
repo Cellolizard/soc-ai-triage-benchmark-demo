@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Protocol
 
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LLM_ARMS
+from .decision_model_stage import DecisionModelStage
 from .api_contracts import PolicyContext
 from .api_llm import ApiLlmDecisionComponent
 from .api_only import ApiOnlyDecisionComponent
@@ -138,10 +140,12 @@ def build_decision_component(
     routing = TaskRoutingPlan.from_mapping(routing_value)
     routing.validate_contract(decision_contract)
     configured_executors = [DecisionExecutor.API_AUTOMATION]
-    if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
+    if arm in LLM_ARMS:
         configured_executors.append(DecisionExecutor.LLM)
     if arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_LLM_TYPESAFE}:
         configured_executors.append(DecisionExecutor.TYPESAFE)
+    if arm in GOOGLE_DECISION_ARMS:
+        configured_executors.append(DecisionExecutor.DECISION_MODEL)
     routing.validate_executor_coverage(tuple(configured_executors))
 
     api_questions = routing.question_ids_for(
@@ -150,7 +154,7 @@ def build_decision_component(
     api_policy = policy_factory(api_questions)
     enrichment_planner = api_policy
     llm_component = None
-    if arm in {ExperimentArm.API_LLM, ExperimentArm.API_LLM_TYPESAFE}:
+    if arm in LLM_ARMS:
         llm_component = ApiLlmDecisionComponent(
             model_factory(experiment_input), enrichment_planner, active_llm_cost,
             investigation_layers=layers,
@@ -167,6 +171,17 @@ def build_decision_component(
             ContractQuestionPlanner(typesafe_contract),
             active_typesafe_cost,
         )
+    decision_stage = None
+    if arm in GOOGLE_DECISION_ARMS:
+        if configuration.settings.get("decision_placements") != ["routing"]:
+            raise WorkflowError("decision model arms require routing placement")
+        selected_contract = decision_contract.select_questions(
+            routing.question_ids_for(DecisionExecutor.DECISION_MODEL, include_comparisons=True),
+        )
+        decision_stage = DecisionModelStage(
+            live_clients.decision_for(experiment_input), selected_contract,
+            live_clients.decision_cost_model,
+        )
     return RoutedDecisionComponent(
         arm=arm,
         enrichment_planner=enrichment_planner,
@@ -176,6 +191,7 @@ def build_decision_component(
         policy_latency_ms=_policy_latency(configuration),
         llm_component=llm_component,
         typesafe_stage=typesafe_stage,
+        decision_stage=decision_stage,
     )
 
 

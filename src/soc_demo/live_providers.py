@@ -9,11 +9,14 @@ from decimal import Decimal, InvalidOperation
 from threading import Lock
 from typing import Any
 
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LLM_ARMS, TYPESAFE_ARMS
+from .decision_model_stage import DecisionCostModel
+from .decision_models import DecisionClient, DecisionRequest, DecisionResponse
 from .domain import ExperimentArm, ModelReference
 from .errors import WorkflowError
 from .experiment import ExperimentInput
 from .gemini import GeminiClientConfig, GeminiInteractionClient
+from .gemini_decision import GeminiDecisionClient, GeminiDecisionConfig
 from .http_transport import UrllibJsonTransport
 from .llm_decision import LlmCostModel
 from .llm_only_investigation import DEFAULT_MAX_TOOL_ROUNDS
@@ -99,6 +102,27 @@ class BudgetedTypeSafeClient:
 
 
 @dataclass(slots=True)
+class BudgetedDecisionClient:
+    """Reserve one shared request before invoking a typed decision service."""
+
+    client: DecisionClient
+    budget: ProviderCallBudget
+    version: str
+
+    def __post_init__(self) -> None:
+        if not callable(getattr(self.client, "evaluate", None)):
+            raise WorkflowError("decision client must implement evaluate")
+        if not isinstance(self.budget, ProviderCallBudget):
+            raise WorkflowError("budget must be a ProviderCallBudget value")
+        _identifier(self.version, "version")
+
+    def evaluate(self, request: DecisionRequest) -> DecisionResponse:
+        """Evaluate the request after acquiring its sole budget reservation."""
+        self.budget.acquire()
+        return self.client.evaluate(request)
+
+
+@dataclass(slots=True)
 class LiveProviderClients:
     """Create per-run live adapters while sharing pricing and call limits."""
 
@@ -112,6 +136,17 @@ class LiveProviderClients:
     )
     typesafe_client_override: Callable[[ExperimentInput], TypeSafeClient] | None = field(
         default=None, repr=False,
+    )
+
+    canonical_decision_context: bool = field(default=False, kw_only=True)
+    gemini_decision_config: GeminiDecisionConfig | None = field(
+        default=None, repr=False, kw_only=True,
+    )
+    decision_cost_model: DecisionCostModel = field(
+        default_factory=DecisionCostModel, kw_only=True,
+    )
+    decision_client_override: Callable[[ExperimentInput], DecisionClient] | None = field(
+        default=None, repr=False, kw_only=True,
     )
 
     def __post_init__(self) -> None:
@@ -129,7 +164,13 @@ class LiveProviderClients:
             raise WorkflowError("llm_cost_model must be an LlmCostModel value")
         if not isinstance(self.typesafe_cost_model, TypeSafeCostModel):
             raise WorkflowError("typesafe_cost_model must be a TypeSafeCostModel value")
-        for name in ("model_client_override", "typesafe_client_override"):
+        if self.gemini_decision_config is not None and not isinstance(
+            self.gemini_decision_config, GeminiDecisionConfig
+        ):
+            raise WorkflowError("gemini_decision_config must be a GeminiDecisionConfig")
+        if not isinstance(self.decision_cost_model, DecisionCostModel):
+            raise WorkflowError("decision_cost_model must be a DecisionCostModel")
+        for name in ("model_client_override", "typesafe_client_override", "decision_client_override"):
             value = getattr(self, name)
             if value is not None and not callable(value):
                 raise WorkflowError(f"{name} must be callable")
@@ -151,6 +192,25 @@ class LiveProviderClients:
         )
 
     @property
+    def gemini_decision_model_reference(self) -> ModelReference | None:
+        """Return the requested Decision identity separately from generation."""
+        if self.gemini_decision_config is None:
+            return None
+        model = self.gemini_decision_config.model
+        return ModelReference("google", model, model)
+
+    @property
+    def decision_model_binding(self) -> dict[str, str] | None:
+        """Return the requested Google Decisions treatment, without secrets."""
+        if self.gemini_decision_config is None:
+            return None
+        return {
+            "provider": "google", "service": "google_decisions",
+            "model": self.gemini_decision_config.model,
+            "api_revision": self.gemini_decision_config.api_version,
+        }
+
+    @property
     def settings(self) -> dict[str, Any]:
         """Return the non-secret provider controls pinned in each live run."""
         settings: dict[str, Any] = {
@@ -169,6 +229,16 @@ class LiveProviderClients:
                 "model": self.typesafe_config.model,
                 "timeout_seconds": self.typesafe_config.timeout_seconds,
             }
+        if self.gemini_decision_config is not None:
+            settings["gemini_decision"] = {
+                **self.decision_model_binding,
+                "timeout_seconds": self.gemini_decision_config.timeout_seconds,
+            }
+            settings["gemini_decision_rate_card_usd_per_1k"] = _rate_settings(
+                self.decision_cost_model,
+            )
+        if self.canonical_decision_context:
+            settings["decision_context"] = "stable-evidence-v1"
         return settings
 
     def supports(self, arms: Iterable[ExperimentArm]) -> bool:
@@ -178,11 +248,14 @@ class LiveProviderClients:
             raise WorkflowError("arms must contain ExperimentArm values")
         needs_llm = bool(LLM_ARMS.intersection(selected))
         needs_typesafe = bool(TYPESAFE_ARMS.intersection(selected))
+        needs_decision = bool(GOOGLE_DECISION_ARMS.intersection(selected))
         return (
             (not needs_llm or self.gemini_config is not None
              or self.model_client_override is not None)
             and (not needs_typesafe or self.typesafe_config is not None
                  or self.typesafe_client_override is not None)
+            and (not needs_decision or self.gemini_decision_config is not None
+                 or self.decision_client_override is not None)
         )
 
     def model_for(self, experiment_input: ExperimentInput) -> BudgetedModelClient:
@@ -206,6 +279,17 @@ class LiveProviderClients:
             raise WorkflowError("TypeSafe is not configured for this live run")
         model = self.typesafe_config.model if self.typesafe_config is not None else "injected"
         return BudgetedTypeSafeClient(client, self.budget, f"typesafe-systemone-{model}")
+
+
+    def decision_for(self, experiment_input: ExperimentInput) -> BudgetedDecisionClient:
+        """Create a Decisions client with the invocation's shared budget."""
+        if self.decision_client_override is not None:
+            client = self.decision_client_override(experiment_input)
+        elif self.gemini_decision_config is not None:
+            client = GeminiDecisionClient(self.gemini_decision_config, UrllibJsonTransport())
+        else:
+            raise WorkflowError("Google Decisions is not configured for this live run")
+        return BudgetedDecisionClient(client, self.budget, "google-decisions-v1beta")
 
 
 def create_live_provider_clients(
@@ -238,12 +322,26 @@ def create_live_provider_clients(
             _optional_rate(values, "TYPESAFE_OUTPUT_COST_PER_1K_USD"),
         ) if TYPESAFE_ARMS.intersection(selected) else TypeSafeCostModel()
     )
+    decision_config = (
+        GeminiDecisionConfig.from_env(values) if GOOGLE_DECISION_ARMS.intersection(selected)
+        else None
+    )
+    decision_cost = (
+        DecisionCostModel(
+            _optional_rate(values, "GEMINI_DECISION_INPUT_COST_PER_1K_USD")
+            if values.get("GEMINI_DECISION_INPUT_COST_PER_1K_USD", "").strip() else "0",
+            _optional_rate(values, "GEMINI_DECISION_OUTPUT_COST_PER_1K_USD")
+            if values.get("GEMINI_DECISION_OUTPUT_COST_PER_1K_USD", "").strip() else "0",
+        ) if decision_config is not None else DecisionCostModel()
+    )
     return LiveProviderClients(
         ProviderCallBudget(maximum_provider_calls),
         gemini_config,
         typesafe_config,
         llm_cost_model,
         typesafe_cost_model,
+        gemini_decision_config=decision_config,
+        decision_cost_model=decision_cost,
     )
 
 
@@ -269,9 +367,9 @@ def maximum_provider_calls(
             ) + 1
         elif arm is ExperimentArm.API_LLM:
             per_scenario += 1
-        elif arm is ExperimentArm.API_TYPESAFE:
+        elif arm in {ExperimentArm.API_TYPESAFE, ExperimentArm.API_GEMINI_DECISION}:
             per_scenario += 1
-        elif arm is ExperimentArm.API_LLM_TYPESAFE:
+        elif arm in {ExperimentArm.API_LLM_TYPESAFE, ExperimentArm.API_LLM_GEMINI_DECISION}:
             per_scenario += 2
     return per_scenario * scenario_count
 
@@ -289,7 +387,7 @@ def _optional_rate(environ: Mapping[str, str], name: str) -> str | None:
     return value
 
 
-def _rate_settings(cost_model: LlmCostModel | TypeSafeCostModel) -> dict[str, str | None]:
+def _rate_settings(cost_model: LlmCostModel | TypeSafeCostModel | DecisionCostModel) -> dict[str, str | None]:
     return {
         "input": _decimal_text(cost_model.input_cost_per_1k_usd),
         "output": _decimal_text(cost_model.output_cost_per_1k_usd),

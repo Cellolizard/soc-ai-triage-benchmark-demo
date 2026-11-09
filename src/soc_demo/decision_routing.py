@@ -22,6 +22,7 @@ class DecisionExecutor(str, Enum):
     API_AUTOMATION = "api_automation"
     LLM = "llm"
     TYPESAFE = "typesafe"
+    DECISION_MODEL = "decision_model"
 
 
 @dataclass(frozen=True, slots=True)
