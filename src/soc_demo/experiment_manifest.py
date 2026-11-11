@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .arm_capabilities import DECISION_MODEL_ARMS, LEGACY_ARMS, service_for_arm
 from .corpus_profile import CorpusExperimentProfile
 from .domain import ArtifactRef, ExperimentArm, RunMode, ScenarioFamily
 from .errors import WorkflowError
@@ -27,6 +28,14 @@ _PROFILE_FIELDS = {
 _CONTENT_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 _EXPERIMENT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _RUN_GROUP_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_LEGACY_ARM_VALUES = frozenset(arm.value for arm in LEGACY_ARMS)
+_DECISION_SERVICES = {
+    arm.value: service_for_arm(arm) for arm in DECISION_MODEL_ARMS
+}
+_SERVICE_APIS = {
+    "typesafe_systemone": ("typesafe", "v1"),
+    "google_decisions": ("google", "v1beta"),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +89,18 @@ class ExperimentManifest:
     manifest_json: str
     manifest_hash: str
 
+    @property
+    def decision_models(self) -> dict[str, dict[str, str]]:
+        """Return requested decision bindings without altering canonical JSON."""
+        document = json.loads(self.manifest_json)
+        bindings = validate_decision_models(document)
+        if (
+            document["arms"] != [arm.value for arm in self.arms]
+            or document["mode"] != self.mode.value
+        ):
+            raise WorkflowError("manifest decision model binding disagrees with its arms or mode")
+        return bindings
+
 
 def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
     """Load a manifest and verify its profiles, inputs, and scenario selections.
@@ -104,10 +125,7 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         raise WorkflowError("cannot load experiment manifest") from error
     if not isinstance(document, dict):
         raise WorkflowError("experiment manifest must be a JSON object")
-    _require_fields(document, _MANIFEST_FIELDS, "experiment manifest")
-
-    if type(document["schema_version"]) is not int or document["schema_version"] != 4:
-        raise WorkflowError("experiment manifest schema_version must be 4")
+    validate_decision_models(document)
     experiment_id = _match_identifier(
         document["experiment_id"], _EXPERIMENT_ID_PATTERN, "experiment_id",
     )
@@ -227,6 +245,87 @@ def load_experiment_manifest(path: str | Path) -> ExperimentManifest:
         manifest_json=_canonical_json(document),
         manifest_hash=_canonical_hash(document),
     )
+
+
+def decision_service_for_arm(arm: str) -> str | None:
+    """Return the decision service selected by an arm's wire value."""
+    return _DECISION_SERVICES.get(arm)
+
+
+def validate_decision_models(document: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Validate schema-specific arm and requested decision service bindings."""
+    version = document.get("schema_version")
+    if type(version) is not int or version not in {4, 5}:
+        raise WorkflowError("experiment manifest schema_version must be 4 or 5")
+    fields = _MANIFEST_FIELDS | ({"decision_models"} if version == 5 else set())
+    _require_fields(document, fields, "experiment manifest")
+    arms = document["arms"]
+    if not isinstance(arms, list) or any(not isinstance(arm, str) for arm in arms):
+        raise WorkflowError("experiment manifest arms must contain wire values")
+    allowed = _LEGACY_ARM_VALUES if version == 4 else _LEGACY_ARM_VALUES | _DECISION_SERVICES.keys()
+    if set(arms) - allowed:
+        raise WorkflowError(f"experiment arms are not supported by schema {version}")
+    if version == 4:
+        return {}
+    services = {_DECISION_SERVICES[arm] for arm in arms if arm in _DECISION_SERVICES}
+    bindings = document["decision_models"]
+    if not isinstance(bindings, dict) or set(bindings) != services:
+        raise WorkflowError("decision_models must match exactly the selected decision services")
+    for service, binding in bindings.items():
+        if not isinstance(binding, dict) or set(binding) != {"provider", "model", "api_revision"}:
+            raise WorkflowError("decision model binding fields are invalid")
+        provider, revision = _SERVICE_APIS[service]
+        model = binding["model"]
+        if (
+            binding["provider"] != provider or binding["api_revision"] != revision
+            or not isinstance(model, str) or not model.strip() or model != model.strip()
+        ):
+            raise WorkflowError(f"decision model binding is invalid for {service}")
+    if "google_decisions" in bindings and document["mode"] != "live":
+        raise WorkflowError("Google decision arms require live mode")
+    return {service: dict(binding) for service, binding in bindings.items()}
+
+
+def validate_snapshot_decision_binding(
+    manifest_document: dict[str, Any], snapshot_document: dict[str, Any],
+) -> None:
+    """Verify requested treatment evidence, including snapshots of failed runs."""
+    bindings = validate_decision_models(manifest_document)
+    if manifest_document["schema_version"] == 4:
+        return
+    try:
+        configuration = snapshot_document["experiment_input"]["spec"]["configuration"]
+        if configuration["mode"] != manifest_document["mode"]:
+            raise WorkflowError("snapshot decision model binding requires the manifest run mode")
+        arm = configuration["arm"]
+        if arm not in manifest_document["arms"]:
+            raise WorkflowError("snapshot arm has no selected decision model binding")
+        service = decision_service_for_arm(arm)
+        settings = configuration["settings"]
+        if service == "google_decisions":
+            expected = {"service": service, **bindings[service]}
+            valid = (
+                settings.get("decision_model") == expected
+                and configuration.get("typesafe_model") is None
+            )
+        elif service == "typesafe_systemone":
+            expected = bindings[service]
+            reference = configuration.get("typesafe_model")
+            valid = (
+                isinstance(reference, dict)
+                and reference.get("provider") == expected["provider"]
+                and reference.get("model") == expected["model"]
+                and "decision_model" not in settings
+            )
+            if manifest_document["mode"] == "live":
+                live = settings.get("live_provider", {}).get("typesafe", {})
+                valid = valid and live.get("model") == expected["model"]
+        else:
+            valid = "decision_model" not in settings and configuration.get("typesafe_model") is None
+    except (AttributeError, KeyError, TypeError) as error:
+        raise WorkflowError("snapshot decision model binding is missing or invalid") from error
+    if not valid:
+        raise WorkflowError("snapshot decision model binding does not match the manifest")
 
 
 def _pinned_inputs(

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .domain import ArtifactRef, Evaluation, ExperimentArm, RunMode, ScenarioFamily
+from .errors import WorkflowError
+from .experiment_manifest import validate_decision_models, validate_snapshot_decision_binding
 from .run_records import (
     ExperimentRunMembership, RunConflictError, RunFormatError, RunSnapshot,
     RunStoreError, StoredExperimentManifest,
@@ -103,13 +105,15 @@ class SqliteExperimentStore:
         if row is None:
             return None
         try:
-            return StoredExperimentManifest(
+            record = StoredExperimentManifest(
                 experiment_id=row["experiment_id"],
                 trial_index=row["trial_index"],
                 manifest_json=row["manifest_json"],
                 manifest_hash=row["manifest_hash"],
             )
-        except RunFormatError:
+            validate_decision_models(json.loads(record.manifest_json))
+            return record
+        except (RunFormatError, WorkflowError):
             raise RunStoreError("Stored experiment manifest is invalid") from None
 
     def list_manifests(self) -> tuple[StoredExperimentManifest, ...]:
@@ -126,7 +130,7 @@ class SqliteExperimentStore:
         except (sqlite3.Error, UnicodeError):
             raise RunStoreError("Could not list experiment manifests") from None
         try:
-            return tuple(
+            records = tuple(
                 StoredExperimentManifest(
                     experiment_id=row["experiment_id"],
                     trial_index=row["trial_index"],
@@ -135,7 +139,10 @@ class SqliteExperimentStore:
                 )
                 for row in rows
             )
-        except RunFormatError:
+            for record in records:
+                validate_decision_models(json.loads(record.manifest_json))
+            return records
+        except (RunFormatError, WorkflowError):
             raise RunStoreError("Stored experiment manifest is invalid") from None
 
     def list_memberships(
@@ -237,14 +244,14 @@ def _stored_manifest(manifest: ExperimentManifest) -> StoredExperimentManifest:
         document = json.loads(record.manifest_json)
         _validate_manifest_object(manifest, document)
         return record
-    except (RunFormatError, KeyError, TypeError, ValueError, AttributeError):
+    except (RunFormatError, WorkflowError, KeyError, TypeError, ValueError, AttributeError):
         raise RunStoreError("Experiment manifest is inconsistent") from None
 
 
 def _validate_manifest_object(manifest: ExperimentManifest, document: dict[str, Any]) -> None:
+    validate_decision_models(document)
     if (
-        document.get("schema_version") != 4
-        or document.get("experiment_id") != manifest.experiment_id
+        document.get("experiment_id") != manifest.experiment_id
         or document.get("run_group") != manifest.run_group
         or document.get("trial_index") != manifest.trial_index
         or document.get("mode") != manifest.mode.value
@@ -353,6 +360,7 @@ def _membership_for_snapshot(
         or settings_profile.get("version") != profile.profile_version
     ):
         raise RunStoreError("Run evidence does not match its pinned profile")
+    _validate_snapshot_binding(json.loads(manifest.manifest_json), document)
     return ExperimentRunMembership(
         experiment_id=manifest.experiment_id,
         trial_index=manifest.trial_index,
@@ -486,3 +494,13 @@ def _validate_membership(
         is_valid = False
     if not is_valid:
         raise RunStoreError("Stored experiment membership does not match its run")
+    _validate_snapshot_binding(manifest_document, run_document)
+
+
+def _validate_snapshot_binding(
+    manifest_document: dict[str, Any], run_document: dict[str, Any],
+) -> None:
+    try:
+        validate_snapshot_decision_binding(manifest_document, run_document)
+    except WorkflowError as error:
+        raise RunStoreError("Run decision model binding does not match its manifest") from error

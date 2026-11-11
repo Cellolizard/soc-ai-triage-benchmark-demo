@@ -11,6 +11,8 @@ from .comparison_records import (
     ExperimentComparisonReport,
 )
 from .domain import ExperimentArm, RunMode, ScenarioFamily
+from .errors import WorkflowError
+from .experiment_manifest import validate_decision_models, validate_snapshot_decision_binding
 from .run_records import ExperimentRunMembership, RunStore, StoredExperimentManifest
 
 
@@ -97,6 +99,10 @@ def compare_experiment_runs(
                 or summary.arm is not arm
             ):
                 raise ComparisonError("saved experiment membership does not match its run")
+            try:
+                validate_snapshot_decision_binding(document, snapshot.to_dict())
+            except WorkflowError as error:
+                raise ComparisonError("saved run decision model binding is invalid") from error
             run_records.append(ExperimentCaseRun(
                 arm=arm,
                 run_id=summary.run_id,
@@ -151,11 +157,14 @@ def _manifest_document(
         raise ComparisonError("stored experiment manifest is invalid") from None
     if (
         not isinstance(document, dict)
-        or document.get("schema_version") != 4
         or document.get("experiment_id") != experiment_id
         or document.get("trial_index") != trial_index
     ):
         raise ComparisonError("stored experiment manifest does not match the selection")
+    try:
+        validate_decision_models(document)
+    except WorkflowError as error:
+        raise ComparisonError("stored experiment decision model binding is invalid") from error
     try:
         RunMode(document["mode"])
     except (KeyError, TypeError, ValueError):
