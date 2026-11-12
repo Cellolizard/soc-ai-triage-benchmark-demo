@@ -94,3 +94,22 @@ execution and accounting; their scores do not establish live model accuracy.
 
 To change a manifest's inputs or cohort, create a new manifest and experiment ID
 with matching hashes. Reusing a saved ID with different content is rejected.
+
+
+## Compare decision services
+
+The [decision-model cohort](cross-family-decision-eap-v1.json) pins seven arms
+across the same five live cases. `api_typesafe` and `api_llm_typesafe` use Jev;
+`api_gemini_decision` and `api_llm_gemini_decision` use Google's Decisions API.
+The paired variants share task assignments, full SOP Markdown, evidence, analyst
+controls, and outcome scoring. Only primary findings drive response decisions;
+selected overlap records differences.
+
+Google Decision uses `GEMINI_API_KEY` with its own model and timeout settings.
+It does not require `GEMINI_MODEL` or `GEMINI_MAX_OUTPUT_TOKENS` unless an LLM arm
+is also selected. The EAP treatment pins `gemini-decision-eap` and an explicit
+zero tariff. Model references and tariffs are stored with each run. Missing
+reported usage remains unknown. See [provider settings](../../.env.example).
+
+The decision cohort accepts only live mode. Offline tests use injected transport
+responses; the existing five-arm mock experiment remains available.

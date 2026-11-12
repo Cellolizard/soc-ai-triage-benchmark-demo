@@ -1,18 +1,19 @@
 # SOC AI triage benchmark demo
 
 A local research harness for comparing deterministic security automation, large
-language models (LLMs), TypeSafe Jev, and simulated analyst work. It uses synthetic
-Frontier Bank cases and runs without a Google SecOps tenant.
+language models (LLMs), decision models, and simulated analyst work. Decision
+providers include TypeSafe Jev and Google Gemini Decision. Synthetic Frontier
+Bank cases run without a Google SecOps tenant.
 
 ## Research question
 
 Early access to TypeSafe Jev prompted this research question: can routing atomic
-decisions across deterministic automation, Jev, LLMs, and analysts lower cost while
-preserving decision quality and response controls? The hypothesis is that each
+decisions across deterministic automation, decision models, LLMs, and analysts
+lower cost while preserving decision quality and response controls? The hypothesis is that each
 executor can handle the decisions it suits best within one shared SOC process.
 
-Every arm receives the same case, full SOP Markdown, and decision contract. Jev
-does not receive a special procedure. LLM-only requests evidence through mocked
+Every arm uses the same case, full SOP Markdown, and decision contract. LLM-only
+requests evidence through mocked
 MCP tools; API-backed arms receive structured enrichment before their assigned
 decisions. Model and context-limit failures remain part of the results.
 
@@ -25,8 +26,8 @@ flowchart LR
     route --> api["API-only"]
     route --> llm["LLM-only"]
     route --> apillm["API + LLM"]
-    route --> apijev["API + TypeSafe"]
-    route --> hybrid["API + LLM + TypeSafe"]
+    route --> apijev["API + decision model"]
+    route --> hybrid["API + LLM + decision model"]
     api --> review["Shared review and approval gates"]
     llm --> review
     apillm --> review
@@ -37,7 +38,9 @@ flowchart LR
     record --> dashboard["Comparison dashboard"]
 ```
 
-Hybrid routing assigns each decision to an executor; selected decisions can be
+Jev and Gemini Decision are separate treatments of the two decision-model
+architectures, producing seven selectable arms. Hybrid routing assigns each
+decision to an executor; selected decisions can be
 assessed by more than one model to record differences. Response actions are
 simulated and do not affect external systems.
 
@@ -52,7 +55,8 @@ regulatory compliance. A proposal blocked for approval is not a completed action
 ![Decision quality and known cost across five architectures](assets/screenshots/overview-dark-hover.jpg)
 
 Example live model runs on five synthetic cases. Failed and pending runs are
-included; known costs exclude unpriced charges.
+included; known costs exclude unpriced charges. This illustrated cohort includes
+Jev arms and predates Gemini Decision measurements.
 
 ![Elapsed time and modeled analyst effort](assets/screenshots/time-and-effort-dark-hover.jpg)
 
