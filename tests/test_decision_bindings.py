@@ -147,7 +147,7 @@ class GoogleFactoryDerivationTest(unittest.TestCase):
                     config["settings"]["decision_model"] = {
                         "provider": "google",
                         "service": "google_decisions",
-                        "model": "gemini-decision-eap",
+                        "model": "gemini-decision-1",
                         "api_revision": "v1beta",
                     }
                     config["settings"]["decision_placements"] = ["routing"]
@@ -188,16 +188,18 @@ class GoogleFactoryDerivationTest(unittest.TestCase):
         effective["routes"][0]["comparison_executors"].append("changed")
         self.assertEqual(source.configuration.settings["decision_routing"], plan)
 
-    def test_binding_isolated_and_model_or_revision_changes_run_identity(self):
+    def test_binding_isolated_and_model_changes_run_identity(self):
         source = _profile().factories[ExperimentArm.API_TYPESAFE]
         binding = _binding("gemini-decision-1")
         first = derive(source, ExperimentArm.API_GEMINI_DECISION, binding=binding)
         second = derive(
             source,
             ExperimentArm.API_GEMINI_DECISION,
-            binding={**binding, "api_revision": "v1"},
+            binding=_binding("gemini-decision-test"),
         )
-        eap = derive(source, ExperimentArm.API_GEMINI_DECISION)
+        eap = derive(
+            source, ExperimentArm.API_GEMINI_DECISION, binding=_binding("gemini-decision-eap")
+        )
         entry = _profile().entries[0]
         run_ids = {factory(entry).spec.run_id for factory in (first, second, eap)}
         self.assertEqual(len(run_ids), 3)
@@ -220,6 +222,7 @@ class GoogleFactoryDerivationTest(unittest.TestCase):
             {**_binding(), "service": "google_interactions"},
             {**_binding(), "model": ""},
             {**_binding(), "api_revision": " "},
+            {**_binding(), "api_revision": "v1"},
         ):
             with self.subTest(binding=binding), self.assertRaises(WorkflowError):
                 derive(source, ExperimentArm.API_GEMINI_DECISION, binding=binding)

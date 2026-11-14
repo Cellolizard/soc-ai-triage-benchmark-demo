@@ -26,7 +26,7 @@ class GeminiDecisionConfig:
     """Configure Decisions independently of the generation client."""
 
     api_key: str = field(repr=False)
-    model: str = "gemini-decision-eap"
+    model: str = "gemini-decision-1"
     api_version: str = "v1beta"
     timeout_seconds: float = 60.0
 
@@ -51,7 +51,7 @@ class GeminiDecisionConfig:
             raise dm.DecisionError("Invalid decision timeout") from None
         return cls(
             api_key=values.get("GEMINI_API_KEY", ""),
-            model=values.get("GEMINI_DECISION_MODEL", "gemini-decision-eap"),
+            model=values.get("GEMINI_DECISION_MODEL", "gemini-decision-1"),
             api_version=values.get("GEMINI_DECISION_API_VERSION", "v1beta"),
             timeout_seconds=timeout,
         )

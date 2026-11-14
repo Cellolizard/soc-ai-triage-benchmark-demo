@@ -98,7 +98,7 @@ with matching hashes. Reusing a saved ID with different content is rejected.
 
 ## Compare decision services
 
-The [decision-model cohort](cross-family-decision-eap-v1.json) pins seven arms
+The [decision-model cohort](cross-family-decision-live-v1.json) pins seven arms
 across the same five live cases. `api_typesafe` and `api_llm_typesafe` use Jev;
 `api_gemini_decision` and `api_llm_gemini_decision` use Google's Decisions API.
 The paired variants share task assignments, full SOP Markdown, evidence, analyst
@@ -106,10 +106,33 @@ controls, and outcome scoring. Only primary findings drive response decisions;
 selected overlap records differences.
 
 Google Decision uses `GEMINI_API_KEY` with its own model and timeout settings.
-It does not require `GEMINI_MODEL` or `GEMINI_MAX_OUTPUT_TOKENS` unless an LLM arm
-is also selected. The EAP treatment pins `gemini-decision-eap` and an explicit
-zero tariff. Model references and tariffs are stored with each run. Missing
-reported usage remains unknown. See [provider settings](../../.env.example).
+Generation settings `GEMINI_MODEL` and `GEMINI_MAX_OUTPUT_TOKENS` are required
+only when an LLM arm is selected. The public treatment pins `gemini-decision-1`
+on `v1beta`. The default standard tariff is USD 0.10 per million input tokens
+(`0.0001` per thousand) and zero output cost. Unknown model IDs require an explicit
+input tariff. Model references, tariffs, and reported usage remain in each run;
+missing usage remains unknown. See [Google's pricing](https://aistudio.google.com/docs/pricing#gemini-decision)
+and [provider settings](../../.env.example).
+
+Validate one Google Decision slot before running a larger cohort:
+
+```sh
+PYTHONPATH=src .venv/bin/python -m soc_demo experiment \
+  --manifest experiments/frontier-bank/cross-family-decision-live-v1.json \
+  --database data/decision-live-v1.sqlite3 \
+  --scenario frontier-endpoint-malware-workstation-001 \
+  --arm api_gemini_decision \
+  --confirm-live-provider-calls \
+  --max-provider-calls 1
+```
+
+The full seven-arm cohort has 35 slots and a request ceiling of 55. Select all
+five scenario IDs and all seven arms explicitly to run it. Partial invocations
+can fill the same cohort one slot at a time. Inspect failures and actual call
+activity before interpreting a saved result. The [Decisions API guide](https://aistudio.google.com/docs/decisions-api)
+describes the typed response contract. The retired EAP manifest preserves its
+requested treatment and cannot run against the public model without changing
+its pinned identity.
 
 The decision cohort accepts only live mode. Offline tests use injected transport
 responses; the existing five-arm mock experiment remains available.

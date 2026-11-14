@@ -27,7 +27,7 @@ def derive_google_decision_factory(
     Args:
         source: Corresponding Jev factory from a pinned profile.
         arm: Google decision arm with the same architecture as the source.
-        binding: Explicit service binding, or the initial EAP binding when omitted.
+        binding: Explicit service binding, or the public model binding when omitted.
 
     Returns:
         An isolated live factory with provider-neutral decision routing.
@@ -84,12 +84,12 @@ def derive_google_decision_factory(
 
 
 def google_decision_binding(binding: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Validate a Google service binding or return the initial EAP binding."""
+    """Validate a Google service binding or return the public model binding."""
     if binding is None:
         return {
             "provider": "google",
             "service": "google_decisions",
-            "model": "gemini-decision-eap",
+            "model": "gemini-decision-1",
             "api_revision": "v1beta",
         }
     if not isinstance(binding, Mapping) or set(binding) != {
@@ -108,4 +108,6 @@ def google_decision_binding(binding: Mapping[str, str] | None = None) -> dict[st
         for value in binding.values()
     ):
         raise WorkflowError("decision_model binding values must be non-empty identifiers")
+    if binding["api_revision"] != "v1beta":
+        raise WorkflowError("Google Decisions requires API revision v1beta")
     return dict(binding)

@@ -361,7 +361,11 @@ class DecisionManifestBindingTest(unittest.TestCase):
         source = profile.factories[ExperimentArm.API_TYPESAFE]
         if wire_arm == GOOGLE_ARMS[1]:
             source = profile.factories[ExperimentArm.API_LLM_TYPESAFE]
-        factory = derive_google_decision_factory(source, arm)
+        factory = derive_google_decision_factory(
+            source,
+            arm,
+            binding={"service": "google_decisions", **manifest.decision_models["google_decisions"]},
+        )
         configuration = replace(
             factory.configuration,
             settings={

@@ -1,7 +1,9 @@
 """Verify independent decision credentials, budgets, and provider attribution."""
 
 import unittest
+from decimal import Decimal
 
+from soc_demo.decision_models import DecisionUsage
 from soc_demo.domain import ExperimentArm
 from soc_demo.live_providers import (
     BudgetedDecisionClient,
@@ -39,8 +41,15 @@ class DecisionLiveTest(unittest.TestCase):
             {
                 "provider": "google",
                 "service": "google_decisions",
-                "model": "gemini-decision-eap",
+                "model": "gemini-decision-1",
                 "api_revision": "v1beta",
+            },
+        )
+        self.assertEqual(
+            clients.settings["gemini_decision_rate_card_usd_per_1k"],
+            {
+                "input": "0.0001",
+                "output": "0",
             },
         )
         self.assertNotIn("synthetic-secret", repr(clients))
@@ -75,6 +84,22 @@ class DecisionLiveTest(unittest.TestCase):
             ),
             6,
         )
+
+    def test_unknown_models_need_an_explicit_tariff(self):
+        values = {"GEMINI_API_KEY": "synthetic", "GEMINI_DECISION_MODEL": "future-decision"}
+        clients = create_live_provider_clients((ExperimentArm.API_GEMINI_DECISION,), 1, values)
+        usage = DecisionUsage(input_tokens=1000, output_tokens=0)
+        self.assertEqual(clients.decision_cost_model.cost_for(usage), (Decimal(0), True))
+        priced = create_live_provider_clients(
+            (ExperimentArm.API_GEMINI_DECISION,),
+            1,
+            {
+                **values,
+                "GEMINI_DECISION_INPUT_COST_PER_1K_USD": "0.2",
+                "GEMINI_DECISION_OUTPUT_COST_PER_1K_USD": "0",
+            },
+        )
+        self.assertEqual(priced.decision_cost_model.cost_for(usage), (Decimal("0.2"), False))
 
     def test_decision_request_reserves_the_shared_budget_once(self):
         adapter = CountingDecisionClient()

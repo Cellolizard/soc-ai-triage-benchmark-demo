@@ -27,9 +27,9 @@ def request():
     return dm.DecisionRequest(
         run_id="run",
         call_id="local-7",
-        requested_at="2026-11-06T00:00:00Z",
+        requested_at="2026-11-13T00:00:00Z",
         service=dm.DecisionService.GOOGLE_DECISIONS,
-        requested_model="gemini-decision-eap",
+        requested_model="gemini-decision-1",
         state={"sop": {"markdown": "α\n" * 2400, "references": ["policy §2"]}},
         questions={
             "scope": dm.NoulQuestion("In scope?", true_description="Covered"),

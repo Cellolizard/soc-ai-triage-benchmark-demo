@@ -326,10 +326,15 @@ def create_live_provider_clients(
         GeminiDecisionConfig.from_env(values) if GOOGLE_DECISION_ARMS.intersection(selected)
         else None
     )
+    default_decision_input = (
+        {"gemini-decision-eap": "0", "gemini-decision-1": "0.0001"}.get(decision_config.model)
+        if decision_config is not None else None
+    )
     decision_cost = (
         DecisionCostModel(
             _optional_rate(values, "GEMINI_DECISION_INPUT_COST_PER_1K_USD")
-            if values.get("GEMINI_DECISION_INPUT_COST_PER_1K_USD", "").strip() else "0",
+            if values.get("GEMINI_DECISION_INPUT_COST_PER_1K_USD", "").strip()
+            else default_decision_input,
             _optional_rate(values, "GEMINI_DECISION_OUTPUT_COST_PER_1K_USD")
             if values.get("GEMINI_DECISION_OUTPUT_COST_PER_1K_USD", "").strip() else "0",
         ) if decision_config is not None else DecisionCostModel()
