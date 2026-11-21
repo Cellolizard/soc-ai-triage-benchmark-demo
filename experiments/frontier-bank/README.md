@@ -82,7 +82,9 @@ PYTHONPATH=src .venv/bin/python -m soc_demo experiment \
   --max-provider-calls 40
 ```
 
-The CLI loads missing provider settings from the project-root `.env`. After the
+The CLI loads missing provider settings from the project-root `.env` and reports
+when provider setup completes. Mounted pipes must finish within 60 seconds;
+an incomplete read stops the command before any provider request. After the
 command finishes, open the same database with `soc_demo dashboard --database`.
 Check failures and recorded provider activity before interpreting the scores.
 Saving a result does not imply that every provider or decision succeeded.

@@ -11,8 +11,6 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 from .arm_capabilities import GOOGLE_DECISION_ARMS, LEGACY_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
 from .bec_replay import bec_replay_report, run_bec_replay
@@ -26,6 +24,7 @@ from .experiment_manifest import load_experiment_manifest
 from .failure_messages import failure_message
 from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
+from .provider_environment import load_provider_environment
 from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
 from .scenario_profiles import load_corpus_profile
@@ -160,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 live_clients = create_live_provider_clients(
                     selected_arms, args.max_provider_calls,
                 )
+                print("Provider settings ready; starting live runs.", file=sys.stderr, flush=True)
                 profile = profile.with_live_provider_clients(live_clients)
             elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
                 parser.error("live-provider flags require --mode live")
@@ -379,6 +379,7 @@ def _run_experiment_command(
                 "approve access before retrying."
             )
         live_clients = create_live_provider_clients(selected_arms, expected_calls)
+        print("Provider settings ready; starting live runs.", file=sys.stderr, flush=True)
     elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
         parser.error("live-provider flags require a live experiment manifest")
 
@@ -510,7 +511,12 @@ def _load_live_provider_environment(
         required.add("GEMINI_API_KEY")
     if any(not os.environ.get(name) for name in required):
         env_path = Path.cwd() / ".env"
-        load_dotenv(env_path, override=False)
+        print(
+            "Loading provider settings from .env; approve 1Password access if prompted "
+            "(mounted pipe timeout: 60s).",
+            file=sys.stderr, flush=True,
+        )
+        load_provider_environment(env_path)
     return tuple(sorted(name for name in required if not os.environ.get(name)))
 
 
