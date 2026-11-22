@@ -2,6 +2,8 @@
 
 import errno
 import os
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -33,6 +35,24 @@ class ProviderEnvironmentTest(unittest.TestCase):
                 finally:
                     if descriptor is not None:
                         os.close(descriptor)
+
+    def test_empty_pipe_reports_no_data_instead_of_waiting_for_another_delivery(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            os.mkfifo(path)
+            writer = subprocess.Popen([
+                sys.executable, "-c", "import sys; open(sys.argv[1], 'wb').close()", str(path),
+            ])
+            try:
+                with patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaises(ProviderEnvironmentError) as raised:
+                        load_provider_environment(path, timeout_seconds=0.5)
+                    self.assertNotIn("GEMINI_API_KEY", os.environ)
+                self.assertIn("returned no data", str(raised.exception))
+            finally:
+                if writer.poll() is None:
+                    writer.kill()
+                writer.wait(timeout=1)
 
     def test_complete_pipe_loads_once_and_preserves_process_values(self):
         with TemporaryDirectory() as directory:
