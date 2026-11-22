@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.bec_profile import bec_investigation
 from soc_demo.bec_replay import run_bec_replay
 from soc_demo.cli import main
@@ -46,6 +47,59 @@ def inspect_run(app, run_id):
 
 
 class DashboardCommandTest(unittest.TestCase):
+
+    def test_decision_call_counts_keep_google_separate_from_jev(self):
+        from soc_demo.dashboard_overview import _tool_activity
+
+        snapshot = SimpleNamespace(to_dict=lambda: {"triage_result": {
+            "experiment_run": {"enrichment_attempts": [{}, {}]},
+            "model_requests": [{}], "model_responses": [],
+            "typesafe_requests": [{}],
+            "decision_calls": [
+                {"request": {"service": "google_decisions"}, "response": None},
+                {"request": {"service": "google_decisions"}, "response": {}},
+            ],
+        }})
+        result = _tool_activity((snapshot,))
+        self.assertIn("TS1", result)
+        self.assertIn("GD2", result)
+        self.assertNotIn("TS3", result)
+
+    def test_decision_cost_series_preserve_each_service_subtotal(self):
+        from soc_demo.dashboard_overview import _cost_option
+
+        cost = SimpleNamespace(
+            enrichment_cost_usd="0.01", analyst_cost_usd="0.02", llm_cost_usd="0.03",
+            typesafe_cost_usd="0.07", other_cost_usd="0",
+            decision_model_costs={"google_decisions": "0.003"},
+        )
+        report = SimpleNamespace(
+            summaries=(SimpleNamespace(arm=ExperimentArm.API_GEMINI_DECISION),),
+            comparisons=(SimpleNamespace(arm=ExperimentArm.API_GEMINI_DECISION,
+                                         metrics=SimpleNamespace(cost=cost)),),
+        )
+        option = _cost_option(report)
+        series = {item["name"]: item["data"] for item in option["series"]}
+        self.assertEqual(series["TypeSafe"], [0.07])
+        self.assertEqual(series["Gemini Decision"], [0.003])
+        self.assertEqual(option["xAxis"]["data"], ["API + Gemini\nDecision"])
+
+    def test_quality_matrix_uses_legacy_five_or_new_seven_axes(self):
+        from soc_demo.dashboard_overview import _quality_matrix_option
+
+        store = SimpleNamespace(get=lambda _: None)
+        legacy_row = SimpleNamespace(scenario_id="case", arm=ExperimentArm.API_ONLY,
+                                     run_id="legacy", terminal_outcome="completed")
+        google_row = SimpleNamespace(scenario_id="case", arm=ExperimentArm.API_GEMINI_DECISION,
+                                     run_id="google", terminal_outcome="failed")
+        legacy = _quality_matrix_option(store, (legacy_row,), ("case",),
+                                        (ExperimentArm.API_ONLY,), "judgment_accuracy")
+        google = _quality_matrix_option(store, (legacy_row, google_row), ("case",),
+                                        tuple(ExperimentArm), "judgment_accuracy")
+        self.assertEqual(len(legacy["xAxis"]["data"]), 5)
+        self.assertEqual(len(google["xAxis"]["data"]), 7)
+        self.assertIn("API + Gemini\nDecision", google["xAxis"]["data"])
+
     def test_tradeoff_keeps_failed_work_and_discloses_partial_cost_coverage(self):
         from soc_demo.dashboard_overview import _architecture_tradeoff_option
 
@@ -283,7 +337,7 @@ class DashboardCommandTest(unittest.TestCase):
         cells = matrix["series"][0]["data"]
         self.assertEqual(cells[0]["name"], "N/A · no required actions")
         self.assertEqual(cells[0]["value"][2], -1)
-        self.assertEqual(cells[tuple(ExperimentArm).index(arms[1])]["name"], "Unscored")
+        self.assertEqual(cells[LEGACY_ARMS.index(arms[1])]["name"], "Unscored")
         self.assertIn(scenario_id, matrix["aria"]["label"]["description"])
         self.assertIn("0 proposals", cells[0]["tooltip"]["formatter"])
         points = dict(zip(aggregate["yAxis"]["data"],
@@ -635,7 +689,7 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertIn("Run status", table_with(app, "Run status").columns)
         comparison = table_with(app, "Mean Δ time (ms)")
-        self.assertEqual(len(comparison), len(ExperimentArm))
+        self.assertEqual(len(comparison), len(LEGACY_ARMS))
         self.assertEqual(set(comparison["Paired scenarios"]), {"3"})
         self.assertEqual(set(comparison["Complete timing pairs"]), {"3"})
         mean_costs = next(
@@ -653,7 +707,7 @@ class DashboardTest(unittest.TestCase):
             "0.0",
         )
         outcomes = table_with(app, "Proposals")
-        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertEqual(len(outcomes), len(LEGACY_ARMS))
         self.assertEqual(len(outcomes.columns), 7)
         self.assertIn("Action success / dispatch", outcomes.columns)
         self.assertIn("Blocked / attempts", outcomes.columns)
@@ -663,7 +717,7 @@ class DashboardTest(unittest.TestCase):
         )
         efficiency = table_with(app, "Fully priced cases")
         timing = table_with(app, "Modeled handling")
-        self.assertEqual(len(efficiency), len(ExperimentArm))
+        self.assertEqual(len(efficiency), len(LEGACY_ARMS))
         self.assertEqual(len(efficiency.columns), 5)
         self.assertIn("Mean total cost delta / case", efficiency.columns)
         self.assertEqual(len(timing.columns), 4)
@@ -684,7 +738,7 @@ class DashboardTest(unittest.TestCase):
             run_rows = store.list_runs(limit=100)
             scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
             pairs, incomplete = _make_pairs(
-                run_rows, scenario_ids, tuple(ExperimentArm), ("chart-check", "0"),
+                run_rows, scenario_ids, LEGACY_ARMS, ("chart-check", "0"),
             )
             self.assertFalse(incomplete)
             report = compare_runs(store, pairs, baseline_arm=ExperimentArm.API_ONLY)
@@ -693,13 +747,13 @@ class DashboardTest(unittest.TestCase):
             architecture_tradeoff = _architecture_tradeoff_option(report)
             elapsed = _elapsed_time_option(report)
             quality = _quality_matrix_option(
-                store, run_rows, scenario_ids, tuple(ExperimentArm), "judgment_accuracy",
+                store, run_rows, scenario_ids, LEGACY_ARMS, "judgment_accuracy",
             )
             coverage_by_arm = {
                 _ARM_LABELS[arm]: _priced_case_coverage([
                     store.get(row.run_id).metrics for row in run_rows if row.arm is arm
                 ])
-                for arm in ExperimentArm
+                for arm in LEGACY_ARMS
             }
         self.assertEqual(
             efficiency.set_index("Architecture")["Fully priced cases"].to_dict(),
@@ -735,7 +789,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             architecture_tradeoff["yAxis"]["name"], "Mean known cost per case (USD)",
         )
-        self.assertEqual(len(architecture_tradeoff["series"]), len(ExperimentArm))
+        self.assertEqual(len(architecture_tradeoff["series"]), len(LEGACY_ARMS))
         self.assertTrue(all(
             len(series["data"]) == 1
             and len(series["data"][0]["value"]) == 2
@@ -840,7 +894,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             set(family_rows["Family"]), {"Endpoint malware", "Phishing"},
         )
-        self.assertEqual(len(family_rows), 2 * len(ExperimentArm))
+        self.assertEqual(len(family_rows), 2 * len(LEGACY_ARMS))
         self.assertEqual(set(family_rows["Paired cases"]), {1})
         family_metric = app.selectbox(key="overview_family_metric")
         self.assertEqual(family_metric.value, "elapsed_time")
@@ -848,7 +902,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("each represented family equal weight", family_caption)
         self.assertNotIn("weight each complete case equally", family_caption)
         family_macro = table_with(app, "Equal-family mean elapsed (s)")
-        self.assertEqual(len(family_macro), len(ExperimentArm))
+        self.assertEqual(len(family_macro), len(LEGACY_ARMS))
         self.assertEqual(set(family_macro["Families with time"]), {"2/3"})
         self.assertEqual(set(family_macro["Families with effort"]), {"2/3"})
         self.assertEqual(set(family_macro["Families with known subtotals"]), {"2/3"})
@@ -938,7 +992,7 @@ class DashboardTest(unittest.TestCase):
             run_rows = store.list_runs(limit=100)
             scenario_ids = tuple(sorted({row.scenario_id for row in run_rows}))
             pairs, incomplete = _make_pairs(
-                run_rows, scenario_ids, tuple(ExperimentArm), (run_group, "0"),
+                run_rows, scenario_ids, LEGACY_ARMS, (run_group, "0"),
             )
             self.assertEqual(len(pairs), 3)
             self.assertEqual(len(incomplete), 1)
@@ -1015,7 +1069,7 @@ class DashboardTest(unittest.TestCase):
         app = self.app()
 
         outcomes = table_with(app, "Run status").set_index("Architecture")
-        self.assertEqual(len(outcomes), len(ExperimentArm))
+        self.assertEqual(len(outcomes), len(LEGACY_ARMS))
         self.assertTrue(outcomes.loc["API + TypeSafe", "Run status"].startswith("failed"))
         self.assertNotIn(
             outcomes.loc["API + LLM + TypeSafe", "Run status"],
@@ -1190,6 +1244,76 @@ class DashboardTest(unittest.TestCase):
             "Requested tools" in item.value.columns for item in app.dataframe
         ))
         self.assertEqual(self.path.read_bytes(), before)
+
+
+    def test_google_activity_without_investigation_preserves_missing_provider_fields(self):
+        from test_decision_comparison import make_google_snapshot
+
+        snapshot = make_google_snapshot()
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+        before = self.path.read_bytes()
+        app = self.app()
+        inspect_run(app, snapshot.summary.run_id)
+        self.assertFalse(app.exception)
+        activity = table_with(app, "Service")
+        self.assertEqual(activity.iloc[0]["Service"], "Gemini Decision")
+        self.assertEqual(activity.iloc[0]["Requested model"], "gemini-decision-eap")
+        self.assertEqual(activity.iloc[0]["Reported model"], "Unavailable")
+        self.assertEqual(activity.iloc[0]["Provider response ID"], "Unavailable")
+        self.assertEqual(activity.iloc[0]["Known cost (USD)"], "0.003")
+        self.assertEqual(activity.iloc[0]["Tokens (input/output)"], "100 / 0")
+        costs = table_with(app, "Category").set_index("Category")
+        self.assertEqual(costs.loc["Gemini Decision", "USD"], "0.003")
+        self.assertEqual(costs.loc["TypeSafe", "USD"], "0")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_seven_arm_overview_reports_google_and_jev_activity_in_separate_rows(self):
+        from test_decision_comparison import seven_snapshots
+
+        snapshots = seven_snapshots(failed_google=True)
+        with SqliteRunStore(self.path) as store:
+            store.save_many(snapshots)
+        before = self.path.read_bytes()
+        app = self.app()
+        self.assertFalse(app.exception)
+        outcomes = table_with(app, "Run status").set_index("Architecture")
+        self.assertEqual(len(outcomes), 7)
+        self.assertTrue(outcomes.loc["API + Gemini Decision", "Run status"].startswith("failed"))
+        activity = table_with(app, "Calls / case").set_index("Architecture")
+        self.assertIn("GD1", activity.loc["API + Gemini Decision", "Calls / case"])
+        self.assertIn("TS0", activity.loc["API + Gemini Decision", "Calls / case"])
+        self.assertIn("TS1", activity.loc["API + TypeSafe", "Calls / case"])
+        self.assertIn("7/7 architectures recorded", " ".join(item.value for item in app.caption))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_decision_activity_displays_reported_model_and_provider_id_when_recorded(self):
+        from test_decision_comparison import make_google_snapshot
+
+        snapshot = make_google_snapshot(reported_model="reported-decision-model", reported_id="provider-id")
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+        app = self.app()
+        inspect_run(app, snapshot.summary.run_id)
+        activity = table_with(app, "Service")
+        self.assertEqual(activity.iloc[0]["Requested model"], "gemini-decision-eap")
+        self.assertEqual(activity.iloc[0]["Reported model"], "reported-decision-model")
+        self.assertEqual(activity.iloc[0]["Provider response ID"], "provider-id")
+
+    def test_google_failure_without_investigation_keeps_unknowns_visible(self):
+        from test_decision_comparison import make_google_snapshot
+
+        snapshot = make_google_snapshot(failed=True)
+        with SqliteRunStore(self.path) as store:
+            store.save(snapshot)
+        app = self.app()
+        inspect_run(app, snapshot.summary.run_id)
+        self.assertFalse(app.exception)
+        activity = table_with(app, "Service")
+        self.assertEqual(activity.iloc[0]["Status"], "No valid response")
+        self.assertEqual(activity.iloc[0]["Latency (ms)"], "Unavailable")
+        self.assertEqual(activity.iloc[0]["Tokens (input/output)"], "Unavailable")
+        self.assertEqual(activity.iloc[0]["Charge coverage"], "Unknown charge")
 
     def test_resumable_typesafe_turns_show_answers_and_unknown_failures(self):
         experiment_input, _, configuration, result = run_typesafe_investigation(

@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import fields, replace
 from decimal import Decimal, localcontext
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.decision_contracts import DecisionContract, DecisionQuestion
 from soc_demo.domain import (
     AnalystTier,
@@ -130,7 +131,7 @@ def run(experiment_input, component, configuration, analyst=None):
 
 class InvestigationTest(unittest.TestCase):
     def test_shared_loop_releases_evidence_before_final_decision_and_then_runs_review(self):
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 experiment_input, intent, configuration = inputs(arm)
                 original_hash = scenario_fingerprint(experiment_input.scenario)

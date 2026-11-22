@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.approval_simulation import record_pending_approval_simulation
 from soc_demo.domain import (
     ActionAttemptStatus,
@@ -219,7 +220,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
         runs = profile.run(scenario_ids=("frontier-phishing-undetermined-001",))
 
         self.assertEqual({item.experiment_input.spec.configuration.arm for item in runs},
-                         set(ExperimentArm))
+                         set(LEGACY_ARMS))
         review_shapes = []
         for run in runs:
             triage = run.triage_result
@@ -372,10 +373,10 @@ class PhishingExperimentProfileTest(unittest.TestCase):
 
         runs = profile.run(scenario_ids=("frontier-phishing-malware-001",))
 
-        self.assertEqual(len(runs), len(ExperimentArm))
+        self.assertEqual(len(runs), len(LEGACY_ARMS))
         self.assertEqual(
             {run.experiment_input.spec.configuration.arm for run in runs},
-            set(ExperimentArm),
+            set(LEGACY_ARMS),
         )
         self.assertTrue(all(run.triage_result.failure is None for run in runs))
         for run in runs:
@@ -488,7 +489,7 @@ class PhishingExperimentProfileTest(unittest.TestCase):
 
         runs = profile.run(scenario_ids=("frontier-phishing-cloud-privileged-001",))
 
-        self.assertEqual(len(runs), len(ExperimentArm))
+        self.assertEqual(len(runs), len(LEGACY_ARMS))
         for run in runs:
             with self.subTest(arm=run.experiment_input.spec.configuration.arm):
                 triage = run.triage_result

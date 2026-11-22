@@ -7,6 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.approval_profile import load_approval_simulation_plans
 from soc_demo.corpus_configuration import CorpusRunFactory
 from soc_demo.domain import AnalystTier, ExperimentArm, ReviewOutcome, TypeSafePlacement, to_dict
@@ -77,7 +78,7 @@ def route_for_arm(arm):
 
 def make_factories(entries):
     factories = {}
-    for arm in ExperimentArm:
+    for arm in LEGACY_ARMS:
         config = make_harness(arm, entries[0].scenario).experiment_input.spec.configuration
         route = route_for_arm(arm)
         config = replace(config, settings={
@@ -400,7 +401,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
 
         runs = assembly.run((entry,), make_factories((entry,)))
 
-        self.assertEqual(len(runs), len(ExperimentArm))
+        self.assertEqual(len(runs), len(LEGACY_ARMS))
         for run in runs:
             self.assertIsNone(run.triage_result.failure)
             self.assertIsNone(run.triage_result.approval_simulation)
@@ -435,7 +436,7 @@ class PhishingCorpusAssemblyTest(unittest.TestCase):
 
         runs = assembly.run(entries, factories)
 
-        self.assertEqual(len(runs), len(entries) * len(ExperimentArm))
+        self.assertEqual(len(runs), len(entries) * len(LEGACY_ARMS))
         self.assertEqual({run.entry.scenario.scenario_id for run in runs},
                          {entry.scenario.scenario_id for entry in entries})
         self.assertTrue(all(run.triage_result.failure is None for run in runs))

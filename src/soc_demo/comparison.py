@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from decimal import Decimal
 
+from .arm_capabilities import GOOGLE_DECISION_ARMS
 from .comparison_records import (
     ArmComparisonSummary,
     ComparisonError,
@@ -90,6 +91,7 @@ def compare_runs(
         cache_mode=CacheMode(configuration["cache_mode"]),
         llm_model=_model_reference(first_snapshots, "llm_model"),
         typesafe_model=_model_reference(first_snapshots, "typesafe_model"),
+        decision_models=_decision_models(first_snapshots),
         pair_count=len(loaded),
         comparisons=tuple(comparisons),
         summaries=tuple(
@@ -154,6 +156,16 @@ def _model_reference(snapshots: tuple[RunSnapshot, ...], name: str) -> ModelRefe
         if configuration[name] is not None:
             return ModelReference(**configuration[name])
     return None
+
+
+def _decision_models(snapshots):
+    bindings = {}
+    for snapshot in snapshots:
+        if snapshot.summary.arm in GOOGLE_DECISION_ARMS:
+            configuration = snapshot.to_dict()["experiment_input"]["spec"]["configuration"]
+            binding = configuration["settings"]["decision_model"]
+            bindings[binding["service"]] = binding
+    return bindings
 
 
 def _decimal_string(value: Decimal) -> str:

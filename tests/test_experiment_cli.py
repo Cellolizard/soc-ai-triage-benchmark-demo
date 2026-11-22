@@ -13,6 +13,7 @@ from soc_demo.cli import main
 from soc_demo.domain import ExperimentArm
 from soc_demo.experiment_manifest import load_experiment_manifest
 from soc_demo.live_providers import maximum_provider_calls
+from soc_demo.provider_environment import ProviderEnvironmentError
 from soc_demo.scenario_profiles import load_corpus_profile
 from soc_demo.sqlite_runs import SqliteRunStore
 
@@ -68,6 +69,32 @@ class ExperimentCliTest(unittest.TestCase):
             [item["paired_case_count"] for item in reports],
             [0] * (len(manifest.arms) - 1) + [len(selected_scenarios)],
         )
+
+    def test_environment_wait_is_visible_and_failure_stops_provider_setup(self):
+        errors = io.StringIO()
+
+        def fail_environment(path):
+            self.assertIn("Loading provider settings", errors.getvalue())
+            raise ProviderEnvironmentError("Mounted environment timed out")
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {}, clear=True),
+            patch("soc_demo.cli.load_provider_environment", side_effect=fail_environment),
+            patch("soc_demo.cli.create_live_provider_clients") as create_clients,
+            redirect_stderr(errors),
+        ):
+            result = main([
+                "experiment", "--manifest",
+                str(ROOT / "experiments/frontier-bank/cross-family-decision-live-v1.json"),
+                "--database", str(Path(directory) / "live.sqlite3"),
+                "--scenario", "frontier-endpoint-malware-workstation-001",
+                "--arm", ExperimentArm.API_GEMINI_DECISION.value,
+                "--max-provider-calls", "1", "--confirm-live-provider-calls",
+            ])
+        self.assertEqual(result, 1)
+        self.assertIn("Mounted environment timed out", errors.getvalue())
+        create_clients.assert_not_called()
 
     def test_live_preflight_sums_selected_profile_request_limits(self):
         original = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))

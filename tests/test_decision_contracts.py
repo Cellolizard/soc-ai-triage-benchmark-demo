@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.comparison_validation import validate_pairs
 from soc_demo.api_contracts import validate_policy_evidence
@@ -222,7 +223,7 @@ class DecisionContractTest(unittest.TestCase):
     def test_contract_reaches_all_arms_without_changing_enrichment_access_or_approval(self):
         contract = phishing_decision_contract()
         snapshots = []
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 harness = make_harness(
                     arm, make_scenario(), decision_contract=contract,
@@ -302,7 +303,7 @@ class DecisionContractTest(unittest.TestCase):
     def test_invalid_decisions_preserve_incurred_costs_but_dispatch_no_reviews_or_actions(self):
         contract = phishing_decision_contract()
         judgments = uncertain_judgments(contract)
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             with self.subTest(arm=arm):
                 if arm is ExperimentArm.API_TYPESAFE:
                     continue

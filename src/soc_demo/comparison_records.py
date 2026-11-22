@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from .domain import (
     ArtifactRef, CacheMode, ExperimentArm, ModelReference, RunMode, ScenarioFamily,
@@ -140,6 +141,7 @@ class ComparisonReport:
     comparisons: tuple[RunComparison, ...]
     summaries: tuple[ArmComparisonSummary, ...]
     comparison_version: str = "paired-terminal-run-v2"
+    decision_models: Mapping[str, Mapping[str, str]] = field(default_factory=dict, kw_only=True)
 
 
 def _require_identifier(value: object, name: str) -> None:

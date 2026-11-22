@@ -11,19 +11,13 @@ from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.dashboard_investigation import render_investigation
 from soc_demo.dashboard_overview import render_overview
+from soc_demo.decision_presentation import ARM_LABELS as _ARM_LABELS, cost_categories
 from soc_demo.domain import Evaluation, ExperimentArm, RunMode, to_dict
 from soc_demo.failure_messages import failure_message
 from soc_demo.run_records import RunSnapshot, RunStoreError, RunSummary
 from soc_demo.sqlite_runs import SqliteRunStore
 
 
-_ARM_LABELS = {
-    ExperimentArm.API_ONLY: "API-only",
-    ExperimentArm.LLM_ONLY: "LLM-only",
-    ExperimentArm.API_LLM: "API + LLM",
-    ExperimentArm.API_TYPESAFE: "API + TypeSafe",
-    ExperimentArm.API_LLM_TYPESAFE: "API + LLM + TypeSafe",
-}
 _PAGE_SIZE = 50
 
 
@@ -108,7 +102,13 @@ def main(database: str | Path = "data/soc_demo.sqlite3") -> None:
                        if len(rows) > _PAGE_SIZE else "")
                 )
             if view == "Inspect run" and visible:
-                run_id = st.selectbox("Run ID", [row.run_id for row in visible], key="inspect_run")
+                run_ids = [row.run_id for row in visible]
+                if st.session_state.get("inspect_run") not in run_ids:
+                    st.session_state["inspect_run"] = run_ids[0]
+                run_id = st.selectbox("Run ID", run_ids, key="inspect_run")
+                if run_id not in run_ids:
+                    st.info("Select a run from the filtered results.")
+                    return
                 snapshot = store.get(run_id)
                 if snapshot is None:
                     raise RunStoreError("Selected run is no longer available. Refresh saved runs.")
@@ -209,11 +209,7 @@ def _run_detail(snapshot: RunSnapshot, evaluations: tuple[Evaluation, ...] = ())
     with cost:
         st.subheader("Cost")
         categories = (
-            ("Enrichment", metrics.cost.enrichment_cost_usd),
-            ("Human labor", metrics.cost.analyst_cost_usd),
-            ("LLM", metrics.cost.llm_cost_usd),
-            ("TypeSafe", metrics.cost.typesafe_cost_usd),
-            ("Other", metrics.cost.other_cost_usd),
+            *cost_categories(metrics.cost).items(),
             ("Known subtotal", metrics.cost.total_known_cost_usd),
             ("Total", metrics.cost.total_known_cost_usd
              if not metrics.cost.unknown_charge_count else "Unavailable"),

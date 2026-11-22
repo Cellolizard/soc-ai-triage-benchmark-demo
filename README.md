@@ -1,20 +1,22 @@
 # SOC AI triage benchmark demo
 
-A local research harness for comparing deterministic security automation, large
-language models (LLMs), TypeSafe Jev, and simulated analyst work. It uses synthetic
-Frontier Bank cases and runs without a Google SecOps tenant.
+A standalone demo for comparing SOC response workflows that combine deterministic
+automation, large language models (LLMs), typed decision models, and simulated
+analysts.
 
-## Research question
+## Background and hypothesis
 
-Early access to TypeSafe Jev prompted this research question: can routing atomic
-decisions across deterministic automation, Jev, LLMs, and analysts lower cost while
-preserving decision quality and response controls? The hypothesis is that each
-executor can handle the decisions it suits best within one shared SOC process.
+Early access to TypeSafe Jev prompted research into decision models as part of
+existing SOC processes. The hypothesis is that routing each task to a suitable
+executor can reduce cost and response time while preserving decision quality,
+SOP adherence, and approval controls. Google Gemini Decision provides a second
+decision-model treatment for testing that hypothesis.
 
-Every arm receives the same case, full SOP Markdown, and decision contract. Jev
-does not receive a special procedure. LLM-only requests evidence through mocked
-MCP tools; API-backed arms receive structured enrichment before their assigned
-decisions. Model and context-limit failures remain part of the results.
+Each comparison covers the complete response workflow under the same case, full
+SOP Markdown, and decision contract. LLM-only requests its own evidence through
+mocked MCP tools; API-backed arms receive structured enrichment. Profiles assign
+rules, ambiguous assessments, bounded decisions, and analyst work to their
+respective executors. Model failures and context limits remain part of the results.
 
 ## Workflow
 
@@ -25,39 +27,53 @@ flowchart LR
     route --> api["API-only"]
     route --> llm["LLM-only"]
     route --> apillm["API + LLM"]
-    route --> apijev["API + TypeSafe"]
-    route --> hybrid["API + LLM + TypeSafe"]
+    route --> apidecision["API + decision model"]
+    route --> hybrid["API + LLM + decision model"]
     api --> review["Shared review and approval gates"]
     llm --> review
     apillm --> review
-    apijev --> review
+    apidecision --> review
     hybrid --> review
     review --> action["Simulated response actions"]
     action --> record["Saved traces, metrics, and evaluations"]
     record --> dashboard["Comparison dashboard"]
 ```
 
-Hybrid routing assigns each decision to an executor; selected decisions can be
-assessed by more than one model to record differences. Response actions are
-simulated and do not affect external systems.
+The five architectures have seven selectable arms: the two decision-model
+architectures each support Jev or Gemini Decision. Selected overlap records model
+differences; the assigned primary executor drives the response. Actions are simulated.
+
+## Configure models and routing
+
+Select an architecture with `--arm` and configure its model in the process
+environment or `.env`:
+
+| Setting | Selects |
+| --- | --- |
+| `GEMINI_MODEL` | Gemini LLM used for generation and tool calls |
+| `TYPESAFE_MODEL` | TypeSafe Jev decision model |
+| `GEMINI_DECISION_MODEL` | Google Gemini Decision model |
+
+Change question assignments in a family profile's `decision_routing`. Use a new
+experiment manifest when changing a pinned model, route, or case. Keep SOPs,
+evidence, approval rules, and scoring fixed across matched treatments, and configure
+token rates for the selected models.
+
+The live LLM adapter currently supports Gemini. Other LLM providers require an
+adapter. See the [experiment guide](experiments/frontier-bank/README.md) for arm
+IDs, model bindings, configuration, and extension points.
 
 ## Measurements
 
-The dashboard compares labeled judgment accuracy, SOP and approval compliance,
-proposed actions, response time, analyst effort, and known cost. Missing labels,
-unknown charges, and incomplete runs remain visible. Results describe the selected
-synthetic cases and settings; they are not production benchmarks or proof of
-regulatory compliance. A proposal blocked for approval is not a completed action.
+Use the overview to compare decision quality, response actions, elapsed time,
+and cost across architectures.
 
-![Decision quality and known cost across five architectures](assets/screenshots/overview-dark-hover.jpg)
+![Decision quality and known cost across seven execution arms](assets/screenshots/overview-dark-hover.jpg)
 
-Example live model runs on five synthetic cases. Failed and pending runs are
-included; known costs exclude unpriced charges.
+The time and effort view compares scenarios and shows the modeled analyst
+workload alongside response time.
 
-![Elapsed time and modeled analyst effort](assets/screenshots/time-and-effort-dark-hover.jpg)
-
-Queue delay and analyst handling are modeled. See the [screenshot context](assets/screenshots/README.md)
-for the saved cohort, outcomes, and measurement limits.
+![Elapsed time and modeled analyst effort across seven execution arms](assets/screenshots/time-and-effort-dark-hover.jpg)
 
 ## Run locally
 

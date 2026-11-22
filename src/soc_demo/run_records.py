@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
+from .arm_capabilities import GOOGLE_DECISION_ARMS
+from .decision_snapshot_validation import workflow_feature_level
 from .domain import Evaluation, ExperimentArm, RunMode, ScenarioFamily
 from .metric_records import CostBreakdown, RunMetrics, StageMetrics
 from .run_validation import validate_snapshot_metrics
@@ -259,12 +261,25 @@ def _validate_document(document: Any) -> None:
     if not isinstance(document, dict):
         raise RunFormatError("snapshot must be a JSON object")
     version = document.get("schema_version")
-    if type(version) is not int or version not in {1, 2, 3, 4, 5, 6}:
+    if type(version) is not int or version not in {1, 2, 3, 4, 5, 6, 7}:
         raise RunFormatError("snapshot schema version is not supported")
     expected = {
         "schema_version", "experiment_input", "triage_result", "action_result", "metrics"
     }
     triage = document["triage_result"]
+    neutral_capture = version == 7
+    if neutral_capture:
+        expected.add("workflow_schema_version")
+        version = document["workflow_schema_version"]
+        if type(version) is not int or version != workflow_feature_level(
+            triage, document.get("investigation_config")
+        ):
+            raise RunFormatError("workflow schema version disagrees with the captured features")
+    if any(present != neutral_capture for present in (
+        "decision_calls" in triage, "decision_model_costs" in triage["cost"],
+        "decision_model_costs" in document["metrics"]["cost"],
+    )):
+        raise RunFormatError("decision record fields do not match the snapshot schema")
     investigation = triage.get("investigation")
     has_investigation = investigation is not None
     if has_investigation:
@@ -288,6 +303,8 @@ def _validate_document(document: Any) -> None:
         )
     spec = document["experiment_input"]["spec"]
     configuration = spec["configuration"]
+    if (configuration["arm"] in GOOGLE_DECISION_ARMS) != neutral_capture:
+        raise RunFormatError("Google decision runs require snapshot schema version 7")
     if has_investigation:
         investigation = triage["investigation"]
         investigation_configuration = document["investigation_config"]

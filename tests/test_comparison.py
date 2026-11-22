@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
 from soc_demo.domain import ExperimentArm, to_json
@@ -37,7 +38,7 @@ def pair_for(pair_id, snapshots):
 
 class ComparisonTest(unittest.TestCase):
     def test_compares_all_five_arms_against_explicit_baseline(self):
-        snapshots = tuple(make_snapshot(arm) for arm in ExperimentArm)
+        snapshots = tuple(make_snapshot(arm) for arm in LEGACY_ARMS)
         store = LookupStore(snapshots)
 
         report = compare_runs(
@@ -89,7 +90,7 @@ class ComparisonTest(unittest.TestCase):
             )
         pairs = tuple(ComparisonPair(
             scenario_id,
-            tuple(run_ids[arm] for arm in ExperimentArm),
+            tuple(run_ids[arm] for arm in LEGACY_ARMS),
         ) for scenario_id, run_ids in sorted(by_scenario.items()))
 
         report = compare_runs(
@@ -98,7 +99,7 @@ class ComparisonTest(unittest.TestCase):
         )
 
         self.assertEqual(report.pair_count, 8)
-        self.assertEqual(len(report.comparisons), 8 * len(ExperimentArm))
+        self.assertEqual(len(report.comparisons), 8 * len(LEGACY_ARMS))
         for comparison in report.comparisons:
             with self.subTest(arm=comparison.arm):
                 expected = int(
@@ -204,7 +205,7 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(report.summaries[1].cost_pair_count, 0)
 
     def test_reopened_sqlite_comparison_is_reproducible_and_read_only(self):
-        snapshots = tuple(make_snapshot(arm) for arm in ExperimentArm)
+        snapshots = tuple(make_snapshot(arm) for arm in LEGACY_ARMS)
         pairs = (pair_for("trial", snapshots),)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "runs.sqlite3"

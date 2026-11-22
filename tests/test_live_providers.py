@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Barrier
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import ExperimentArm
 from soc_demo.errors import WorkflowError
 from soc_demo.models import ModelError, ModelUsage
@@ -134,7 +135,7 @@ class LiveProviderTest(unittest.TestCase):
 
     def test_call_bound_covers_each_selected_arm_and_tool_turn(self):
         self.assertEqual(
-            maximum_provider_calls(tuple(ExperimentArm), 1, 3),
+            maximum_provider_calls(LEGACY_ARMS, 1, 3),
             8,
         )
         self.assertEqual(

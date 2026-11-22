@@ -12,25 +12,19 @@ import streamlit as st
 
 from .comparison import compare_runs
 from .comparison_records import ComparisonError, ComparisonPair, ComparisonReport
+from .decision_presentation import (
+    ARM_AXIS_LABELS as _ARM_AXIS_LABELS,
+    ARM_COLORS as _ARM_COLORS,
+    ARM_LABELS as _ARM_LABELS,
+    SERVICE_LABELS,
+    cohort_arms,
+    cost_categories,
+)
 from .domain import ExperimentArm, RunMode, ScenarioFamily, to_dict
 from .evaluation_reporting import EVALUATION_LIMITATIONS, EVALUATOR_VERSION
 from .run_records import RunStore, RunStoreError, RunSummary, StoredExperimentManifest
 
 
-_ARM_LABELS = {
-    ExperimentArm.API_ONLY: "API-only",
-    ExperimentArm.LLM_ONLY: "LLM-only",
-    ExperimentArm.API_LLM: "API + LLM",
-    ExperimentArm.API_TYPESAFE: "API + TypeSafe",
-    ExperimentArm.API_LLM_TYPESAFE: "API + LLM + TypeSafe",
-}
-_ARM_AXIS_LABELS = {
-    ExperimentArm.API_ONLY: "API-only",
-    ExperimentArm.LLM_ONLY: "LLM-only",
-    ExperimentArm.API_LLM: "API + LLM",
-    ExperimentArm.API_TYPESAFE: "API + TypeSafe",
-    ExperimentArm.API_LLM_TYPESAFE: "API + LLM\n+ TypeSafe",
-}
 _FAMILY_LABELS = {
     ScenarioFamily.PHISHING: "Phishing",
     ScenarioFamily.ENDPOINT_MALWARE: "Endpoint malware",
@@ -48,13 +42,6 @@ _FAMILY_CHART_METRICS = {
         "Required-action coverage", "Required-action proposals covered (%)",
     ),
 }
-_ARM_COLORS = {
-    ExperimentArm.API_ONLY: "#7AB6AD",
-    ExperimentArm.LLM_ONLY: "#B3A0D1",
-    ExperimentArm.API_LLM: "#A1B772",
-    ExperimentArm.API_TYPESAFE: "#D3A267",
-    ExperimentArm.API_LLM_TYPESAFE: "#79A7CC",
-}
 _CRITERIA = {
     "judgment_accuracy": "Judgment accuracy",
     "required_action_coverage": "Required action proposals",
@@ -70,7 +57,7 @@ _COMPONENT_LABELS = {
     "typesafe_cost_usd": "TypeSafe",
     "other_cost_usd": "Other",
 }
-_COMPONENT_COLORS = ("#7AB6AD", "#D3A267", "#79A7CC", "#B3A0D1", "#87919D")
+_COMPONENT_COLORS = ("#7AB6AD", "#D3A267", "#79A7CC", "#B3A0D1", "#87919D", "#C18DA8")
 _CHART_TEXT = "#CFD6DE"
 _CHART_MUTED = "#929EAA"
 _CHART_GRID = "rgba(180, 192, 204, 0.15)"
@@ -248,7 +235,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     }
 
     paired_count = report.pair_count if report else 0
-    coverage_arms = available_arms if source_kind == "experiment" else tuple(ExperimentArm)
+    coverage_arms = available_arms if source_kind == "experiment" else cohort_arms(available_arms)
     missing_arms = tuple(arm for arm in coverage_arms if arm not in recorded_arms)
     label_counts, required_counts, labeled_total, possible_labels = _label_coverage(
         store, group_rows, selected_scenarios,
@@ -314,7 +301,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
     st.subheader("Architecture outcomes")
     _render_outcome_table(
         store, group_rows, selected_scenarios, selected_arms,
-        label_counts, required_counts, pairs, report,
+        label_counts, required_counts, pairs, report, coverage_arms=coverage_arms,
     )
 
     st.subheader("Case-level comparison")
@@ -331,6 +318,7 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
         )
         _render_quality_matrix(
             store, group_rows, selected_scenarios, selected_arms, measure,
+            coverage_arms=coverage_arms,
         )
     with tradeoff_column:
         st.subheader("Time or known cost by case")
@@ -343,7 +331,8 @@ def render_overview(store: RunStore, rows: tuple[RunSummary, ...]) -> None:
             key="overview_case_metric",
         )
         st.caption(
-            "Cases align across architectures (TS means TypeSafe). Elapsed time uses a log "
+            "Cases align across architectures (TS means TypeSafe, GD means Gemini Decision). "
+            "Elapsed time uses a log "
             "scale; known cost is linear and includes zero. Point details show full case IDs "
             "and unpriced charges. Cost diamonds mark partial subtotals; circles mark fully "
             "priced cases."
@@ -763,6 +752,7 @@ def _label_coverage(store, group_rows, scenario_ids):
 
 def _render_outcome_table(
     store, group_rows, scenario_ids, selected_arms, label_counts, required_counts, pairs, report,
+    *, coverage_arms=None,
 ) -> None:
     paired_scope = len(selected_arms) >= 2
     paired_run_ids = {
@@ -782,7 +772,8 @@ def _render_outcome_table(
     } if report is not None else {}
 
     table = []
-    for arm in ExperimentArm:
+    displayed_arms = coverage_arms or cohort_arms((*recorded_arms, *selected_arms))
+    for arm in displayed_arms:
         arm_rows = [row for row in rows_by_arm.get(arm, ()) if row.scenario_id in scenario_ids]
         if arm not in selected_arms:
             run_status = "Not selected" if arm in recorded_arms else "Not run"
@@ -895,7 +886,8 @@ def _render_outcome_table(
         "End-to-end time "
         "includes modeled queue delay and analyst handling. Known cost is a per-case mean; fully priced "
         f"cases exclude runs with unknown charges. {delta_note}"
-        "Mean calls per case: E enrichment, L LLM, TS TypeSafe, MCP tool calls."
+        "Mean calls per case use E for enrichment, L for LLM, TS for TypeSafe, "
+        "GD for Gemini Decision, and MCP for tool calls."
     )
 
 
@@ -981,9 +973,11 @@ def _empty_outcome_row(arm: ExperimentArm, status: str) -> dict[str, str]:
     }
 
 
-def _render_quality_matrix(store, group_rows, scenario_ids, selected_arms, criterion):
+def _render_quality_matrix(
+    store, group_rows, scenario_ids, selected_arms, criterion, *, coverage_arms=None,
+):
     option = _quality_matrix_option(
-        store, group_rows, scenario_ids, selected_arms, criterion,
+        store, group_rows, scenario_ids, selected_arms, criterion, coverage_arms=coverage_arms,
     )
     if option is None:
         st.info("Select at least one scenario to view its evaluation measures.")
@@ -1058,7 +1052,9 @@ def _architecture_tradeoff_option(report):
     }
 
 
-def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, criterion):
+def _quality_matrix_option(
+    store, group_rows, scenario_ids, selected_arms, criterion, *, coverage_arms=None,
+):
     """Build a scenario-by-architecture matrix with explicit coverage states."""
     if not scenario_ids:
         return None
@@ -1071,7 +1067,8 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
     selected = set(selected_arms)
     data = []
     descriptions = []
-    for arm_index, arm in enumerate(ExperimentArm):
+    displayed_arms = coverage_arms or cohort_arms((*selected_arms, *(row.arm for row in group_rows)))
+    for arm_index, arm in enumerate(displayed_arms):
         for scenario_id, scenario_index in index_by_scenario.items():
             row = rows_by_cell.get((scenario_id, arm))
             snapshot = None
@@ -1134,7 +1131,7 @@ def _quality_matrix_option(store, group_rows, scenario_ids, selected_arms, crite
                  "containLabel": True},
         "xAxis": {
             "type": "category",
-            "data": [_ARM_AXIS_LABELS[arm] for arm in ExperimentArm],
+            "data": [_ARM_AXIS_LABELS[arm] for arm in displayed_arms],
             "name": "Architecture", "nameLocation": "middle", "nameGap": 64,
             "axisLabel": {"color": _CHART_MUTED, "interval": 0},
             "axisLine": {"lineStyle": {"color": _CHART_GRID}},
@@ -1564,21 +1561,30 @@ def _labor_option(report):
 
 def _cost_option(report):
     values: dict[ExperimentArm, list] = defaultdict(list)
+    components = list(_COMPONENT_LABELS.values())
     for item in report.comparisons:
-        values[item.arm].append(item.metrics.cost)
+        categories = cost_categories(item.metrics.cost)
+        categories["Analyst labor"] = categories.pop("Human labor")
+        values[item.arm].append(categories)
+        for label in categories:
+            if label not in components:
+                components.append(label)
     arms = tuple(item.arm for item in report.summaries)
     series = []
-    for component_index, (field, label) in enumerate(_COMPONENT_LABELS.items()):
+    for component_index, label in enumerate(components):
         data = []
         for arm in arms:
             breakdowns = values[arm]
             data.append(
-                fmean(float(Decimal(getattr(item, field))) for item in breakdowns)
+                fmean(float(Decimal(item.get(label, "0"))) for item in breakdowns)
                 if breakdowns else None
             )
         series.append({
             "name": label, "type": "bar", "stack": "known-cost", "data": data,
-            "itemStyle": {"color": _COMPONENT_COLORS[component_index]},
+            "itemStyle": {"color": (
+                _COMPONENT_COLORS[component_index]
+                if component_index < len(_COMPONENT_COLORS) else _CHART_MUTED
+            )},
         })
     return {
         **_chart_base(),
@@ -1924,24 +1930,32 @@ def _tool_activity(snapshots):
     if not snapshots:
         return "Unavailable"
     counts = [0, 0, 0, 0]
+    decisions = Counter()
     for snapshot in snapshots:
         document = snapshot.to_dict()["triage_result"]
         experiment = document.get("experiment_run") or {}
         counts[0] += len(experiment.get("enrichment_attempts", []))
         counts[1] += len(document.get("model_requests", []))
         counts[2] += len(document.get("typesafe_requests", []))
+        decisions.update(
+            call["request"]["service"] for call in document.get("decision_calls", [])
+        )
         counts[3] += sum(
             len(response.get("tool_calls", []))
             for response in document.get("model_responses", [])
             if isinstance(response, dict)
         )
     total = len(snapshots)
+    counts[2] += decisions.pop("typesafe_systemone", 0)
     averaged = [count / total for count in counts]
-    return " · ".join(
-        f"{label}{value:g}" for label, value in zip(
-            ("E", "L", "TS", "MCP"), averaged, strict=True,
-        )
-    )
+    activity = [f"{label}{value:g}" for label, value in zip(
+        ("E", "L", "TS"), averaged[:3], strict=True,
+    )]
+    for service, count in sorted(decisions.items()):
+        label = "GD" if service == "google_decisions" else SERVICE_LABELS.get(service, service)
+        activity.append(f"{label}{count / total:g}")
+    activity.append(f"MCP{averaged[3]:g}")
+    return " · ".join(activity)
 
 
 def _ratio(success, total):
@@ -2053,6 +2067,8 @@ def _case_chart_arm_label(arm):
         ExperimentArm.API_LLM: "API + LLM",
         ExperimentArm.API_TYPESAFE: "API + TS",
         ExperimentArm.API_LLM_TYPESAFE: "API + LLM + TS",
+        ExperimentArm.API_GEMINI_DECISION: "API + GD",
+        ExperimentArm.API_LLM_GEMINI_DECISION: "API + LLM + GD",
     }[arm]
 
 

@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .domain import (
     AnalystTier,
     CacheMode,
@@ -32,6 +32,8 @@ def build_run_configuration(
     settings: Mapping[str, Any],
 ) -> RunConfiguration:
     """Build one arm configuration with the profile's shared access policy."""
+    if arm in GOOGLE_DECISION_ARMS:
+        raise WorkflowError("Google Decision arms require live factory derivation")
     llm_only = arm is ExperimentArm.LLM_ONLY
     placements = (
         (TypeSafePlacement.ROUTING,)

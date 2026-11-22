@@ -34,7 +34,7 @@ from .trace import StageSpan
 
 _WORK_FIELDS = (
     "enrichment_attempts", "stage_spans", "model_requests", "model_responses",
-    "typesafe_requests", "typesafe_responses",
+    "typesafe_requests", "typesafe_responses", "decision_calls",
 )
 
 
@@ -352,9 +352,16 @@ def _add_costs(left: ExperimentCost, right: ExperimentCost) -> ExperimentCost:
     with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
         values = {item.name: format(Decimal(getattr(left, item.name))
                                    + Decimal(getattr(right, item.name)), "f")
-                  for item in fields(ExperimentCost) if item.name != "unknown_charge_count"}
+                  for item in fields(ExperimentCost)
+                  if item.name not in {"unknown_charge_count", "decision_model_costs"}}
+        decision_costs = {
+            service: format(Decimal(left.decision_model_costs.get(service, "0"))
+                            + Decimal(right.decision_model_costs.get(service, "0")), "f")
+            for service in left.decision_model_costs.keys() | right.decision_model_costs.keys()
+        }
     return ExperimentCost(
-        **values, unknown_charge_count=left.unknown_charge_count + right.unknown_charge_count,
+        **values, decision_model_costs=decision_costs,
+        unknown_charge_count=left.unknown_charge_count + right.unknown_charge_count,
     )
 
 

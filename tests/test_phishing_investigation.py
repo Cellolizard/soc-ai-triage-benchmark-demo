@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.api_only import ApiOnlyDecisionComponent
 from soc_demo.default_enrichment import DefaultEnrichmentPlanner
 from soc_demo.domain import EvidenceStatus, ExperimentArm
@@ -91,7 +92,7 @@ class PhishingInvestigationTest(unittest.TestCase):
             default_steps = defaults.plan(scenario.case)
             default_keys = {(step.operation, step.target) for step in default_steps}
             deeper_keys = EXPECTED_INVESTIGATION[scenario.scenario_id]
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 if arm is ExperimentArm.LLM_ONLY:
                     continue
                 with self.subTest(scenario=scenario.scenario_id, arm=arm):

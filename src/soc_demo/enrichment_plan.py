@@ -154,6 +154,8 @@ def run_precomputed_enrichment(
         ExperimentArm.API_LLM,
         ExperimentArm.API_TYPESAFE,
         ExperimentArm.API_LLM_TYPESAFE,
+        ExperimentArm.API_GEMINI_DECISION,
+        ExperimentArm.API_LLM_GEMINI_DECISION,
     }:
         raise WorkflowError("precomputed enrichment requires an API-backed arm")
     copied_steps = validate_enrichment_plan(steps)

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from .actions import AuditEvent
 from .approval_simulation import ApprovalSimulationTrace
+from .decision_call_records import copy_decision_costs
 from .domain import ExperimentRun, SchemaError
 from .failures import RunFailure
 from .reviews import ReviewBinding
@@ -29,8 +30,10 @@ class CostBreakdown:
     typesafe_cost_usd: str = "0"
     other_cost_usd: str = "0"
     unknown_charge_count: int = 0
+    decision_model_costs: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "decision_model_costs", copy_decision_costs(self.decision_model_costs))
         for name, value in (
             ("enrichment_cost_usd", self.enrichment_cost_usd),
             ("analyst_cost_usd", self.analyst_cost_usd),
@@ -51,6 +54,7 @@ class CostBreakdown:
                 Decimal(self.llm_cost_usd),
                 Decimal(self.typesafe_cost_usd),
                 Decimal(self.other_cost_usd),
+                *(Decimal(value) for value in self.decision_model_costs.values()),
             ),
             Decimal(0),
         )

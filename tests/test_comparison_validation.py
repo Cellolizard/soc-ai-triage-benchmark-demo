@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fault_support import LLM_ARMS, TYPESAFE_ARMS, make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.actions import ActionExecutionService, execution_input_from_triage
 from soc_demo.approvals import RoleApprovalPolicy
 from soc_demo.comparison_records import ComparisonError, ComparisonPair
@@ -55,7 +56,7 @@ def changed(snapshot, path, value):
 
 class ComparisonValidationTest(unittest.TestCase):
     def setUp(self):
-        self.snapshots = tuple(make_snapshot(arm) for arm in ExperimentArm)
+        self.snapshots = tuple(make_snapshot(arm) for arm in LEGACY_ARMS)
         self.baseline = ExperimentArm.API_ONLY
 
     def assert_invalid(self, pairs, label, baseline=None):
@@ -65,7 +66,7 @@ class ComparisonValidationTest(unittest.TestCase):
 
     def test_accepts_captured_successes_and_failures_for_every_arm(self):
         failures = tuple(make_snapshot(arm, run_id=f"failed-{arm.value}", failed=True)
-                         for arm in ExperimentArm)
+                         for arm in LEGACY_ARMS)
         self.assertTrue(all(snapshot.summary.terminal_outcome == "failed" for snapshot in failures))
         pairs = (paired(self.snapshots), paired(failures, "failures"))
         before = tuple(snapshot.document_json for _, snapshots in pairs for snapshot in snapshots)
@@ -78,8 +79,8 @@ class ComparisonValidationTest(unittest.TestCase):
 
     def test_accepts_different_baseline_and_arm_order(self):
         second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}")
-                       for arm in reversed(tuple(ExperimentArm)))
-        for baseline in ExperimentArm:
+                       for arm in reversed(LEGACY_ARMS))
+        for baseline in LEGACY_ARMS:
             with self.subTest(baseline=baseline):
                 self.assertIsNone(validate_pairs(
                     (paired(self.snapshots), paired(second, "second")), baseline
@@ -123,7 +124,7 @@ class ComparisonValidationTest(unittest.TestCase):
                 batch=False,
                 budget=0 if arm is ExperimentArm.API_ONLY else 1,
             )
-            for arm in ExperimentArm
+            for arm in LEGACY_ARMS
         )
 
         self.assertIsNone(validate_pairs(
@@ -174,7 +175,7 @@ class ComparisonValidationTest(unittest.TestCase):
         self.assert_invalid((paired(self.snapshots),), "baseline_arm", baseline="api_only")
 
     def test_rejects_duplicate_pair_ids(self):
-        second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}") for arm in ExperimentArm)
+        second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}") for arm in LEGACY_ARMS)
         self.assert_invalid((paired(self.snapshots, PRIVATE), paired(second, PRIVATE)), "pair_id")
 
     def test_rejects_reused_runs_across_pairs(self):
@@ -280,7 +281,7 @@ class ComparisonValidationTest(unittest.TestCase):
         for name, arms in (("llm_model", LLM_ARMS), ("typesafe_model", TYPESAFE_ARMS)):
             with self.subTest(name=name):
                 second = []
-                for arm in ExperimentArm:
+                for arm in LEGACY_ARMS:
                     snapshot = make_snapshot(arm, run_id=f"second-{arm.value}", failed=True)
                     if arm in arms:
                         spec = snapshot.to_dict()["experiment_input"]["spec"]
@@ -329,7 +330,7 @@ class ComparisonValidationTest(unittest.TestCase):
         first = tuple(changed(s, CONFIG + "settings", {"option": 0}) for s in self.snapshots)
         second = tuple(changed(
             make_snapshot(arm, run_id=f"second-{arm.value}"), CONFIG + "settings", {"option": False}
-        ) for arm in ExperimentArm)
+        ) for arm in LEGACY_ARMS)
         self.assert_invalid((paired(first), paired(second, "second")), "settings")
 
     def test_controls_require_strict_json_types(self):
@@ -353,13 +354,13 @@ class ComparisonValidationTest(unittest.TestCase):
             with self.subTest(name=name):
                 second = tuple(changed(
                     make_snapshot(arm, run_id=f"second-{arm.value}"), CONFIG + name, value
-                ) for arm in ExperimentArm)
+                ) for arm in LEGACY_ARMS)
                 label = "configuration" if name == "unclassified_option" else name
                 self.assert_invalid((paired(self.snapshots), paired(second, "second")), label)
 
     def test_profile_setting_variation_requires_an_explicit_allowlist(self):
         changed_runs = []
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             snapshot = make_snapshot(arm, run_id=f"family-{arm.value}")
             settings = dict(snapshot.to_dict()["experiment_input"]["spec"][
                 "configuration"]["settings"])
@@ -378,7 +379,7 @@ class ComparisonValidationTest(unittest.TestCase):
 
     def test_profile_override_does_not_hide_other_setting_changes(self):
         changed_runs = []
-        for arm in ExperimentArm:
+        for arm in LEGACY_ARMS:
             snapshot = make_snapshot(arm, run_id=f"family-{arm.value}")
             settings = dict(snapshot.to_dict()["experiment_input"]["spec"][
                 "configuration"]["settings"])
@@ -394,7 +395,7 @@ class ComparisonValidationTest(unittest.TestCase):
             )
 
     def test_api_only_policy_latency_must_remain_stable(self):
-        second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}") for arm in ExperimentArm)
+        second = tuple(make_snapshot(arm, run_id=f"second-{arm.value}") for arm in LEGACY_ARMS)
         for missing in (False, True):
             with self.subTest(missing=missing):
                 document = second[0].to_dict()
@@ -412,7 +413,7 @@ class ComparisonValidationTest(unittest.TestCase):
         pairs = []
         for index in range(2):
             snapshots = []
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 snapshot = make_snapshot(arm, run_id=f"run-{index}-{arm.value}")
                 document = snapshot.to_dict()
                 document["experiment_input"]["spec"].pop("policy_latency_ms", None)
@@ -434,7 +435,7 @@ class ComparisonValidationTest(unittest.TestCase):
                 sop_bundle_ref=ArtifactRef(bundle.bundle_id, bundle.version, bundle.content_hash),
             )
             snapshots = []
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 harness = make_harness(arm, scenario)
                 spec = harness.experiment_input.spec
                 configuration = replace(spec.configuration, seed=index,

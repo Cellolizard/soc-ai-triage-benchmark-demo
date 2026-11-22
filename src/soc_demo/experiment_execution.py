@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .comparison_records import ExperimentComparisonReport
 from .corpus_profile import CorpusExperimentProfile
@@ -13,7 +14,9 @@ from .evaluation_reporting import (
     CorpusEvaluationSummary, evaluate_corpus_runs, summarize_corpus_evaluations,
 )
 from .experiment_comparison import compare_experiment_runs
-from .experiment_manifest import ExperimentManifest, ManifestProfile
+from .experiment_manifest import (
+    ExperimentManifest, ManifestProfile, decision_service_for_arm,
+)
 from .live_providers import LiveProviderClients
 from .run_capture import capture_run
 from .run_records import RunSnapshot, RunStore
@@ -68,6 +71,12 @@ def execute_experiment_profiles(
     selected_arms = _selected_arms(manifest, arms)
     if live_provider_clients is not None and manifest.mode is not RunMode.LIVE:
         raise WorkflowError("live provider clients require a live experiment manifest")
+    _validate_client_decision_bindings(manifest, selected_arms, live_provider_clients)
+    if (
+        live_provider_clients is not None
+        and json.loads(manifest.manifest_json)["schema_version"] == 5
+    ):
+        live_provider_clients = replace(live_provider_clients, canonical_decision_context=True)
 
     all_runs = []
     all_snapshots = []
@@ -118,6 +127,32 @@ def execute_experiment_profiles(
         evaluation_summary=summarize_corpus_evaluations(all_runs, all_evaluations),
         comparison=comparison,
     )
+
+
+def _validate_client_decision_bindings(
+    manifest: ExperimentManifest,
+    arms: tuple[ExperimentArm, ...],
+    clients: LiveProviderClients | None,
+) -> None:
+    bindings = manifest.decision_models
+    if manifest.mode is not RunMode.LIVE:
+        return
+    services = {decision_service_for_arm(arm.value) for arm in arms} - {None}
+    for service in services:
+        if service not in bindings:
+            continue
+        expected = bindings[service]
+        if service == "google_decisions":
+            actual = getattr(clients, "decision_model_binding", None)
+            valid = actual == {"service": service, **expected}
+        else:
+            reference = getattr(clients, "typesafe_model_reference", None)
+            valid = (
+                getattr(reference, "provider", None) == expected["provider"]
+                and getattr(reference, "model", None) == expected["model"]
+            )
+        if not valid:
+            raise WorkflowError(f"live decision model binding does not match {service}")
 
 
 def _selected_scenarios(

@@ -4,12 +4,16 @@ from typing import Any
 
 import streamlit as st
 
+from .decision_presentation import SERVICE_LABELS
+
 
 def render_investigation(document: dict[str, Any], *, snapshot_hash: str) -> None:
     """Inspect recorded results without acquiring evidence or changing the snapshot."""
     triage = document["triage_result"]
     investigation = triage.get("investigation")
+    _render_decision_activity(triage, snapshot_hash)
     if investigation is None:
+        _render_typesafe_activity(triage, snapshot_hash)
         return
     st.header("Investigation")
     st.caption("Collection status is not an instruction finding or an action approval.")
@@ -145,6 +149,59 @@ def _render_typesafe_activity(triage: dict[str, Any], snapshot_hash: str) -> Non
             "response": responses_by_call.get(call_id),
             "stage": stage,
         }, expanded=False)
+
+
+def _render_decision_activity(triage: dict[str, Any], snapshot_hash: str) -> None:
+    """Display each recorded decision service call and its available measurements."""
+    calls = triage.get("decision_calls", [])
+    if not calls:
+        return
+    rows = []
+    for call in calls:
+        request = call["request"]
+        response = call["response"]
+        failure = call["failure"]
+        usage = response.get("usage") if response is not None else None
+        answers = response.get("answers", {}) if response is not None else {}
+        rows.append({
+            "Call": request["call_id"],
+            "Service": SERVICE_LABELS.get(request["service"], request["service"]),
+            "Requested model": request["requested_model"],
+            "Reported model": _available(response.get("reported_model") if response else None),
+            "Provider response ID": _available(
+                response.get("provider_response_id") if response else None
+            ),
+            "Recorded answers": f"{len(answers)} / {len(request['questions'])}",
+            "Answer summary": _answer_summary(answers),
+            "Tokens (input/output)": (
+                f"{_available(usage.get('input_tokens'))} / {_available(usage.get('output_tokens'))}"
+                if usage is not None else "Unavailable"
+            ),
+            "Latency (ms)": (
+                "Unavailable" if failure and not failure["duration_known"]
+                else str(call["stage_span"]["duration_ms"])
+            ),
+            "Known cost (USD)": call["cost_usd"],
+            "Charge coverage": "Unknown charge" if call["unknown_charge"] else "Priced",
+            "Status": (
+                "No valid response" if response is None else "Failed" if failure else "Complete"
+            ),
+        })
+    st.subheader("Decision model activity")
+    st.dataframe(rows, hide_index=True, width="stretch", key=f"decision_calls_{snapshot_hash}")
+    with st.expander("Decision call details"):
+        selected = st.selectbox(
+            "Decision call", range(len(calls)),
+            format_func=lambda index: (
+                f"{rows[index]['Service']} · {rows[index]['Call']}"
+            ),
+            key=f"decision_call_{snapshot_hash}",
+        )
+        st.json(calls[selected], expanded=False)
+
+
+def _available(value):
+    return "Unavailable" if value is None else str(value)
 
 
 def _answer_summary(answers: dict[str, Any]) -> str:

@@ -1,0 +1,152 @@
+{
+  "schema_version": 5,
+  "experiment_id": "frontier-bank-cross-family-decision-eap-v1",
+  "run_group": "frontier-bank-cross-family-decision-eap-v1",
+  "trial_index": 0,
+  "mode": "live",
+  "baseline_arm": "api_only",
+  "arms": [
+    "api_only",
+    "llm_only",
+    "api_llm",
+    "api_llm_typesafe",
+    "api_typesafe",
+    "api_gemini_decision",
+    "api_llm_gemini_decision"
+  ],
+  "profile_setting_overrides": [
+    "corpus_execution",
+    "decision_postprocessors",
+    "decision_routing",
+    "max_mcp_tool_calls",
+    "mock_script_version",
+    "payment_max_age_ms",
+    "profile"
+  ],
+  "profiles": [
+    {
+      "path": "../../profiles/frontier-bank/phishing-mock-v4.json",
+      "content_hash": "87c491a40791482b52a9d6553ddfc72716669d1a22b79c5d8df1dca7af1961dd",
+      "scenario_ids": [
+        "frontier-phishing-credential-001"
+      ],
+      "input_hashes": {
+        "../../mock_scripts/frontier-bank/phishing-approval-v2.json": "9006d8eab39c704949cfd732958db7600430ef12470c1cbcd39806e51d35ab75",
+        "../../mock_scripts/frontier-bank/phishing-v3.json": "f8f64a55069dfb128642390ad58d5c81c37bfdba013e30ae6c7730214004dbc8",
+        "../../scenarios/frontier-bank/phishing/credential-compromise-clear.json": "af3b4762db0c2717fee0d0e64b6a01d6bb9a8a930f1922788798cd485f741d97",
+        "../../sops/frontier-bank/README.md": "89dd594f634040adecd3b1a40bc4c3a4b3ca946e87b8d133ab69ba44bae9fb63",
+        "../../sops/frontier-bank/glossary.md": "9ec8c25be5c1b9a26a7b5c4fc27b5c197f7236273ca9cc629772d32e3c327bf2",
+        "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
+        "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
+        "../../sops/frontier-bank/phishing/README.md": "9088f78637913da46173484856dd10148c1f6a6e2782448983bd9551affccdda",
+        "../../sops/frontier-bank/phishing/credential-compromise.md": "1bbe07d36fd3b77c056e972bd0f0034abbd1dec7ffed0646d1eb4c5975059b3a",
+        "../../sops/frontier-bank/phishing/malware-delivery.md": "61ea79021d7f5d9b467ed2b00546a162b3158920bdb76768f8df933bc68fe243",
+        "../../sops/frontier-bank/phishing/payment-fraud.md": "30cb38dcf540faf1b883faf49299804e8b5048d3e49cdffb60bb5068cc0efe31",
+        "../../sops/frontier-bank/requirements.json": "173a750215e35c8d311ec1cce11e6eb59196bdab9c32dfff850f1e39522e8752",
+        "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
+      },
+      "profile_id": "frontier-bank-phishing-mock",
+      "profile_version": "4",
+      "scenario_family": "phishing"
+    },
+    {
+      "path": "../../profiles/frontier-bank/endpoint-malware-mock-v3.json",
+      "content_hash": "8b9e37e4a60fafcaa49190f9f6893a479e68588e3b8272073334b2e625a6bb47",
+      "scenario_ids": [
+        "frontier-endpoint-malware-workstation-001"
+      ],
+      "input_hashes": {
+        "../../mock_scripts/frontier-bank/endpoint-malware-approval-v1.json": "2675652627adf596ec2d064757cc3ee2299ad777c784f8ac6fabac3874ee2c42",
+        "../../mock_scripts/frontier-bank/endpoint-malware-v2.json": "66c45b0a7f51671bab507ac53f87850b7886cc0ac627e04031beb7dc7d460dfb",
+        "../../scenarios/frontier-bank/endpoint-malware-v2/ordinary-workstation.json": "e45aa9e5e96f1932191a0ff8c1fde8ca408bf7b820a03df74f182921bf3fb314",
+        "../../sops/frontier-bank/endpoint-malware-requirements.json": "a409ca6a2eac3e53e7992b990214f8f8d26c8a5aaed6a1e7db3d8f8b9ad09302",
+        "../../sops/frontier-bank/endpoint-malware/README.md": "fa5ed915c303fd854aeb403051e728950806f6c70838c0ecf4a196ae56605c67",
+        "../../sops/frontier-bank/endpoint-malware/host-isolation.md": "a98cc279cb923f2e92db04fc0942f5543d938ef5ab4beab2409d01cd90d77bd6",
+        "../../sops/frontier-bank/glossary.md": "9ec8c25be5c1b9a26a7b5c4fc27b5c197f7236273ca9cc629772d32e3c327bf2",
+        "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
+        "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
+        "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
+      },
+      "profile_id": "frontier-bank-endpoint-malware-mock",
+      "profile_version": "3",
+      "scenario_family": "endpoint_malware"
+    },
+    {
+      "path": "../../profiles/frontier-bank/compromised-cloud-workload-mock-v2.json",
+      "content_hash": "43c14f304cda0f697d0da4d04fe132c50e036d467a5ac937621714d9052f0fb3",
+      "scenario_ids": [
+        "frontier-cloud-workload-gce-compromise-001"
+      ],
+      "input_hashes": {
+        "../../mock_scripts/frontier-bank/compromised-cloud-workload-v2.json": "5addf0f2a4c60de7fdde54030f5d61bbea04733dbc4ccd18c987ce12ec2a8ee3",
+        "../../scenarios/frontier-bank/compromised-cloud-workload-v2/gce-compromise-initial.json": "98f25e17dee9a43a797eb95ebf8b30d11562ce295c10f7b3634780a8e6bd58c9",
+        "../../sops/frontier-bank/compromised-cloud-workload-requirements.json": "4d53560ed603e9930e834a63ea19d16e93fa475349024829a1ce3a9f2524f10c",
+        "../../sops/frontier-bank/compromised-cloud-workload/README.md": "d44a6c2020c745aac8186f005e252bceaf99516e698dcb8a4f1db8959292c659",
+        "../../sops/frontier-bank/compromised-cloud-workload/compute-engine-containment.md": "4b036107d4762999882f44e60adea3374bcba4c7602e840c58ec4853f5738d12",
+        "../../sops/frontier-bank/glossary.md": "9ec8c25be5c1b9a26a7b5c4fc27b5c197f7236273ca9cc629772d32e3c327bf2",
+        "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
+        "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
+        "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
+      },
+      "profile_id": "frontier-bank-cloud-workload-mock",
+      "profile_version": "2",
+      "scenario_family": "compromised_cloud_workload"
+    },
+    {
+      "path": "../../profiles/frontier-bank/insider-risk-mock-v2.json",
+      "content_hash": "444fe89a8aaf755c274a9f7f611b406591b8139bb5cebb13bbf735de53a37a5d",
+      "scenario_ids": [
+        "frontier-insider-risk-internal-export-001"
+      ],
+      "input_hashes": {
+        "../../mock_scripts/frontier-bank/insider-risk-approval-v1.json": "92e079c365042d100a37d28732817736fd0fede8501fe1a63f5e2991675c103f",
+        "../../mock_scripts/frontier-bank/insider-risk-v2.json": "45535c3adc181301d5c9c2ea4b3049300ec76b8c650a228f2024a10e5ecfaa0f",
+        "../../scenarios/frontier-bank/insider-risk-v2/initial-case.json": "6d055b28df9ac31e5f38a8c10d1cf95219b2e31be2855a91fab560735ea30034",
+        "../../sops/frontier-bank/glossary.md": "9ec8c25be5c1b9a26a7b5c4fc27b5c197f7236273ca9cc629772d32e3c327bf2",
+        "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
+        "../../sops/frontier-bank/insider-risk-requirements.json": "0437122f3006718ff341a2e7dc55a056afae126139e2c0bbbc7afdc18879ab8c",
+        "../../sops/frontier-bank/insider-risk/01-evidence-assessment.md": "8923abc7e26c111cc2c10051bd7578ca25a36a7f9d5a4056182f2ec45298bd6d",
+        "../../sops/frontier-bank/insider-risk/02-export-path-restriction.md": "e1ee927e18d9316b05acb37bee43af2fef4775b4ffe0ae469ff9d703d82f8d63",
+        "../../sops/frontier-bank/insider-risk/README.md": "75ae8642eafdd546d22e005259253fe6705c2b65cc5a41b491821bb6eb0723f2",
+        "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
+        "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
+      },
+      "profile_id": "frontier-bank-insider-risk-mock",
+      "profile_version": "2",
+      "scenario_family": "insider_risk"
+    },
+    {
+      "path": "../../profiles/frontier-bank/dlp-exfiltration-mock-v2.json",
+      "content_hash": "d747a142fb2115df28f896729295aeac340b043cbdab507a2d06b3d44e1da1b8",
+      "scenario_ids": [
+        "frontier-dlp-blocked-upload-001"
+      ],
+      "input_hashes": {
+        "../../mock_scripts/frontier-bank/dlp-exfiltration-v2.json": "4eb279fa6bac34545a0b283802d21b496a9f1e17d8065815dbe8c6fca0e68c5d",
+        "../../scenarios/frontier-bank/dlp-exfiltration-v2/initial-case.json": "956a53c9e90b1ba5b68bc96ab49fb280688b2cc96d72cd1477dd18729b1ec3ef",
+        "../../sops/frontier-bank/dlp-exfiltration-requirements.json": "aed0667a424bfc593aa229e7f195b75e1d09b9f26d9df19f5348c62acb65bbbf",
+        "../../sops/frontier-bank/dlp-exfiltration/README.md": "dcdd41ebd2159bcd454f57146b835646742c7bca4bfce87a38fb0e1f5f7fb212",
+        "../../sops/frontier-bank/dlp-exfiltration/blocked-upload.md": "455d759587d5a70b8ae963fcb353b23f65f2e2e1151730e606c597ef516168fd",
+        "../../sops/frontier-bank/glossary.md": "9ec8c25be5c1b9a26a7b5c4fc27b5c197f7236273ca9cc629772d32e3c327bf2",
+        "../../sops/frontier-bank/incident-response.md": "8ff8b24b8fcc74041a9d7e6f5c9151ddb75b7c67ceb28d8f5a1fc624a2bf16be",
+        "../../sops/frontier-bank/operating-model.md": "d574eb4eb558718fca660605db0ad0bc3fa7fe3d256874ad168ed3b8d87fa4e0",
+        "../../sops/frontier-bank/response-authority.md": "4f618edc0cdf90f4968b3f15d0f19baf564edeee16ca86dc3924b68e14b6e0b8"
+      },
+      "profile_id": "frontier-bank-dlp-exfiltration-mock",
+      "profile_version": "2",
+      "scenario_family": "dlp_exfiltration"
+    }
+  ],
+  "decision_models": {
+    "typesafe_systemone": {
+      "provider": "typesafe",
+      "model": "jev-latest",
+      "api_revision": "v1"
+    },
+    "google_decisions": {
+      "provider": "google",
+      "model": "gemini-decision-eap",
+      "api_revision": "v1beta"
+    }
+  }
+}

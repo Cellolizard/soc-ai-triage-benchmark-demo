@@ -11,9 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import GOOGLE_DECISION_ARMS, LEGACY_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .bec_profile import BEC_PROFILE_VERSION, bec_investigation
 from .bec_replay import bec_replay_report, run_bec_replay
 from .comparison import compare_runs
@@ -26,6 +24,7 @@ from .experiment_manifest import load_experiment_manifest
 from .failure_messages import failure_message
 from .live_providers import create_live_provider_clients, maximum_provider_calls
 from .phishing_profile import load_phishing_experiment_profile
+from .provider_environment import load_provider_environment
 from .run_capture import capture_run
 from .run_records import RunConflictError, RunStoreError
 from .scenario_profiles import load_corpus_profile
@@ -56,11 +55,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Save the investigation to this SQLite file (default: report only)",
     )
     corpus = commands.add_parser(
-        "corpus", help="Run a scenario-family profile through the five experiment arms",
+        "corpus", help="Run a scenario-family profile through selected experiment arms",
     )
     _add_corpus_arguments(corpus)
     phishing_corpus = commands.add_parser(
-        "phishing-corpus", help="Run a phishing profile through the five experiment arms",
+        "phishing-corpus", help="Run a phishing profile through selected experiment arms",
     )
     _add_corpus_arguments(phishing_corpus)
     experiment = commands.add_parser(
@@ -103,7 +102,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             mode = RunMode(args.mode)
             selected_arms = tuple(
                 ExperimentArm(value) for value in args.arm
-            ) if args.arm else tuple(ExperimentArm)
+            ) if args.arm else LEGACY_ARMS
             live_clients = None
             if mode is RunMode.LIVE:
                 if not args.confirm_live_provider_calls:
@@ -160,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 live_clients = create_live_provider_clients(
                     selected_arms, args.max_provider_calls,
                 )
+                print("Provider settings ready; starting live runs.", file=sys.stderr, flush=True)
                 profile = profile.with_live_provider_clients(live_clients)
             elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
                 parser.error("live-provider flags require --mode live")
@@ -187,9 +187,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     store, run_group, mode, profile_scenario_ids,
                     trial_index=trial_index,
                 )
+                cohort_arms = (
+                    tuple(ExperimentArm)
+                    if any(arm in GOOGLE_DECISION_ARMS for runs in run_ids_by_scenario.values()
+                           for arm in runs) else LEGACY_ARMS
+                )
                 complete_scenarios = {
                     scenario_id for scenario_id, run_ids_by_arm in run_ids_by_scenario.items()
-                    if set(run_ids_by_arm) == set(ExperimentArm)
+                    if set(run_ids_by_arm) == set(cohort_arms)
                     and all(len(run_ids) == 1 for run_ids in run_ids_by_arm.values())
                 }
                 pairs = tuple(
@@ -197,7 +202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         scenario_id,
                         tuple(
                             run_ids_by_scenario[scenario_id][arm][0]
-                            for arm in ExperimentArm
+                            for arm in cohort_arms
                         ),
                     )
                     for scenario_id in sorted(complete_scenarios)
@@ -374,6 +379,7 @@ def _run_experiment_command(
                 "approve access before retrying."
             )
         live_clients = create_live_provider_clients(selected_arms, expected_calls)
+        print("Provider settings ready; starting live runs.", file=sys.stderr, flush=True)
     elif args.confirm_live_provider_calls or args.max_provider_calls is not None:
         parser.error("live-provider flags require a live experiment manifest")
 
@@ -501,9 +507,16 @@ def _load_live_provider_environment(
         required.update(("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MAX_OUTPUT_TOKENS"))
     if TYPESAFE_ARMS.intersection(arms):
         required.add("TYPESAFE_API_KEY")
+    if GOOGLE_DECISION_ARMS.intersection(arms):
+        required.add("GEMINI_API_KEY")
     if any(not os.environ.get(name) for name in required):
         env_path = Path.cwd() / ".env"
-        load_dotenv(env_path, override=False)
+        print(
+            "Loading provider settings from .env; approve 1Password access if prompted "
+            "(mounted pipe timeout: 60s).",
+            file=sys.stderr, flush=True,
+        )
+        load_provider_environment(env_path)
     return tuple(sorted(name for name in required if not os.environ.get(name)))
 
 

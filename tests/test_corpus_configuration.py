@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 from fault_support import make_harness
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.api_contracts import WorkflowSpec
 from soc_demo.comparison import compare_runs
 from soc_demo.comparison_records import ComparisonPair
@@ -85,7 +86,7 @@ class CorpusConfigurationTest(unittest.TestCase):
         identities = set()
         seeds = {}
         for trial_index in (0, 1):
-            for arm in ExperimentArm:
+            for arm in LEGACY_ARMS:
                 configuration = make_harness(
                     arm, make_scenario()
                 ).experiment_input.spec.configuration

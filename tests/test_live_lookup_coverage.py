@@ -3,6 +3,7 @@
 import unittest
 from pathlib import Path
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.domain import EvidenceStatus, ExperimentArm
 from soc_demo.enrichment import EnrichmentError
 from soc_demo.live_providers import maximum_provider_calls
@@ -60,7 +61,7 @@ class LiveLookupCoverageTest(unittest.TestCase):
                 before = load_corpus_profile(PROFILES / old)
                 after = load_corpus_profile(PROFILES / new)
                 self.assertEqual(after.assembly.max_mcp_tool_calls, 10)
-                self.assertEqual(maximum_provider_calls(tuple(ExperimentArm), 1,
+                self.assertEqual(maximum_provider_calls(LEGACY_ARMS, 1,
                                                        after.assembly.max_mcp_tool_calls), 8)
                 original = {entry.scenario.scenario_id: entry.scenario for entry in before.entries}
                 for entry in after.entries:
@@ -68,7 +69,7 @@ class LiveLookupCoverageTest(unittest.TestCase):
                                      original[entry.scenario.scenario_id].sop_bundle_ref)
                     self.assertEqual(entry.scenario.ground_truth,
                                      original[entry.scenario.scenario_id].ground_truth)
-                for arm in ExperimentArm:
+                for arm in LEGACY_ARMS:
                     self.assertEqual(before.factories[arm].decision_contract,
                                      after.factories[arm].decision_contract)
         self.assertEqual(load_corpus_profile(PROFILES / "insider-risk-mock-v1.json")

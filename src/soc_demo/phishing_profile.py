@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from .arm_capabilities import LLM_ARMS, TYPESAFE_ARMS
+from .arm_capabilities import LEGACY_ARMS, LLM_ARMS, TYPESAFE_ARMS
 from .approval_profile import load_approval_simulation_plans
 from .corpus_configuration import CorpusRunFactory
 from .corpus_profile import CorpusExperimentProfile
@@ -209,7 +209,7 @@ def load_phishing_experiment_profile(
             ),
             decision_contract=phishing_decision_contract(),
         )
-        for arm in ExperimentArm
+        for arm in LEGACY_ARMS
     }
     tier_two_step = next(item for item in review_timing if item.tier is AnalystTier.TIER_2)
     assembly = PhishingCorpusAssembly(

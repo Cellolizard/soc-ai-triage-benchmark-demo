@@ -1,17 +1,15 @@
 """Verify the corpus CLI saves reproducible paired runs."""
 
-import errno
 import io
 import json
 import os
-import threading
-import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from soc_demo.arm_capabilities import LEGACY_ARMS
 from soc_demo.cli import (
     _load_live_provider_environment,
     _saved_run_ids_by_scenario,
@@ -148,54 +146,10 @@ class PhishingCorpusCliTest(unittest.TestCase):
 
     def test_live_environment_preserves_process_credentials_without_reading_dotenv(self):
         with patch.dict(os.environ, {"TYPESAFE_API_KEY": "process-test-key"}, clear=True):
-            with patch("soc_demo.cli.load_dotenv") as load_dotenv:
+            with patch("soc_demo.cli.load_provider_environment") as load_environment:
                 _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
 
-        load_dotenv.assert_not_called()
-
-    def test_live_environment_reads_a_mounted_pipe_without_a_tty(self):
-        with TemporaryDirectory() as directory:
-            env_path = Path(directory) / ".env"
-            os.mkfifo(env_path)
-            writer_errors = []
-
-            def write_environment():
-                deadline = time.monotonic() + 2
-                while time.monotonic() < deadline:
-                    try:
-                        descriptor = os.open(
-                            env_path,
-                            os.O_WRONLY | os.O_NONBLOCK,
-                        )
-                    except OSError as error:
-                        if error.errno != errno.ENXIO:
-                            writer_errors.append(error)
-                            return
-                        time.sleep(0.01)
-                        continue
-                    try:
-                        os.write(descriptor, b"TYPESAFE_API_KEY=mounted-pipe-key\n")
-                    finally:
-                        os.close(descriptor)
-                    return
-                writer_errors.append(TimeoutError("dotenv reader did not open the pipe"))
-
-            writer = threading.Thread(target=write_environment, daemon=True)
-            writer.start()
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch("soc_demo.cli.Path.cwd", return_value=Path(directory)),
-                patch("soc_demo.cli.sys.stdin", io.StringIO()),
-                patch("soc_demo.cli.sys.stdout", io.StringIO()),
-            ):
-                missing = _load_live_provider_environment((ExperimentArm.API_TYPESAFE,))
-                self.assertEqual(missing, ())
-                self.assertEqual(os.environ["TYPESAFE_API_KEY"], "mounted-pipe-key")
-
-            writer.join(timeout=1)
-
-        self.assertFalse(writer.is_alive())
-        self.assertEqual(writer_errors, [])
+        load_environment.assert_not_called()
 
     def test_command_saves_all_arms_and_pairs_the_selected_case(self):
         with TemporaryDirectory() as directory:
@@ -217,12 +171,12 @@ class PhishingCorpusCliTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertTrue(report["saved"])
             self.assertEqual(report["database"], str(relative_database.absolute()))
-            self.assertEqual(report["run_count"], len(ExperimentArm))
+            self.assertEqual(report["run_count"], len(LEGACY_ARMS))
             self.assertEqual(report["trial_index"], 0)
             self.assertEqual(report["comparison"]["pair_count"], 1)
             evaluation_summary = report["evaluation_summary"]
             self.assertEqual(evaluation_summary["scenario_count"], 1)
-            self.assertEqual(evaluation_summary["evaluation_count"], len(ExperimentArm))
+            self.assertEqual(evaluation_summary["evaluation_count"], len(LEGACY_ARMS))
             self.assertEqual(evaluation_summary["labeled_judgment_count"], 4)
             self.assertEqual(evaluation_summary["possible_judgment_count"], 7)
             self.assertLess(evaluation_summary["judgment_label_coverage"], 1.0)
@@ -238,7 +192,7 @@ class PhishingCorpusCliTest(unittest.TestCase):
             self.assertTrue(database.is_file())
             with SqliteRunStore(database, read_only=True) as store:
                 summaries = store.list_runs()
-                self.assertEqual({item.arm for item in summaries}, set(ExperimentArm))
+                self.assertEqual({item.arm for item in summaries}, set(LEGACY_ARMS))
                 for summary in summaries:
                     self.assertEqual(len(store.list_evaluations(summary.run_id)), 1)
                 llm_summary = next(
