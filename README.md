@@ -65,22 +65,15 @@ IDs, model bindings, configuration, and extension points.
 
 ## Measurements
 
-The dashboard compares labeled judgment accuracy, SOP and approval compliance,
-proposed actions, response time, analyst effort, and known cost. Missing labels,
-unknown charges, and incomplete runs remain visible. Results describe the selected
-synthetic cases and settings; they are not production benchmarks or proof of
-regulatory compliance. A proposal blocked for approval is not a completed action.
+Use the overview to compare decision quality, response actions, elapsed time,
+and cost across architectures.
 
-![Decision quality and known cost across five architectures](assets/screenshots/overview-dark-hover.jpg)
+![Decision quality and known cost across seven execution arms](assets/screenshots/overview-dark-hover.jpg)
 
-Example live model runs on five synthetic cases. Failed and pending runs are
-included; known costs exclude unpriced charges. The
-[screenshot context](assets/screenshots/README.md) identifies the recorded cohort.
+The time and effort view compares scenarios and shows the modeled analyst
+workload alongside response time.
 
-![Elapsed time and modeled analyst effort](assets/screenshots/time-and-effort-dark-hover.jpg)
-
-Queue delay and analyst handling are modeled. Screenshot context includes the
-saved cohort, outcomes, and measurement limits.
+![Elapsed time and modeled analyst effort across seven execution arms](assets/screenshots/time-and-effort-dark-hover.jpg)
 
 ## Run locally
 
